@@ -1,10 +1,10 @@
 # ADR-001 — Logical Core module before a separate service
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                          |
+| -------- | -------------------------------------------------------------- |
+| Date     | 2026-11-28                                                     |
+| Status   | Approved — Phase 0 basis (D1)                                  |
+| Approval | Approved with conditions. Not an implementation authorization. |
 
 ## Problem
 
@@ -16,9 +16,23 @@ Rocket Core must be logically independent and must not become permanently embedd
 2. A pure module inside this repository, with no production routes until safeguards exist, and an extraction boundary that forbids permanent embedding.
 3. Fold Core into `apps/web` route handlers with no module boundary.
 
+## Ruling (D1): APPROVE
+
+The initial module is `packages/rocket-core` inside the communicator repository. It is a domain and contract foundation, not an operational backend.
+
+Conditions:
+
+- Core does not depend on communicator UI, Android, or PWA code.
+- Application access goes through capability contracts and adapters.
+- Communicator persistence and transport stay outside the Core domain layer.
+- Core does not import application database implementations.
+- Dependency direction is documented and enforced by an automated import check.
+- The module stays extractable into a service later.
+- The first implementation has no production routes, database migrations, or AI model calls.
+
 ## Recommended approach
 
-Alternative 2. The first code slice, after this ADR is approved, adds a package whose domain code performs no I/O and whose adapters are the only path to communicator or PM HTTP. Production route registration and database migrations stay out until ADR-015 is done.
+Alternative 2, under those conditions. Routes, migrations, and model calls stay out of the module until a later authorization. Deployment containment (ADR-015) still comes before any merge that could ship the module.
 
 ## Rationale
 

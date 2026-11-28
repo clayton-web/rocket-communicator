@@ -1,10 +1,10 @@
 # ADR-015 — Protect production branches before Core routes or migrations
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                   |
+| -------- | --------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                              |
+| Status   | Modified — Phase 0 basis (D2, D9)                                                       |
+| Approval | Required checks and review are approved. Timing is modified. Not a merge authorization. |
 
 ## Problem
 
@@ -16,9 +16,19 @@ Master document §32 and §25 require that production deployment not happen thro
 2. Rely on developer discipline and the existing "do not push main" instruction.
 3. Move the production branch to a different name and leave `main` unprotected.
 
+## Ruling (D2): MODIFY. Ruling (D9): APPROVE WITH ADDITIONAL CONDITIONS
+
+Required checks and mandatory review for communicator `main` are approved. Branch protection alone does not contain production deployment. Containment must exist before any CI repair or documentation merge that could deploy.
+
+Reported SHAs at the time of the ruling: production `b86d437`, main `7f6bf2f`. Phase 0B re-checks those against the GitHub Deployments API. Merging this documentation pull request can deploy application commits that are on `main` and not yet on the live alias.
+
+D9: PR #1 may merge only after all ten conditions: documentation revisions done, rulings recorded, CI green, main protected, production SHA confirmed, main SHA confirmed, production-to-main difference reviewed, deployment safeguard verified, PR rebased or compared to the latest main, and Clayton's explicit merge authorization. A documentation merge is not authorization to release unrelated application changes. If deployment is safely gated, the docs merge can proceed without a production release after that explicit approval.
+
+Required check names to bind, after they are consistently reported: contracts, domain, web, android. Administrative bypass must be restricted and documented.
+
 ## Recommended approach
 
-Alternative 1, performed by the owner in GitHub. This pull request does not change protection. No Core route or migration merges until protection is on, or until the owner records a different release rule in writing.
+Do not treat branch protection as the containment mechanism. Propose and review a deployment gate first (see [PHASE0C-DEPLOYMENT-CONTAINMENT.md](../PHASE0C-DEPLOYMENT-CONTAINMENT.md)). This pull request does not change GitHub or Vercel settings and does not merge.
 
 ## Rationale
 

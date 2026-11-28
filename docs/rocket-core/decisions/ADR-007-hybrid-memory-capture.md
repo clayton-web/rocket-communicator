@@ -1,10 +1,10 @@
 # ADR-007 — Hybrid memory capture
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                                                            |
+| Status   | Approved in principle — subject to text verification                                                                                  |
+| Approval | Batch ruling. Not unconditional approval of unread text. Text checked against the master document and the eight verification bullets. |
 
 ## Problem
 
@@ -31,3 +31,7 @@ ADR-006. A written allow-list of what "low-risk" includes before any automatic w
 ## Consequences
 
 The memory tables can exist before any background learner. Provenance fields from §14 are part of the contract even when only a subset is populated.
+
+## Text verification
+
+The allow-list gate is an MVP control. It does not permanently forbid §13 automatic capture of routine low-risk preferences once that list is approved. Organizational, legal, financial, and cross-user changes stay confirmation-only. No other unreported consequential decision was found. Flagged for the matrix, not returned as a new decision: the default "store nothing but working context" must stay labeled temporary.

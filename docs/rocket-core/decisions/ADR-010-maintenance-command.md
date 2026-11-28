@@ -1,10 +1,10 @@
 # ADR-010 — Maintenance creation needs a new scoped, idempotent command
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                                                            |
+| Status   | Approved in principle — subject to text verification                                                                                  |
+| Approval | Batch ruling. Not unconditional approval of unread text. Text checked against the master document and the eight verification bullets. |
 
 ## Problem
 
@@ -31,3 +31,7 @@ ADR-003, ADR-008, ADR-016, ADR-017, and the production safeguards in deliverable
 ## Consequences
 
 Stage 3 is a PM change plus a Core caller. Partial failure is reported; Core does not claim success without the PM id (§19).
+
+## Text verification
+
+Checked against master document §§4–22 and Phase 0 rulings §2. No conflicting data ownership, no unauthorized implementation scope, no permanent restriction created from an MVP limit, no weakened approval rule, and no new infrastructure were found in this record. Deferred work stays labeled deferred. No unreported consequential decision was found that is outside the summarized agreement already covered by the batch ruling.

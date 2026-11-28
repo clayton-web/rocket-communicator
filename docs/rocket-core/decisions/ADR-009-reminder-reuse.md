@@ -1,10 +1,10 @@
 # ADR-009 — Reuse reminder rules; do not enable delivery; do not share reminder tables
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                          |
+| -------- | ---------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                     |
+| Status   | Approved in principle — subject to text verification                                           |
+| Approval | D8 APPROVE for follow-up capture without delivery. Batch text is not unconditionally approved. |
 
 ## Problem
 
@@ -16,9 +16,15 @@ Master document §20 says Core should own scheduling of Core-managed reminders, 
 2. Adapt the proven rules (local calendar time, server-derived occurrence identity, ambiguous outcomes, flag before transport) into a Core schedule contract. Leave communicator delivery off. Do not insert Core rows into the communicator reminder tables.
 3. Build a new scheduler and discard the communicator engines.
 
+## Ruling (D8): APPROVE
+
+Stage 1 may interpret a follow-up, resolve the property, determine the intended local date, store the follow-up, associate it with the task or entity, and display it. Stage 1 must not send a notification, enable a disabled flag, or trigger an external message. Confirmation wording must be honest. Example: "Follow-up recorded for tomorrow. Automatic reminder notifications are not enabled."
+
+The data model distinguishes a recorded follow-up from a scheduled, deliverable reminder. Delivery is revisited after D5 timezone verification and the notification reliability review.
+
 ## Recommended approach
 
-Alternative 2. Details and evidence are in [deliverable 12](../deliverables/12-reminders-notifications.md). Stage 1 may record a requested follow-up on the case. It does not send mail.
+Alternative 2, narrowed by D8. A recorded follow-up is not a `TaskReminderSchedule` row and is not described as a delivery. Details of the existing engines remain in [deliverable 12](../deliverables/12-reminders-notifications.md).
 
 ## Rationale
 

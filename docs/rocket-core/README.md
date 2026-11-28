@@ -1,8 +1,11 @@
 # Rocket Core architecture set
 
-**Governing document:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md), issued 2026-11-28. It is the version-controlled source of truth for this architecture (master document §39). It is stored byte for byte. Do not reflow it.
+**Governing documents, in order:**
 
-These other files fold the repository evidence into that document. They do not amend communicator product law in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) or [DECISIONS.md](../DECISIONS.md). Every architectural decision record under [decisions/](decisions/) is **Proposed** until the owner approves it.
+1. [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md), issued 2026-11-28. Version-controlled source of truth (master document §39). Stored byte for byte. Do not reflow it.
+2. [PHASE0_RULINGS.md](PHASE0_RULINGS.md), issued 2026-11-28. **APPROVED WITH MODIFICATIONS — PHASE 0 BASIS ONLY.** Stored byte for byte. Where a ruling modifies how the master document is applied during Phase 0, the ruling controls that application. It does not replace the master document and it does not authorize implementation, a merge of PR #1, or a production release.
+
+These other files record that application. They do not amend communicator product law in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) or [DECISIONS.md](../DECISIONS.md).
 
 No application code, migration, or deployment is authorized by this folder.
 
@@ -52,7 +55,15 @@ Component treatments, from master document §48:
 
 Current-state verification of the five findings in §47: [47-current-state-verification.md](47-current-state-verification.md).
 
-Decision log: [decisions/README.md](decisions/README.md).
+Decision log: [decisions/README.md](decisions/README.md). Matrix: [adr/ADR-DECISION-MATRIX.md](adr/ADR-DECISION-MATRIX.md).
+
+Phase 0 plan (0A–0I and the 25 exit criteria): [deliverables/17-phased-plan.md](deliverables/17-phased-plan.md).
+
+Still open: [OPEN-DECISIONS.md](OPEN-DECISIONS.md).
+
+Production baseline (0B, read-only): [PHASE0B-BASELINE.md](PHASE0B-BASELINE.md). Deployment containment proposal (0C, not applied): [PHASE0C-DEPLOYMENT-CONTAINMENT.md](PHASE0C-DEPLOYMENT-CONTAINMENT.md).
+
+Also: [ROCKET-DEV.md](ROCKET-DEV.md), [audits/REMINDER-TIMEZONE-AUDIT.md](audits/REMINDER-TIMEZONE-AUDIT.md), [evidence/production-pm.md](evidence/production-pm.md), [evidence/owner-person.md](evidence/owner-person.md), [ci/CI-REPAIR.md](ci/CI-REPAIR.md).
 
 ## Evidence baseline
 

@@ -1,6 +1,8 @@
 # 21. Outstanding decisions requiring approval
 
-Format required by master document §49. Full records are under [decisions/](../decisions/). Status of each: **Proposed**.
+The Phase 0 rulings are recorded in [PHASE0_RULINGS.md](../PHASE0_RULINGS.md) and the [decision matrix](../adr/ADR-DECISION-MATRIX.md). Items that still need Clayton or the director are in [OPEN-DECISIONS.md](../OPEN-DECISIONS.md). The §49 write-up below is the pre-ruling analysis. Where it conflicts with a ruling, the ruling wins.
+
+Format required by master document §49. Full records are under [decisions/](../decisions/).
 
 ## Must be decided before any Core code
 

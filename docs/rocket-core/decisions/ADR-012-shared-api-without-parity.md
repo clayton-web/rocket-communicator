@@ -1,10 +1,10 @@
 # ADR-012 — One Core API; the commercial PWA is a new shell
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                                                            |
+| Status   | Approved in principle — subject to text verification                                                                                  |
+| Approval | Batch ruling. Not unconditional approval of unread text. Text checked against the master document and the eight verification bullets. |
 
 ## Problem
 
@@ -31,3 +31,7 @@ None for the contract. A UI build is deferred past stage 1 unless the owner want
 ## Consequences
 
 The API carries `clientProfile`. Native screen capture is not a backend assumption (§23). The PWA uploads screenshots and documents instead (§24).
+
+## Text verification
+
+The commercial shell identity (a later online PWA, not the inspection app and not the PM dashboard) was in the original ADR and matches master document §§22–24 plus the inspection app's offline-first constraint. It does not delay the three-stage MVP. No separate ruling restated that identity. It stays inside the batch. If the director wants it split out, it is listed in [OPEN-DECISIONS.md](../OPEN-DECISIONS.md) as optional confirmation, not as a blocker.

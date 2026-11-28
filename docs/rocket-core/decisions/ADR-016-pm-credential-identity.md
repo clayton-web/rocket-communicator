@@ -1,10 +1,10 @@
 # ADR-016 — Core gets its own PM integration identity
 
-| Field    | Value        |
-| -------- | ------------ |
-| Date     | 2026-11-28   |
-| Status   | Proposed     |
-| Approval | Not approved |
+| Field    | Value                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                                                            |
+| Status   | Approved in principle — subject to text verification                                                                                  |
+| Approval | Batch ruling. Not unconditional approval of unread text. Text checked against the master document and the eight verification bullets. |
 
 ## Problem
 
@@ -31,3 +31,7 @@ ADR-017 for production. PM review of the enum change.
 ## Consequences
 
 Read and write scopes stay separate. A read credential cannot create a maintenance request (ADR-010).
+
+## Text verification
+
+Checked against master document §§4–22 and Phase 0 rulings §2. No conflicting data ownership, no unauthorized implementation scope, no permanent restriction created from an MVP limit, no weakened approval rule, and no new infrastructure were found in this record. Deferred work stays labeled deferred. No unreported consequential decision was found that is outside the summarized agreement already covered by the batch ruling.
