@@ -1,63 +1,67 @@
-# Rocket Core architecture review
+# Rocket Core architecture set
 
-**Status: proposal for review. This folder is not product law.**
+**Governing document:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md), issued 2026-11-28. It is the version-controlled source of truth for this architecture (master document §39). It is stored byte for byte. Do not reflow it.
 
-These documents revise the accepted three-stage plan so Rocket Core is an independent conversational intelligence and orchestration platform. They do not amend [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md), [AI_CONSTITUTION.md](../AI_CONSTITUTION.md), or [DECISIONS.md](../DECISIONS.md). Under the communicator authority model, a document that is not named there sits below authority ([PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) § Authority model). Nothing here authorizes implementation, migrations, staging changes, or production deploys.
+These other files fold the repository evidence into that document. They do not amend communicator product law in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) or [DECISIONS.md](../DECISIONS.md). Every architectural decision record under [decisions/](decisions/) is **Proposed** until the owner approves it.
 
-Implementation waits for the owner's explicit approval of the decisions in [10-decisions-for-approval.md](10-decisions-for-approval.md).
+No application code, migration, or deployment is authorized by this folder.
 
-Reviewed 28 November 2026. No application code was changed.
+## How to read
 
-## How to read this
+| Marker                       | Meaning                                                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Verified                     | Read in a repository file, workflow, or GitHub branch-protection response on the commit named below.       |
+| Documented operational state | Stated in a repository operations document. Not re-checked against the live Vercel dashboard in this pass. |
+| Proposed                     | Target design. Not implemented.                                                                            |
+| Unverified                   | Not opened, or not visible from the repository.                                                            |
 
-| Marker         | Meaning                                                                                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Verified**   | Behaviour read in a repository file on the commit named below.                                                                                                        |
-| **Proposed**   | Target design. Not implemented.                                                                                                                                       |
-| **Unverified** | The file or deployment fact was not available, or was not opened.                                                                                                     |
-| **Conflict**   | The proposal disagrees with current communicator product law or with another app's existing design. Shipping it requires an explicit decision, not a silent doc edit. |
+Component treatments, from master document §48:
 
-## Deliverables
+| Tag                            | Meaning                                                                                                                |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| Implement now                  | Required in the first authorized code slice after the blocking decisions are approved. Not built in this pull request. |
+| Foundational contract only now | The contract is written here. Runtime behavior waits.                                                                  |
+| Defer                          | Not required for Phase 0 or the first three stages.                                                                    |
 
-| #   | Document                                                     | Covers                                                   |
-| --- | ------------------------------------------------------------ | -------------------------------------------------------- |
-| 1   | [01-system-architecture.md](01-system-architecture.md)       | Revised system architecture                              |
-| 2   | [02-capability-matrix.md](02-capability-matrix.md)           | Current-state versus target-state capability matrix      |
-| 3   | [03-data-ownership.md](03-data-ownership.md)                 | Proposed database entities and source-of-truth ownership |
-| 4   | [04-integration-contract.md](04-integration-contract.md)     | Application integration contract                         |
-| 5   | [05-ai-vs-software.md](05-ai-vs-software.md)                 | AI versus conventional software                          |
-| 6   | [06-memory.md](06-memory.md)                                 | Memory capture, validation, and retrieval                |
-| 7   | [07-permissions-autonomy.md](07-permissions-autonomy.md)     | Permission and autonomy model                            |
-| 8   | [08-security-safeguards.md](08-security-safeguards.md)       | Security and production deployment safeguards            |
-| 9   | [09-phased-plan.md](09-phased-plan.md)                       | Phased plan and acceptance criteria                      |
-| 10  | [10-decisions-for-approval.md](10-decisions-for-approval.md) | Decisions that need the owner's approval                 |
+## Deliverables (master document §48)
 
-## What was read
+| #   | Document                                                                                             |
+| --- | ---------------------------------------------------------------------------------------------------- |
+| 1   | [deliverables/01-revised-system-architecture.md](deliverables/01-revised-system-architecture.md)     |
+| 2   | [deliverables/02-capability-matrix.md](deliverables/02-capability-matrix.md)                         |
+| 3   | [deliverables/03-repository-inventory.md](deliverables/03-repository-inventory.md)                   |
+| 4   | [deliverables/04-service-and-module-boundaries.md](deliverables/04-service-and-module-boundaries.md) |
+| 5   | [deliverables/05-database-entities.md](deliverables/05-database-entities.md)                         |
+| 6   | [deliverables/06-source-of-truth.md](deliverables/06-source-of-truth.md)                             |
+| 7   | [deliverables/07-capability-contracts.md](deliverables/07-capability-contracts.md)                   |
+| 8   | [deliverables/08-ai-versus-software.md](deliverables/08-ai-versus-software.md)                       |
+| 9   | [deliverables/09-memory.md](deliverables/09-memory.md)                                               |
+| 10  | [deliverables/10-permissions-autonomy.md](deliverables/10-permissions-autonomy.md)                   |
+| 11  | [deliverables/11-workflow-recovery.md](deliverables/11-workflow-recovery.md)                         |
+| 12  | [deliverables/12-reminders-notifications.md](deliverables/12-reminders-notifications.md)             |
+| 13  | [deliverables/13-android-pwa.md](deliverables/13-android-pwa.md)                                     |
+| 14  | [deliverables/14-security-privacy.md](deliverables/14-security-privacy.md)                           |
+| 15  | [deliverables/15-multi-tenancy.md](deliverables/15-multi-tenancy.md)                                 |
+| 16  | [deliverables/16-production-safeguards.md](deliverables/16-production-safeguards.md)                 |
+| 17  | [deliverables/17-phased-plan.md](deliverables/17-phased-plan.md)                                     |
+| 18  | [deliverables/18-acceptance-criteria.md](deliverables/18-acceptance-criteria.md)                     |
+| 19  | [deliverables/19-testing-strategy.md](deliverables/19-testing-strategy.md)                           |
+| 20  | [deliverables/20-complexity-dependencies.md](deliverables/20-complexity-dependencies.md)             |
+| 21  | [deliverables/21-outstanding-decisions.md](deliverables/21-outstanding-decisions.md)                 |
+| 22  | [deliverables/22-risks-assumptions-limitations.md](deliverables/22-risks-assumptions-limitations.md) |
 
-| Repository                                    | Access                                                                            | Commit reviewed                                                         | What it is, verified                                                                                               |
-| --------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `clayton-web/rocket-communicator` (this repo) | Full working tree                                                                 | `7f6bf2f`                                                               | Personal mobile-first follow-through system. Next.js on Vercel is the only backend. Android is the primary client. |
-| `clayton-web/rocket-pm-dashboard`             | Public clone of `main`                                                            | `886ddbd8ac12d53fccd247a6289bec8559f685a7`                              | PM operations app: properties, tenancies, maintenance, inbox, read-only context API aimed at the communicator.     |
-| `clayton-web/rocketlogic`                     | Public clone of `main`                                                            | `76c188b6a0e26f694ad61ff82a0bb766220cf133`                              | Marketing site. Rewrites `/dashboard/*` and `/inspection/*` to other Vercel projects.                              |
-| `clayton-web/rocket-inspection-app`           | GitHub API read of `main`. Anonymous `git clone` returned "repository not found". | `57de39e36495ef2d31489948af1f73f67bf71894`                              | Offline-first inspection PWA. Files opened are verified. The database table list was not enumerated.               |
-| `clayton-web/rocket-pm-dashboard-app`         | GitHub API read of `main`. Anonymous `git clone` returned "repository not found". | `754c5d831b453bba29236022de9fa3f5f77c90bf` (initial commit, 4 May 2026) | Small Phase 0 inbox schema. It is not the September 2026 PM codebase.                                              |
+Current-state verification of the five findings in §47: [47-current-state-verification.md](47-current-state-verification.md).
 
-## Which PM codebase is current
+Decision log: [decisions/README.md](decisions/README.md).
 
-Two repositories share the PM dashboard name.
+## Evidence baseline
 
-- **Verified current product code** is public `rocket-pm-dashboard` (`886ddbd`). It contains `Property`, `Tenancy`, `MaintenanceRequest`, the read-only context API, and the Phase 0 stubs named "Rocket Core". See `clayton-web/rocket-pm-dashboard/README.md` and `prisma/schema.prisma`.
-- **Verified older snapshot** is private `rocket-pm-dashboard-app` at its only commit. `prisma/schema.prisma` there has users, organizations, Gmail threads, and AI draft tables. It has no `Property` or `MaintenanceRequest` models.
-- **Unverified deploy binding.** `clayton-web/rocketlogic/docs/deployment-ownership.md` says production `/dashboard/*` is the Vercel project `rocket-pm-dashboard-app`, and names a local folder "Clay's Dashboard", not a GitHub repository. This review did not open Vercel, so it does not claim which Git repo that project builds.
+| Repository                                    | Access                                                                      | Commit                                     |
+| --------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------ |
+| `clayton-web/rocket-communicator` (this repo) | Working tree                                                                | `7f6bf2f`                                  |
+| `clayton-web/rocket-pm-dashboard`             | Public clone of `main`                                                      | `886ddbd8ac12d53fccd247a6289bec8559f685a7` |
+| `clayton-web/rocketlogic`                     | Public clone of `main`                                                      | `76c188b6a0e26f694ad61ff82a0bb766220cf133` |
+| `clayton-web/rocket-inspection-app`           | GitHub API read of `main`. Anonymous clone returned "repository not found". | `57de39e36495ef2d31489948af1f73f67bf71894` |
+| `clayton-web/rocket-pm-dashboard-app`         | GitHub API read of `main`. Anonymous clone returned "repository not found". | `754c5d831b453bba29236022de9fa3f5f77c90bf` |
 
-PM findings below cite `rocket-pm-dashboard` unless a sentence names the private app.
-
-## Practical milestones retained
-
-The accepted stages stay, in this order:
-
-1. Property-linked task capture, generalized as the first slice of entity resolution.
-2. Read-only PM dashboard intelligence.
-3. Approved maintenance request creation, only after the safeguards in [08-security-safeguards.md](08-security-safeguards.md).
-
-Stages 2 and 3 depend on the PM dashboard as the system of record. They do not copy its database into Core.
+Reviewed 28 November 2026.

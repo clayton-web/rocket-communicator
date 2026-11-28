@@ -11,3 +11,5 @@ packages/contracts/dist
 packages/db/src/generated
 packages/db/dist
 **/supabase/.temp
+# Issued governing document. Keep byte-for-byte; do not reflow.
+docs/rocket-core/MASTER_ARCHITECTURE.md
