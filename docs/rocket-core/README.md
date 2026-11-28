@@ -5,21 +5,23 @@
 1. [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md), issued 2026-11-28. Version-controlled source of truth (master document §39). Stored byte for byte. Do not reflow it.
 2. [PHASE0_RULINGS.md](PHASE0_RULINGS.md), issued 2026-11-28. **APPROVED WITH MODIFICATIONS — PHASE 0 BASIS ONLY.** Stored byte for byte. Where a ruling modifies how the master document is applied during Phase 0, the ruling controls that application. It does not replace the master document and it does not authorize implementation, a merge of PR #1, or a production release.
 3. [PHASE0A_REVIEW_RULINGS.md](PHASE0A_REVIEW_RULINGS.md), issued 2026-11-28. **PHASE 0A ACCEPTED.** Stored byte for byte. It authorizes baseline verification and containment planning. It does not authorize applying containment, a merge, or a deploy.
-4. [PHASE0BCD_PREP_RULINGS.md](PHASE0BCD_PREP_RULINGS.md), issued 2026-11-28. **Governing for Phase 0B, 0C, and 0D.** Stored byte for byte. It authorizes the isolated CI repair on its own branch and these documentation updates. It does not authorize applying containment, creating `release`, merging either pull request, or a production deploy. It was written before the Vercel API verification; residual UI-only checks are listed in [PHASE0B-BASELINE.md](PHASE0B-BASELINE.md).
+4. [PHASE0BCD_PREP_RULINGS.md](PHASE0BCD_PREP_RULINGS.md), issued 2026-11-28. Stored byte for byte. It authorized the isolated CI repair and the baseline documentation.
+5. [PHASE0BCD_CONSOLIDATED_RULINGS.md](PHASE0BCD_CONSOLIDATED_RULINGS.md), issued 2026-11-28. **APPROVED WITH CONDITIONS. Governing for Phase 0B, 0C, and 0D.** Stored byte for byte. Where it differs from the preparation ruling, this document controls. It approves communicator containment for Clayton to execute after preflight, a separate PM procedure, and the PR #2 formatting follow-up. It does not authorize Cursor to apply containment, create `release`, merge either pull request, or deploy.
 
 ## Phase status
 
-| Phase                               | Status                                                           |
-| ----------------------------------- | ---------------------------------------------------------------- |
-| 0A Documentation revision           | Accepted                                                         |
-| 0B Production baseline verification | Verified via the Vercel API. Residual UI-only checks outstanding |
-| 0C Deployment containment           | Direction approved; procedure filled; application not authorized |
-| 0D CI repair                        | Isolated implementation approved on its own branch. Not merged   |
-| 0E Final branch protection          | Pending                                                          |
-| 0F Controlled integration           | Pending                                                          |
-| 0G Pure Core module                 | Pending                                                          |
-| 0H PM stub rename                   | Pending                                                          |
-| 0I Exit gate                        | Pending                                                          |
+| Phase                       | Status                                                      |
+| --------------------------- | ----------------------------------------------------------- |
+| 0A Documentation revision   | Accepted                                                    |
+| 0B Production baseline      | API verification accepted; UI preflight outstanding         |
+| 0C Communicator containment | Approved direction; owner execution after preflight         |
+| 0C PM containment           | Approved direction; separate procedure and approval         |
+| 0D CI repair                | Original blockers resolved; formatting follow-up authorized |
+| 0E Final branch protection  | Pending containment and green CI                            |
+| 0F Controlled integration   | Pending                                                     |
+| 0G Pure Core module         | Pending                                                     |
+| 0H PM stub rename           | Pending                                                     |
+| 0I Exit gate                | Pending                                                     |
 
 These other files record that application. They do not amend communicator product law in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) or [DECISIONS.md](../DECISIONS.md).
 
@@ -77,7 +79,7 @@ Phase 0 plan (0A–0I and the 25 exit criteria): [deliverables/17-phased-plan.md
 
 Still open: [OPEN-DECISIONS.md](OPEN-DECISIONS.md).
 
-Production baseline (0B, API-verified, residual UI checks open): [PHASE0B-BASELINE.md](PHASE0B-BASELINE.md). Containment (0C, direction approved, not applied): [PHASE0C-DEPLOYMENT-CONTAINMENT.md](PHASE0C-DEPLOYMENT-CONTAINMENT.md). Clayton's remaining UI checklist: [VERCEL-VERIFICATION-CHECKLIST.md](VERCEL-VERIFICATION-CHECKLIST.md). CI proposal: [ci/CI-REPAIR-PROPOSAL.md](ci/CI-REPAIR-PROPOSAL.md). The authorized repair is a separate pull request, not this one.
+Production baseline (0B, API verification accepted, UI preflight open): [PHASE0B-BASELINE.md](PHASE0B-BASELINE.md). Containment (0C, owner execution after preflight; PM procedure prepared): [PHASE0C-DEPLOYMENT-CONTAINMENT.md](PHASE0C-DEPLOYMENT-CONTAINMENT.md). Clayton's checklist is in that file. CI repair: a separate pull request. [ci/CI-REPAIR-PROPOSAL.md](ci/CI-REPAIR-PROPOSAL.md) is the earlier proposal.
 
 Also: [ROCKET-DEV.md](ROCKET-DEV.md), [audits/REMINDER-TIMEZONE-AUDIT.md](audits/REMINDER-TIMEZONE-AUDIT.md), [evidence/production-pm.md](evidence/production-pm.md), [evidence/owner-person.md](evidence/owner-person.md), [ci/CI-REPAIR.md](ci/CI-REPAIR.md).
 
