@@ -13,7 +13,7 @@ The matrix is [adr/ADR-DECISION-MATRIX.md](../adr/ADR-DECISION-MATRIX.md).
 | [ADR-005](ADR-005-entity-references.md)                         | Entity references, not copied rows                | Approved in principle — subject to text verification |
 | [ADR-006](ADR-006-memory-versus-context-free-interpretation.md) | Context-free first pass is an MVP strategy        | D3 MODIFY                                            |
 | [ADR-007](ADR-007-hybrid-memory-capture.md)                     | Hybrid memory, temporary MVP limit                | Decision 5, with the nine-way distinction            |
-| [ADR-012](ADR-012-shared-api-without-parity.md)                 | Communicator is the initial shell                 | Decision 3 limited ruling                            |
+| [ADR-012](ADR-012-shared-api-without-parity.md)                 | Interface architecture and five provisions        | Resolved                                             |
 | [ADR-008](ADR-008-autonomy-ceiling.md)                          | Stages 1–3 stop at approved execution             | Approved in principle — subject to text verification |
 | [ADR-009](ADR-009-reminder-reuse.md)                            | Record follow-ups; do not deliver                 | D8 APPROVE; batch text not unconditional             |
 | [ADR-010](ADR-010-maintenance-command.md)                       | New maintenance command                           | Approved in principle — subject to text verification |

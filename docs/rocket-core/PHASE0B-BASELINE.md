@@ -1,6 +1,59 @@
 # Phase 0B — production baseline (read-only)
 
-Finding 2.1: neither `b86d437` nor `7f6bf2f` is the confirmed live SHA until the public hostname is traced in Vercel. Regenerate the comparison below against that confirmed SHA. A web deployment is not the Android build installed on a phone.
+The public hostname was traced through the Vercel API on 2026-11-28 with Clayton-approved team access. Source: the verification note kept with the Phase 0B/0C/0D ruling. No Vercel setting was changed. No production env value was read. A web deployment is not the Android build installed on Clayton's phone.
+
+`docs/DEPLOYMENT.md` still records live SHA `b86d437`. That document is stale. `b86d437` was never a Vercel deployment. The fifteen-commit comparison from that SHA is withdrawn.
+
+## API-verified communicator values
+
+| Item                              | Value                                                                               | How known                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Project                           | `rocket-communicator-web`, `prj_7IVZdf2udKAJyNwllTHYDhiwLbVo`                       | API                                                                        |
+| Team                              | `team_mLg1OMWjytxdZLsA4kY9m5o4` / `claytons-projects-37065b04`                      | API                                                                        |
+| Public host                       | `rocket-communicator-web.vercel.app`                                                | API alias                                                                  |
+| Live deployment                   | `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE`                                                  | API, the deployment the public host serves                                 |
+| Live SHA                          | `c6a5a0768fd41981f1c336a827d12c33780198f5`                                          | API, 2026-08-18, "fix(handoff): expose owner recovery for failed delivery" |
+| Own hostname                      | `rocket-communicator-3p7rztygu-claytons-projects-37065b04.vercel.app`               | API                                                                        |
+| Later production deploy of `main` | `7f6bf2f5e6eae8af48619db2a62f7996d98f3024` on `dpl_9oWbnQQp7yE4A9ciaaJ6wCS1gDKE`    | API. On the git-main alias only. Not the public host                       |
+| `b86d437`                         | Never deployed                                                                      | API deployment list                                                        |
+| Rollback candidate                | `isRollbackCandidate` true only on the live public deployment                       | API                                                                        |
+| Stale aliases                     | Team and user aliases still point at `b2e0848` (`dpl_7X5r5ypWbq6ipmWMpver6p99p5Xz`) | API                                                                        |
+| Vercel Authentication             | On, `all_except_custom_domains`                                                     | API. The public host is `*.vercel.app`                                     |
+| `ENABLE_REMINDER_DELIVERY`        | Name exists, production target only                                                 | API key list. Value unread                                                 |
+| Plan                              | Hobby                                                                               | API                                                                        |
+
+## Inferred, not returned by the API
+
+Explicit production-branch field, root directory, ignored build step, and the auto-assign toggle were absent from the payload. Behaviour observed: the public hostname did not follow the two later `main` production deploys; the git-main alias did. Treat production branch as `main` and public assignment as non-automatic until Clayton confirms those four fields in the UI. GitHub branch protection and rulesets are also UI checks; the rulesets API returned an empty list and a later protection read was HTTP 403.
+
+## API-verified PM values
+
+| Item                          | Value                                                                                               | How known                                             |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Project                       | `rocket-pm-dashboard-app`, `prj_JbBrEP2EkalcyH062LAY0s6c5yy9`                                       | API                                                   |
+| Connected repo                | Public `clayton-web/rocket-pm-dashboard`, not the private May 2026 `rocket-pm-dashboard-app` repo   | API                                                   |
+| Public host                   | `rocket-pm-dashboard-app.vercel.app`                                                                | API                                                   |
+| Live deployment               | `dpl_Hekq6eQbyjbQHjqcKankfhRtvECQ`                                                                  | API                                                   |
+| Live SHA                      | `886ddbd8ac12d53fccd247a6289bec8559f685a7`                                                          | API                                                   |
+| Own hostname                  | `rocket-pm-dashboard-obf4cb7s3-claytons-projects-37065b04.vercel.app`                               | API                                                   |
+| Assignment                    | Aliases update with the latest production deployment. Every `main` push is released. No containment | API alias history                                     |
+| Vercel Authentication         | On                                                                                                  | API                                                   |
+| `BRIEFING_AUTOMATION_ENABLED` | Name exists                                                                                         | API key list. Value unread. No `pmctx` env name found |
+
+PM containment is an open decision. See [OPEN-DECISIONS.md](OPEN-DECISIONS.md).
+
+## Live communicator SHA to `main`
+
+`c6a5a0768fd41981f1c336a827d12c33780198f5`..`7f6bf2f5e6eae8af48619db2a62f7996d98f3024` is two commits and thirteen files, all under `apps/android/`:
+
+| Commit    | What                                           |
+| --------- | ---------------------------------------------- |
+| `7575a01` | fix(android) recover failed recipient delivery |
+| `7f6bf2f` | chore(android) cut 0.9.4-rc1                   |
+
+Web owner-recovery is already in the live commit `c6a5a07`. The web deployment is not the Android build on the phone.
+
+## Git SHAs still useful
 
 Recorded 2026-11-28 from git and the GitHub API. No test push, no Vercel setting change, no authenticated PM read.
 
@@ -15,27 +68,9 @@ Recorded 2026-11-28 from git and the GitHub API. No test push, no Vercel setting
 | Latest GitHub Deployment with `environment=Production`     | `7f6bf2f5e6eae8af48619db2a62f7996d98f3024` | Deployment `5975923457`, created 2026-08-19T04:16:13Z, status `success`. `target_url` is `https://rocket-communicator-5ud5nl2ba-claytons-projects-37065b04.vercel.app`, a deployment hostname, not the documented public host `rocket-communicator-web.vercel.app` |
 | Earlier GitHub Production deployment of the documented SHA | `b86d4370296f9991a24a825f5676ce2315473c25` | Deployment `5936928371`, 2026-08-17                                                                                                                                                                                                                                |
 
-The operations document and the GitHub Production deployment list disagree. `docs/DEPLOYMENT.md` also says `autoAssignCustomDomains=false`, so a Production-environment deployment can exist without the public alias moving. Which SHA the public host serves is **requires Clayton/Vercel dashboard verification**.
+`docs/DEPLOYMENT.md` also says `autoAssignCustomDomains=false`. The API observation matches a public hostname that did not follow later production deploys. The four UI fields named above are the remaining check.
 
-## Vercel Git bindings
-
-**Requires Clayton/Vercel dashboard verification** for both the communicator project and the PM project. GitHub shows Vercel created Preview deployments for this branch and Production deployment records for `main`. That shows an integration exists. It does not show the project's production branch setting or the alias assignment.
-
-PM production SHA: **requires Clayton/Vercel dashboard verification.** See [evidence/production-pm.md](evidence/production-pm.md).
-
-## Communicator `b86d437..main`
-
-Fifteen commits, 59 files, +5704/−272. If the public alias is still `b86d437`, all of the following are unreleased. If the alias already follows the 19 August Production deployment of `7f6bf2f`, they are already on that deployment and the document is stale. Review them either way before any merge.
-
-| Theme                              | Commits                                                                                | What changed                                                                                                                                                                                                             |
-| ---------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Production operator docs           | `bd3ab19`, `1b7a16d`                                                                   | `docs/DEPLOYMENT.md` and related docs, including the recorded production SHA and a narrower reminder-delivery gate                                                                                                       |
-| Gmail history sync                 | `ad82794`, `c15f214`, `1b6e1cd`, `432be88`, `439b4f2`, `efc0dcc`, `2f151a7`, `56afc36` | Skip missing messages, explicit history cursor reseed, persistence error classes, safe diagnostics, transaction timing, fewer round trips, batched excerpt persistence. Application code in `packages/db` and `apps/web` |
-| Handoff and Gmail review ids       | `99494ab`                                                                              | Review source ids aligned with handoff                                                                                                                                                                                   |
-| Failed recipient delivery recovery | `c6a5a07`, `7575a01`                                                                   | Owner recovery on web and Android, including return-to-owner UI                                                                                                                                                          |
-| Android release cut                | `7f6bf2f`                                                                              | `0.9.4-rc1` version fields in `apps/android/app/build.gradle.kts`                                                                                                                                                        |
-
-These are application and documentation changes on `main`, not changes from PR #1. PR #1's own diff against `main` is `docs/rocket-core/**` plus `.prettierignore` from the earlier commit.
+These rows are application and documentation history on `main`, not changes from PR #1. PR #1's own diff against `main` is `docs/rocket-core/**` plus `.prettierignore` from the earlier commit. The unreleased range is the two Android commits above, not this withdrawn table.
 
 ## Deployment triggers, as documented
 

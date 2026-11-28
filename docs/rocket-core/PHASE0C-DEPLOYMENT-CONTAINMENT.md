@@ -10,25 +10,93 @@ Sources for trigger behaviour, read 2026-11-28:
 - [Project settings — Ignored Build Step](https://vercel.com/docs/project-configuration/project-settings) — every commit to the connected repo builds unless the ignore command exits 0. A repeated SHA does not create a new deployment.
 - [Vercel for GitHub](https://vercel.com/docs/git/vercel-for-github) — pushes and merges to the production branch are made live on custom domains when those domains are assigned from the project domains dashboard.
 
-`docs/DEPLOYMENT.md` in this repo already says `autoAssignCustomDomains=false` and that a push to `main` promotes. Those two statements can both be true only for specific settings. Clayton's checklist must record which one the project actually uses.
+`docs/DEPLOYMENT.md` in this repo already says `autoAssignCustomDomains=false` and that a push to `main` promotes. The API observation is that the public hostname did not follow later production deploys. The explicit toggle is still a UI check.
+
+## 4. Safeguards from the Phase 0B/0C/0D ruling
+
+These sections are the procedure. Applying them is not authorized.
+
+### 4.1 Preflight before creating release
+
+Verify the public production hostname, the deployment assigned to it, the full commit SHA, the associated repository and production branch, that the deployment is available for recovery, whether additional production domains exist, whether production cron jobs or other scheduled functions are configured, preview versus production environment separation, and that previews cannot initiate unintended production side effects. Trace the public alias to its deployment rather than inferring from names or GitHub status labels.
+
+API-verified communicator values, ready to copy. Residual UI items are the checklist at the end of this file.
+
+| Field                                                                     | Communicator                                                          | PM dashboard                                                          |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Vercel project id                                                         | `prj_7IVZdf2udKAJyNwllTHYDhiwLbVo`                                    | `prj_JbBrEP2EkalcyH062LAY0s6c5yy9`                                    |
+| Connected Git repository                                                  | `clayton-web/rocket-communicator`                                     | Public `clayton-web/rocket-pm-dashboard`                              |
+| Public production hostname                                                | `rocket-communicator-web.vercel.app`                                  | `rocket-pm-dashboard-app.vercel.app`                                  |
+| Deployment id serving that hostname                                       | `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE`                                    | `dpl_Hekq6eQbyjbQHjqcKankfhRtvECQ`                                    |
+| Deployment-specific hostname                                              | `rocket-communicator-3p7rztygu-claytons-projects-37065b04.vercel.app` | `rocket-pm-dashboard-obf4cb7s3-claytons-projects-37065b04.vercel.app` |
+| Deployed Git SHA                                                          | `c6a5a0768fd41981f1c336a827d12c33780198f5`                            | `886ddbd8ac12d53fccd247a6289bec8559f685a7`                            |
+| Custom-domain assignment                                                  | Public host did not follow later main production deploys (observed)   | Aliases follow the latest production deployment (observed)            |
+| Production branch, root directory, ignored build step, auto-assign toggle | Not in the API payload. UI check                                      | Not in the API payload. UI check. Behaviour is auto-release of `main` |
+
+### 4.2 Branch creation safeguards
+
+Create `release` from the exact verified public-production commit, not current `main`. Before creation: confirm `release` does not exist; the commit exists in the connected repo; creation will not trigger unauthorized production promotion; record the starting SHA. Do not rely on deployment deduplication as a safety control. If creation unexpectedly triggers an unsafe deployment or side effect, stop and follow recovery.
+
+Communicator starting commit: `c6a5a0768fd41981f1c336a827d12c33780198f5`.
+
+### 4.3 Order
+
+Apply initial protection before switching production branches. Preferred sequence, subject to platform support:
+
+1. Record starting configuration and deployment evidence.
+2. Establish applicable branch restrictions.
+3. Create `release` from the verified live commit.
+4. Verify the `release` SHA.
+5. Verify `release` protection is active.
+6. Verify `main` protection or interim push restrictions.
+7. Change the Vercel production branch to `release`.
+8. Verify the public hostname still serves the original approved deployment.
+9. Verify the production environment is unchanged.
+10. Record the resulting settings and branch state.
+
+If GitHub rules must be created after the branch exists, document that dependency and keep the interval short. No unauthorized branch update during the procedure.
+
+### 4.4 Release protection requirements
+
+Ultimately: restricted update authority; review of release changes; verified release-candidate CI; no unauthorized direct pushes; no unauthorized force pushes; protection against deletion; restricted admin bypass; separate production release authorization. Protecting `main` does not protect `release`. Final required checks are configured in 0E.
+
+### 4.5 Vercel stop conditions
+
+Stop on: an unexpected redeployment prompt; a selected branch that is not at the confirmed live SHA; a public domain associated with another deployment; production env vars that unexpectedly change; undocumented automation; scheduled functions that may be affected; required branch protection that cannot be established; a recovery path that cannot be verified; any other unapproved production change. Do not accept an unexpected deployment prompt in order to finish configuration.
+
+### 4.6 Recovery
+
+Keep configuration recovery distinct from application recovery. Application recovery restores the previously verified deployment or an approved known-good release. Do not automatically restore `main` as the production branch. Do not promote an arbitrary preview as rollback. Evaluate any recovery that needs a rebuild, a promotion, an env change, or a migration for its actual effects.
+
+Communicator application rollback target: `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE`.
+
+### 4.7 Post-containment evidence
+
+`release` at the intended starting commit; `main` at the expected baseline; interim restrictions active; Vercel shows `release` as the production branch; the public hostname still serves the intended deployment; no unauthorized deployment; no unexpected production env change; no reminder or notification setting changes. A non-destructive smoke check of the public app is allowed. A production write is not a smoke test. Do not test containment by pushing an arbitrary commit to `main`.
+
+### 4.8 GitHub permissions
+
+GitHub Free eligibility is accepted as supporting evidence. The agent token's HTTP 403 on classic protection is an access limitation. Do not escalate agent permissions solely for this. Clayton may verify branch protection and rulesets in the GitHub UI and record the evidence without exposing credentials.
+
+## PM containment — open decision
+
+PM project `prj_JbBrEP2EkalcyH062LAY0s6c5yy9` currently releases every `main` push onto `rocket-pm-dashboard-app.vercel.app`. A containment release, if the director later approves one, would start at `886ddbd8ac12d53fccd247a6289bec8559f685a7` (`dpl_Hekq6eQbyjbQHjqcKankfhRtvECQ`). Scope and order relative to the communicator are not decided. Do not apply PM containment from this document.
+
+## Clayton's remaining UI checklist
+
+These were not in the API payload. Check them in the Vercel and GitHub websites. Do not change them while checking.
+
+- Explicit production-branch field, communicator and PM.
+- Root directory.
+- Ignored build step.
+- Auto-assign custom production domains toggle.
+- Production cron jobs or scheduled functions.
+- Preview versus production env target separation, beyond the key names already listed.
+- GitHub branch protection and rulesets on `main`, as the UI shows them.
 
 ## 2.1 Baseline to record before any change
 
-Do not assume `b86d437` or `7f6bf2f` is the public commit. Fill [VERCEL-VERIFICATION-CHECKLIST.md](VERCEL-VERIFICATION-CHECKLIST.md).
-
-| Field                                          | Communicator | PM dashboard |
-| ---------------------------------------------- | ------------ | ------------ |
-| Vercel project id                              | _blank_      | _blank_      |
-| Connected Git repository                       | _blank_      | _blank_      |
-| Current production branch                      | _blank_      | _blank_      |
-| Public production hostname                     | _blank_      | _blank_      |
-| Deployment id serving that hostname            | _blank_      | _blank_      |
-| Deployment-specific hostname                   | _blank_      | _blank_      |
-| Deployed Git SHA                               | _blank_      | _blank_      |
-| Custom-domain assignment (automatic or manual) | _blank_      | _blank_      |
-| Auto-assign custom production domains          | _blank_      | _blank_      |
-
-After the live SHA is known, regenerate `git diff <live-sha>..main`. The `b86d437..main` summary is obsolete if that SHA is not what the public host serves. A web deployment SHA is not the Android build on a phone.
+The API-verified values are in section 4.1. Do not substitute `b86d437` or `7f6bf2f` for the public communicator commit. A web deployment SHA is not the Android build on a phone.
 
 ## 2.2 What can start a build, a promotion, or a domain move
 
@@ -91,18 +159,18 @@ Restoring `main` as the production branch is not the rollback. That can publish 
 
 Clayton runs this in the GitHub and Vercel websites after he authorizes it. Placeholders stay blank until the checklist is filled. No CLI is required for the steps below. Creating the branch from a non-default SHA in the website may be missing; if the UI cannot start `release` at the live SHA, stop. That step needs a git client and a credential Clayton already has. Do not paste the credential into a doc or a chat. This agent must not create the branch.
 
-1. **Starting configuration.** Copy the filled 2.1 table here.
-2. **SHAs.** Public production SHA: `<from checklist>`. `main`: `7f6bf2f5e6eae8af48619db2a62f7996d98f3024` as of this note; re-copy `git rev-parse main` the day you act.
-3. **Project.** GitHub `clayton-web/rocket-communicator`. Vercel project id: `<from checklist>`. Do this for the communicator project first. Repeat only the PM rows if that project is in scope; do not change PM in the same sitting.
-4. **Release starting commit.** `<the SHA from step 2 that the public hostname serves>`. Not automatically `b86d437` or `7f6bf2f`.
-5. **Create `release`.** In GitHub → Code → Branches → New branch. Name `release`. Set the source to the SHA in step 4. If the page only offers existing branch names and not that SHA, stop. Expected effect: preview deployment at most; production domain unchanged (2.2). Verify before continuing.
-6. **Protect `release` and `main`.** Settings → Rules → Rulesets, or Branches → Branch protection rules. Require a pull request. Do not allow bypass except Clayton, and write that exception down. Do not require the red CI checks until Phase 0E. Expected effect: pushes need a pull request. No domain change.
-7. **Vercel production branch.** Settings → Environments → Production → Branch Tracking. Change the branch to `release`. Save. If the dialog says it will deploy or assign a domain, cancel and stop.
-8. **Expected behaviour.** Public hostname still serves the deployment id from step 1. `main` pushes create previews only.
-9. **Triggers to avoid.** Do not promote, do not edit env vars, do not edit domains, do not press Redeploy. See 2.2.
-10. **Verify.** Reload the deployment that was Current. SHA and deployment id unchanged. Open the public hostname. It must be that same deployment.
+1. **Starting configuration.** Copy section 4.1.
+2. **SHAs.** Public production SHA: `c6a5a0768fd41981f1c336a827d12c33780198f5`. `main`: `7f6bf2f5e6eae8af48619db2a62f7996d98f3024` as of this note; re-copy `git rev-parse main` the day you act.
+3. **Project.** GitHub `clayton-web/rocket-communicator`. Vercel project `prj_7IVZdf2udKAJyNwllTHYDhiwLbVo`. Do the communicator project only. PM containment is an open decision and is not part of this sitting.
+4. **Release starting commit.** `c6a5a0768fd41981f1c336a827d12c33780198f5`. Not `b86d437` and not `7f6bf2f`.
+5. **Protect before the production-branch switch.** Where the platform allows a rule before the branch exists, set it first (section 4.3). Settings → Rules → Rulesets, or Branches → Branch protection rules. Require a pull request. Do not allow bypass except Clayton, and write that exception down. Do not require the red CI checks until Phase 0E.
+6. **Create `release`.** In GitHub → Code → Branches → New branch. Name `release`. Set the source to the SHA in step 4. If the page only offers existing branch names and not that SHA, stop. Expected effect: preview deployment at most; production domain unchanged (2.2). Verify the SHA. Then confirm protection on `release` and on `main` is active before the next step. If rules can only be created after the branch exists, keep that interval short and do not push anything else during it.
+7. **Vercel production branch.** Only after step 6. Settings → Environments → Production → Branch Tracking. Change the branch to `release`. Save. If the dialog says it will deploy or assign a domain, cancel and stop.
+8. **Expected behaviour.** Public hostname still serves `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE`. `main` pushes create previews only.
+9. **Triggers to avoid.** Do not promote, do not edit env vars, do not edit domains, do not press Redeploy. See 2.2 and section 4.5.
+10. **Verify.** Reload the deployment that was Current. SHA `c6a5a0768fd41981f1c336a827d12c33780198f5` and deployment id `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE` unchanged. Open `rocket-communicator-web.vercel.app`. It must be that same deployment.
 11. **Stop** if any id changed, a build started, or an env var or domain page was saved.
-12. **Configuration recovery.** Set Branch Tracking back to the previous branch name from step 1. Do not redeploy.
-13. **Application recovery.** If the hostname moved, Instant Rollback to the deployment id from step 1. Do not point production at `main`.
-14. **Repository end state.** `release` exists at the live SHA. `main` is unchanged. PR #1 is still open.
-15. **Production end state.** Same public SHA and deployment id as step 1. Reminder flags still off. No new production env vars.
+12. **Configuration recovery.** Set Branch Tracking back to the previous branch name from step 1. Do not redeploy. Do not point production at `main`.
+13. **Application recovery.** If the hostname moved, Instant Rollback to `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE`. Do not point production at `main`.
+14. **Repository end state.** `release` exists at `c6a5a0768fd41981f1c336a827d12c33780198f5`. `main` is unchanged. PR #1 is still open.
+15. **Production end state.** Same public SHA and deployment id as step 1. Reminder flags unchanged. No new production env vars.

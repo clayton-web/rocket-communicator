@@ -14,7 +14,32 @@ Store absolute execution timestamps in UTC. Keep the IANA zone and the local wal
 
 Tests have two layers: behavioural tests that do not bake a specific offset, and conformance fixtures for known transitions checked against authoritative rules. Expectations must not all be derived from the same library the implementation uses.
 
-The comment cites the B.C. government notice that the 8 March 2026 spring-forward is the last clock change. This pass read the tzdb file at `https://data.iana.org/time-zones/tzdb-2026e/northamerica` (Zone `America/Vancouver`, the `-7:00` line with no DST rule after `2026 Nov 1 2:00`). It did not fetch the government news page itself. ICU 78.3 agrees with that offset. The fixture for tests must quote the tzdb lines, not a value produced by `Intl`.
+The comment cites the B.C. government notice that the 8 March 2026 spring-forward is the last clock change. Provincial policy, the IANA file, and installed ICU are three different layers.
+
+## Authoritative sources
+
+Policy, both B.C. government publications:
+
+- "Adopting permanent daylight saving time", 2 March 2026, release 2026AG0013-000209. https://news.gov.bc.ca/releases/2026AG0013-000209 and archive https://archive.news.gov.bc.ca/releases/news_releases_2024-2028/2026AG0013-000209.htm . March 8, 2026 was the final seasonal clock change for affected Pacific-time communities. The 1 November 2026 rollback was eliminated. Pacific time remains UTC−7 year-round. Existing mountain-time arrangements in parts of B.C. are unaffected.
+- "No falling back with B.C.'s new time zone code, Pacific Time: PCT", 17 September 2026, release 2026CITZ0009-001073. https://news.gov.bc.ca/releases/2026CITZ0009-001073 . Pacific Time is the year-round designation. PCT is the official abbreviation. PST and PDT described the previous seasonal arrangement.
+
+IANA technical reference, read in this workspace from `https://data.iana.org/time-zones/tzdb-2026e/northamerica`, release identifier tzdb-2026e, file `northamerica`, Zone `America/Vancouver`: standard offset `-8:00` with Canada rules until `2026 Mar 9`; a temporary hack keeps format `PDT` until `2026 Nov 1 2:00`; then `-7:00` with rules `-` (no DST). The file's comment quotes release 2026AG0013-000209.
+
+## Five layers
+
+| Layer                         | What it decides                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Provincial policy             | UTC−7 year-round after the March 2026 change; abbreviation PCT                                                                  |
+| IANA technical implementation | tzdb-2026e models that offset; the November line is a CLDR workaround, not a fall back to UTC−8                                 |
+| Installed runtime             | ICU 78.3 on this machine matches the −07:00 offset. A runtime can lag the policy                                                |
+| Application scheduling        | IANA id `America/Vancouver`, local 09:00, stored per schedule. Not a fixed offset                                               |
+| Presentation                  | `Intl` short names. PST/PDT are not permanent labels. PCT is the government abbreviation. Do not assume every runtime emits PCT |
+
+Presentation note only: a future display may say Pacific Time or PCT. This document does not change application presentation code. If the UI still shows PST or PDT, that is a separate presentation issue.
+
+## Disposition
+
+The policy question is resolved for the CI repair. Production runtime compatibility and notification-delivery readiness stay open. No delivery is authorized.
 
 Runtime matrix to fill in Phase 0D, by behavioural probes where a version string is missing:
 
