@@ -91,11 +91,13 @@ describe('A8 lifecycle reminder reconciliation (PGlite)', () => {
 
   let sequence = 0;
 
-  async function seed(options: {
-    status?: TaskStatus;
-    withSchedule?: boolean;
-    advanceEnabled?: boolean;
-  } = {}) {
+  async function seed(
+    options: {
+      status?: TaskStatus;
+      withSchedule?: boolean;
+      advanceEnabled?: boolean;
+    } = {},
+  ) {
     sequence += 1;
     const taskId = `task_lc_${sequence}`;
     const dueLocalDate = parseLocalDate('2026-08-10');

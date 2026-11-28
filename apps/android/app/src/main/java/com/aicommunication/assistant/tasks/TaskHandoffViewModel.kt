@@ -483,19 +483,17 @@ class TaskHandoffViewModel(
             null
         }
 
-    private fun assignmentBanner(task: OwnerTask): String? =
-        when {
-            task.canReturnFailedAssignmentToOwner -> str(R.string.handoff_delivery_failed)
-            task.isAssigned -> str(R.string.handoff_already_assigned)
-            else -> null
-        }
+    private fun assignmentBanner(task: OwnerTask): String? = when {
+        task.canReturnFailedAssignmentToOwner -> str(R.string.handoff_delivery_failed)
+        task.isAssigned -> str(R.string.handoff_already_assigned)
+        else -> null
+    }
 
-    private fun assignmentBannerTone(task: OwnerTask): HandoffUiState.BannerTone =
-        when {
-            task.canReturnFailedAssignmentToOwner -> HandoffUiState.BannerTone.Warning
-            task.isAssigned -> HandoffUiState.BannerTone.Success
-            else -> HandoffUiState.BannerTone.Info
-        }
+    private fun assignmentBannerTone(task: OwnerTask): HandoffUiState.BannerTone = when {
+        task.canReturnFailedAssignmentToOwner -> HandoffUiState.BannerTone.Warning
+        task.isAssigned -> HandoffUiState.BannerTone.Success
+        else -> HandoffUiState.BannerTone.Info
+    }
 
     class Factory(
         private val application: Application,

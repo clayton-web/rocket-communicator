@@ -58,9 +58,7 @@ export type ReminderScheduleInitialStatus = 'active' | 'suspended_waiting';
 
 /** Establishment-time advance dispositions the Owner API may persist (D105, D178). */
 export type ReminderAdvanceEstablishmentDisposition =
-  | 'scheduled'
-  | 'skipped_window_elapsed'
-  | 'not_enabled';
+  'scheduled' | 'skipped_window_elapsed' | 'not_enabled';
 
 export interface CreateReminderScheduleInput {
   readonly id: string;

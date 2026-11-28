@@ -43,9 +43,7 @@ const failedAssignment: NonNullable<TaskDto['assignment']> = {
 
 describe('canReturnFailedAssignmentToOwner', () => {
   it('is true only for a non-terminal Task with a current failed assignment', () => {
-    expect(
-      canReturnFailedAssignmentToOwner({ ...base, assignment: failedAssignment }),
-    ).toBe(true);
+    expect(canReturnFailedAssignmentToOwner({ ...base, assignment: failedAssignment })).toBe(true);
   });
 
   it('is false for sent, pending, unassigned, and terminal Tasks', () => {
