@@ -112,12 +112,13 @@ describe('advance reminder disposition (D105)', () => {
       }).occurrenceAt,
     ).toBe('2026-03-07T17:00:00.000Z');
 
+    // 1 November 2026 stays UTC−7. 09:00 local is 16:00 UTC.
     expect(
       decideAdvanceReminder({
         dueLocalDate: localDate('2026-11-02'),
         establishedAt: '2026-10-30T12:00:00.000Z',
       }).occurrenceAt,
-    ).toBe('2026-11-01T17:00:00.000Z');
+    ).toBe('2026-11-01T16:00:00.000Z');
   });
 
   it('uses the calendar day before the due date across month and year boundaries', () => {
@@ -175,9 +176,7 @@ describe('advance reminder preference resolution (D178)', () => {
   };
 
   it('defaults new establishment without an explicit preference to ON', () => {
-    expect(resolveAdvanceReminderEnabled({ requested: undefined, priorSchedule: null })).toBe(
-      true,
-    );
+    expect(resolveAdvanceReminderEnabled({ requested: undefined, priorSchedule: null })).toBe(true);
   });
 
   it('lets an explicit OFF win on new establishment', () => {
@@ -185,9 +184,9 @@ describe('advance reminder preference resolution (D178)', () => {
   });
 
   it('preserves OFF across a live due-date change when the preference is omitted', () => {
-    expect(
-      resolveAdvanceReminderEnabled({ requested: undefined, priorSchedule: liveOff }),
-    ).toBe(false);
+    expect(resolveAdvanceReminderEnabled({ requested: undefined, priorSchedule: liveOff })).toBe(
+      false,
+    );
   });
 
   it('preserves ON across a live due-date change when the preference is omitted', () => {
@@ -298,7 +297,7 @@ describe('next overdue occurrence selection (D106)', () => {
     });
 
     expect(occurrence.occurrenceLocalDate).toBe('2026-12-26');
-    expect(occurrence.occurrenceAt).toBe('2026-12-26T17:00:00.000Z');
+    expect(occurrence.occurrenceAt).toBe('2026-12-26T16:00:00.000Z');
   });
 
   it('advances to the following local day once today 09:00 has elapsed', () => {
@@ -350,10 +349,10 @@ describe('next overdue occurrence selection (D106)', () => {
     expect(
       selectNextOverdueOccurrence({
         dueLocalDate: localDate('2026-10-30'),
-        // 10:00 PDT on 31 October.
+        // 10:00 local on 31 October (UTC−7). 1 November 09:00 is 16:00 UTC.
         now: '2026-10-31T17:00:00.000Z',
       }).occurrenceAt,
-    ).toBe('2026-11-01T17:00:00.000Z');
+    ).toBe('2026-11-01T16:00:00.000Z');
   });
 
   it('always returns exactly one future occurrence strictly after the due date', () => {
