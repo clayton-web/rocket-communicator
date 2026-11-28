@@ -14,7 +14,7 @@ Store absolute execution timestamps in UTC. Keep the IANA zone and the local wal
 
 Tests have two layers: behavioural tests that do not bake a specific offset, and conformance fixtures for known transitions checked against authoritative rules. Expectations must not all be derived from the same library the implementation uses.
 
-ICU 78.3 on this machine, and the CI Node runtime that failed the same assertions, report Vancouver as UTC−7 on 1 November 2026 and 15 January 2027, after a spring-forward on 8 March 2026. Treat that as supplied evidence. It is not an independent finding that British Columbia abolished the autumn return to standard time until it is checked against a provincial source and the matching IANA release. This pass did not retrieve those authoritative publications.
+The comment cites the B.C. government notice that the 8 March 2026 spring-forward is the last clock change. This pass read the tzdb file at `https://data.iana.org/time-zones/tzdb-2026e/northamerica` (Zone `America/Vancouver`, the `-7:00` line with no DST rule after `2026 Nov 1 2:00`). It did not fetch the government news page itself. ICU 78.3 agrees with that offset. The fixture for tests must quote the tzdb lines, not a value produced by `Intl`.
 
 Runtime matrix to fill in Phase 0D, by behavioural probes where a version string is missing:
 

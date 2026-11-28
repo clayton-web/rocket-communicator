@@ -12,12 +12,12 @@ The matrix is [adr/ADR-DECISION-MATRIX.md](../adr/ADR-DECISION-MATRIX.md).
 | [ADR-004](ADR-004-code-defined-registry.md)                     | Code-defined registry                             | Approved in principle — subject to text verification |
 | [ADR-005](ADR-005-entity-references.md)                         | Entity references, not copied rows                | Approved in principle — subject to text verification |
 | [ADR-006](ADR-006-memory-versus-context-free-interpretation.md) | Context-free first pass is an MVP strategy        | D3 MODIFY                                            |
-| [ADR-007](ADR-007-hybrid-memory-capture.md)                     | Hybrid memory                                     | Approved in principle — subject to text verification |
+| [ADR-007](ADR-007-hybrid-memory-capture.md)                     | Hybrid memory, temporary MVP limit                | Decision 5, with the nine-way distinction            |
+| [ADR-012](ADR-012-shared-api-without-parity.md)                 | Communicator is the initial shell                 | Decision 3 limited ruling                            |
 | [ADR-008](ADR-008-autonomy-ceiling.md)                          | Stages 1–3 stop at approved execution             | Approved in principle — subject to text verification |
 | [ADR-009](ADR-009-reminder-reuse.md)                            | Record follow-ups; do not deliver                 | D8 APPROVE; batch text not unconditional             |
 | [ADR-010](ADR-010-maintenance-command.md)                       | New maintenance command                           | Approved in principle — subject to text verification |
 | [ADR-011](ADR-011-naming-conflict.md)                           | PM stub is not this platform                      | Approved in principle — subject to text verification |
-| [ADR-012](ADR-012-shared-api-without-parity.md)                 | One API; later commercial PWA                     | Approved in principle — subject to text verification |
 | [ADR-013](ADR-013-organization-scope.md)                        | Organization scope on first rows                  | Approved in principle — subject to text verification |
 | [ADR-014](ADR-014-no-silent-entity-commit.md)                   | Verify every property write                       | D4 MODIFY                                            |
 | [ADR-015](ADR-015-production-branch-protection.md)              | Contain deployment before merge or CI repair      | D2 MODIFY; D9 conditions                             |

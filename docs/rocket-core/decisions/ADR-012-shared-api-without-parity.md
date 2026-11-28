@@ -1,37 +1,38 @@
-# ADR-012 — One Core API; the commercial PWA is a new shell
+# ADR-012 — Interface architecture and the initial commercial shell
 
-| Field    | Value                                                                                                                                 |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Date     | 2026-11-28                                                                                                                            |
-| Status   | Approved in principle — subject to text verification                                                                                  |
-| Approval | Batch ruling. Not unconditional approval of unread text. Text checked against the master document and the eight verification bullets. |
+| Field    | Value                                                                                                                                                      |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Date     | 2026-11-28                                                                                                                                                 |
+| Status   | Limited ruling (Phase 0A review, Decision 3)                                                                                                               |
+| Approval | Interface architecture and the initial communicator candidate are ruled. Branding and distribution are deferred. Unseen extra provisions are not approved. |
 
-## Problem
+## Approved interface architecture
 
-Master document §22–§24 require one shared foundation, a richer personal Android client, and a commercial PWA that reaches the same business outcomes without native screen capture. Feature parity is not required.
+These seven principles are already established and are not reopened:
 
-## Alternatives
+1. Rocket Core is the central intelligence and orchestration system.
+2. The personal interface may be a richer native Android application.
+3. The commercial interface may be a simpler PWA.
+4. Both interfaces should use the same underlying Core architecture.
+5. Feature parity is not required.
+6. Existing communicator functionality should be reused where appropriate.
+7. Interfaces must not become the authoritative owners of Core intelligence, memory, or orchestration.
 
-1. Treat Rocket Inspection as the commercial PWA and route field drafts through Core.
-2. Treat the PM dashboard web app as the commercial PWA.
-3. Define one Core HTTP API. Android is the personal client. A new online PWA is the commercial client. Inspection and PM remain applications.
+## Initial implementation
 
-## Recommended approach
+The existing communicator is the initial interface and the commercial-shell implementation candidate. A new commercial frontend is not required in order to establish a separate product identity. The communicator may evolve into the commercial Rocket Core interface while it continues to support existing functionality.
 
-Alternative 3. Inspection is a verified offline-first PWA (`clayton-web/rocket-inspection-app/README.md`, `docs/current-architecture.md`). The communicator web app is a companion, and tests reject a service worker (`apps/web/__tests__/p1-5-recipient-connectivity.test.tsx`). Neither is the commercial conversation shell described in §24.
+This does not block Phase 0 or the three-stage MVP.
 
-## Rationale
+## Deferred commercial branding and distribution
 
-Putting Core on the inspection draft path fights the frozen offline model. Using the PM dashboard as the shell makes Core a page inside the system of record. §4 says interfaces do not own intelligence, and applications stay independently usable.
+These decisions are separate and are not made here:
 
-## Dependencies
-
-None for the contract. A UI build is deferred past stage 1 unless the owner wants the PWA in the first demonstration. Stage 1 can be shown from Android or a minimal internal client.
-
-## Consequences
-
-The API carries `clientProfile`. Native screen capture is not a backend assumption (§23). The PWA uploads screenshots and documents instead (§24).
-
-## Text verification
-
-The commercial shell identity (a later online PWA, not the inspection app and not the PM dashboard) was in the original ADR and matches master document §§22–24 plus the inspection app's offline-first constraint. It does not delay the three-stage MVP. No separate ruling restated that identity. It stays inside the batch. If the director wants it split out, it is listed in [OPEN-DECISIONS.md](../OPEN-DECISIONS.md) as optional confirmation, not as a blocker.
+1. Final customer-facing product name.
+2. Whether Rocket Communicator remains a standalone branded application.
+3. Whether the commercial shell is branded Rocket Core.
+4. Commercial domain names.
+5. Customer onboarding experience.
+6. Subscription and billing structure.
+7. Commercial authentication configuration.
+8. Whether the personal and commercial interfaces eventually require separate frontend repositories.

@@ -1,17 +1,18 @@
 # Open decisions
 
-Still needs Clayton or the architecture director. Rulings already issued are not reopened.
+Rulings already issued are not reopened. Phase 0A is accepted. Option 1's direction is approved. Applying it is not authorized.
 
-| Item                                                                | Who                                               | Why it is still open                                                                                 |
-| ------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Accept or reject Phase 0C option 1 (`release` branch)               | Clayton, after director review of the proposal    | D2 says the mechanism must be proposed and reviewed. It is not applied                               |
-| Which SHA the public communicator host serves                       | Clayton, Vercel dashboard                         | GitHub Production deployment `7f6bf2f` and `docs/DEPLOYMENT.md` `b86d437` disagree. Alias not proven |
-| PM Vercel Git repository, branch, and deployed SHA                  | Clayton, Vercel dashboard                         | D6 list is incomplete. See [evidence/production-pm.md](evidence/production-pm.md)                    |
-| Whether private `rocket-pm-dashboard-app` is unused                 | Clayton                                           | D6 forbids assuming it is obsolete                                                                   |
-| Independent check of BC and IANA timezone rules against ICU 78.3    | Director or a later evidence note                 | D5: the ICU result is supplied evidence only                                                         |
-| Commercial PWA shell is a new app, not Inspection                   | Optional confirmation                             | Inside ADR-012 batch. Not a separate ruling. Not a Stage 1 blocker                                   |
-| In-process accept call versus HTTP for the first service credential | Director, if ADR-019's recommendation is rejected | D7 required the evaluation. ADR-019 recommends in-process with the same contract                     |
-| Emergency bypass list for protected branches                        | Clayton, at Phase 0E                              | Cannot be written until the GitHub plan's controls are known                                         |
-| Authorize Phase 0D CI repair                                        | Clayton, after 0C                                 | Explicitly not authorized by the documentation ruling                                                |
-| Authorize Phase 0G module                                           | Clayton, after Phase 0 exit                       | Not authorized now                                                                                   |
-| Merge PR #1                                                         | Clayton, only after the ten D9 conditions         | This pass does not merge                                                                             |
+| Item                                                                         | Who                                                    | Why it is still open                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------- |
+| Public hostname's deployment id and Git SHA, communicator and PM             | Clayton, [checklist](VERCEL-VERIFICATION-CHECKLIST.md) | Neither documented SHA is definitive until the domain is traced |
+| Apply Phase 0C after that baseline                                           | Clayton, explicit authorization                        | Direction is approved. The procedure is a template with blanks  |
+| Regenerate production-to-main diff from the confirmed live SHA               | Next docs pass after Clayton's table                   | `b86d437..main` may be the wrong range                          |
+| Which Android build is on the phone                                          | Clayton                                                | A Vercel SHA does not say                                       |
+| Eight deferred commercial branding and distribution decisions                | Later                                                  | ADR-012. They do not block Phase 0 or the MVP                   |
+| Extra provisions removed from ADR-012                                        | Director, if they should be decided                    | Listed in the Phase 0A-review completion report. Not approved   |
+| In-process accept versus HTTP                                                | Director only if ADR-019's recommendation is rejected  | Evaluation is recorded                                          |
+| Implement the CI proposal                                                    | Clayton, after 0C is verified                          | Proposal is written. Implementation is not authorized           |
+| Emergency bypass list                                                        | Clayton, at Phase 0E                                   | Depends on the protection UI actually offered                   |
+| Private May 2026 PM repo role                                                | Clayton                                                | Not assumed obsolete                                            |
+| PM security review in [evidence/production-pm.md](evidence/production-pm.md) | Before any production PM access                        | Preliminary scan is not an audit                                |
+| Authorize the pure module, the merge, and Stage 1                            | Clayton, at the stated gates                           | Not authorized                                                  |

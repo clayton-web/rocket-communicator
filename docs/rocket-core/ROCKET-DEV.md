@@ -29,3 +29,15 @@ Future opportunity analysis may use the ADR-021 field list. It does not log prom
 ## Gateway
 
 A later gateway between Core and a coding agent is a separate design. It is out of Phase 0 and out of Stages 1–3. The MVP path does not call it.
+
+## Constraints when Rocket Dev is eventually implemented
+
+Finding 2.4 of the Phase 0A review. Not implemented now.
+
+- Coding agents work in isolated branches or worktrees.
+- Development authorization is not merge authorization.
+- Merge authorization is not production release authorization.
+- Production release stays a separate controlled operation. The `release` branch direction exists so that distinction can be enforced.
+- Coding agents must not be able to change their own deployment safeguards.
+- A new capability does not become operational until it is verified and registered.
+- Cursor and Grok integration remains subject to technical verification. No agent may start another from a customer conversation in this phase.

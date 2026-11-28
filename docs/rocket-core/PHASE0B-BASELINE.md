@@ -1,5 +1,7 @@
 # Phase 0B — production baseline (read-only)
 
+Finding 2.1: neither `b86d437` nor `7f6bf2f` is the confirmed live SHA until the public hostname is traced in Vercel. Regenerate the comparison below against that confirmed SHA. A web deployment is not the Android build installed on a phone.
+
 Recorded 2026-11-28 from git and the GitHub API. No test push, no Vercel setting change, no authenticated PM read.
 
 ## SHAs

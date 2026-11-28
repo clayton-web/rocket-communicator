@@ -24,3 +24,7 @@ D6. Repository identity is not conclusive.
 - Confirmation the private May 2026 repository is unused, stale, or still connected somewhere
 
 No live PM read was performed.
+
+## Future security review (finding 2.3)
+
+Not done. Do not print any secret this review finds. Before any production PM access, check: tracked files, relevant git history, hard-coded credentials, public configuration, sensitive sample data, database connection strings, build artefacts, client-exposed environment variables, context-route authentication, authorization enforcement, organization and property isolation, and the read-only guarantee. Use an approved scanner. Do not rotate credentials unless an incident policy already allows it.
