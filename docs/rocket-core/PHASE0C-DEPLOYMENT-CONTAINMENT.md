@@ -1,6 +1,6 @@
 # Phase 0C — deployment containment
 
-Communicator containment is **approved for owner execution after preflight**. Cursor prepares this document and does not apply it. Do not create `release`, do not change Vercel, and do not change GitHub settings from this document.
+Communicator containment is **approved for owner execution after preflight**. Operative authority, 2026-12-01, per [rulings/CONTAINMENT_AUTHORIZATION_REVISION_RULING_VERBATIM.md](rulings/CONTAINMENT_AUTHORIZATION_REVISION_RULING_VERBATIM.md): a bounded, specifically authorized work package may be executed by Grok with least-privilege credentials. Cursor holds no credentials and stays on documentation and review. Clayton performs account-owner or personal-authentication steps. The Vercel production-branch switch is currently one of those steps when the connector cannot do it. This paragraph grants no credentials and authorizes no production change. Stop conditions, recovery, and the separate PM gate still apply ([rulings/CONTAINMENT_REVIEW_RULING_VERBATIM.md](rulings/CONTAINMENT_REVIEW_RULING_VERBATIM.md) §7). Do not create `release`, do not change Vercel, and do not change GitHub settings from this document alone.
 
 Sources for trigger behaviour, read 2026-11-28:
 
@@ -14,7 +14,7 @@ Sources for trigger behaviour, read 2026-11-28:
 
 ## 4. Safeguards from the Phase 0B/0C/0D ruling
 
-These sections are the earlier safeguards. The sequence Clayton may execute after preflight is “Communicator execution sequence (consolidated ruling B3)”. Cursor does not apply it.
+These sections are the earlier safeguards. The sequence a specifically authorized work package may follow after preflight is “Communicator execution sequence (consolidated ruling B3)”. Grok may execute that package with least-privilege credentials. Cursor does not apply it and holds no credentials. Clayton performs the personal-authentication steps, currently the Vercel production-branch switch if the connector cannot do it. This sentence grants no credentials and authorizes no production change.
 
 ### 4.1 Preflight before creating release
 
@@ -80,7 +80,7 @@ GitHub Free eligibility is accepted as supporting evidence. The agent token's HT
 
 ## Communicator execution sequence (consolidated ruling B3)
 
-Status: **approved for owner execution after preflight**. Cursor does not run these steps. Release starts at `c6a5a0768fd41981f1c336a827d12c33780198f5`, not at current `main`. Where GitHub can target a branch before it exists, set that rule before creating the branch. If the UI differs materially from this sequence, stop and report.
+Status: **approved for owner execution after preflight**. Grok may run a bounded, specifically authorized package of these steps with least-privilege credentials. Cursor does not run them and holds no credentials. Clayton runs the personal-authentication steps, currently the Vercel production-branch switch if the connector cannot do it. This status line grants no credentials and authorizes no production change. Release starts at `c6a5a0768fd41981f1c336a827d12c33780198f5`, not at current `main`. Where GitHub can target a branch before it exists, set that rule before creating the branch. If the UI differs materially from this sequence, stop and report.
 
 1. Complete the outstanding UI verification in the preflight checklist below.
 2. Reconfirm the public deployment and its exact SHA. Planning baseline: `rocket-communicator-web.vercel.app` serves `dpl_35AdfiQtbNdqMHiFmSwRE1YZbkcE` at `c6a5a0768fd41981f1c336a827d12c33780198f5`.
@@ -124,7 +124,7 @@ Check these in the Vercel and GitHub websites before step 1 is complete. Record 
 
 ## PM containment procedure
 
-Status: **prepared. Needs Clayton's separate approval before any PM setting is changed.** Direction is approved. Cursor does not apply it. Do not change both projects in the same sitting. Do not change repository visibility.
+Status: **prepared. Needs Clayton's separate approval before any PM setting is changed.** Direction is approved. Cursor holds no credentials and does not apply it. After that separate approval, a bounded package may be executed by Grok with least-privilege credentials. This status line grants no credentials and authorizes no production change. Do not change both projects in the same sitting. Do not change repository visibility.
 
 ### Baseline
 
