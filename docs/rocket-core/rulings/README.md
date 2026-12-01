@@ -1,0 +1,18 @@
+# Ruling record
+
+Historical decisions. A later file does not rewrite an earlier one. Where a later ruling changes a condition, the supersession note below is the pointer. The working Stage 1 scope is [../STAGE1_ANDROID_COORDINATOR_SCOPE.md](../STAGE1_ANDROID_COORDINATOR_SCOPE.md).
+
+| File                                                                                                         | Date       | Decision                                                                                 | Record                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------ | ---------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [PHASE_ANDROID_COORDINATOR_RULING.md](PHASE_ANDROID_COORDINATOR_RULING.md)                                   | 2026-12-01 | APPROVED WITH CONDITIONS. Planning only                                                  | The file's own header says the lists are transcribed faithfully and the wording is lightly condensed in places. This index does not call that file verbatim |
+| [PHASE_STAGE1_SCOPE_RULING_VERBATIM.md](PHASE_STAGE1_SCOPE_RULING_VERBATIM.md)                               | 2026-12-01 | APPROVED WITH CONDITIONS. Documentation revisions and planning only                      | Verbatim. Authoritative record of that ruling                                                                                                               |
+| [PHASE_STAGE1_SCOPE_RULING.md](PHASE_STAGE1_SCOPE_RULING.md)                                                 | 2026-12-01 | Same ruling as the verbatim file                                                         | Non-authoritative condensed summary. The header says so and points at the verbatim file                                                                     |
+| [PHASE_STAGE1_REVISED_SCOPE_RULING.md](PHASE_STAGE1_REVISED_SCOPE_RULING.md)                                 | 2026-12-01 | APPROVED WITH CONDITIONS. Documentation revisions and Phase 0G proposal preparation only | Verbatim                                                                                                                                                    |
+| [DIRECTIVE_ARCHITECTURAL_QUALITY_AND_DOCUMENTATION.md](DIRECTIVE_ARCHITECTURAL_QUALITY_AND_DOCUMENTATION.md) | 2026-12-01 | Proposed standing review standard                                                        | Verbatim. Not an authorization to change the repository, ADRs, or implementation                                                                            |
+
+## Supersession
+
+- Revised ruling §2 approves a new versioned confirmation route. That supersedes the earlier scope ruling's preference to extend `POST /api/v1/task-suggestions/{suggestionId}/approve` when safe (verbatim ruling §2, Question 7). The shared execution mechanism and the ban on a second approval engine are unchanged. The exact URL stays deferred (revised ruling §4.1).
+- Revised ruling §2.3 requires the legacy route to reject a strict-policy proposal, including when the Core feature flag is off. That tightens the earlier feature-isolation amendment. It does not reopen ADR-012.
+- Revised ruling §4.4 sets provisional lifecycle defaults as configurable policy, not permanent constants. It does not supersede ADR-020's "no migration in Phase 0G."
+- The quality directive does not supersede any ADR or ruling.

@@ -80,7 +80,9 @@ Not by overloading today's parser. `parseApproveSuggestionBody` and `approveOwne
 
 ## 10. Recommendation
 
-**UNRESOLVED** as the decision. The recommendation is a new versioned confirmation route for Rocket Core proposals, not a change to `POST /api/v1/task-suggestions/{suggestionId}/approve`.
+**Status: architectural direction approved; exact URL unresolved.** [rulings/PHASE_STAGE1_REVISED_SCOPE_RULING.md](rulings/PHASE_STAGE1_REVISED_SCOPE_RULING.md) §2 approves a new versioned confirmation route and supersedes the earlier preference to extend the legacy contract. The precise path is deferred to Stage 1 interface design (§4.1). It MUST follow existing API naming. It MUST NOT add a versioning framework. This assessment no longer treats the route choice as undecided.
+
+The approved direction is a new versioned confirmation route for Rocket Core proposals, not a change to the request contract of `POST /api/v1/task-suggestions/{suggestionId}/approve`.
 
 Why extending the existing route is unsuitable:
 
@@ -88,13 +90,11 @@ Why extending the existing route is unsuitable:
 - There is no stored proposal type on `TaskSuggestion` today. Inferring the policy from "no extra fields in the body" would treat a careful legacy client and a Core client the same, and would still accept a Core client that adds an override.
 - Feature isolation requires a disabled Core proposal to fail closed. The natural bug in a shared route is to skip the strict branch and call `approveOwnerSuggestion` anyway.
 
-How execution stays single:
+How execution stays single (direction only, not a suitability finding):
 
-- The new route would authenticate, load the server-owned proposal, check the hash, version, expiry, permission, and feature flag, and refuse body overrides.
-- It would then call the same domain transition and the same `persistApproveTaskSuggestion` transaction that creates the task, the suggestion update, the responsibility evidence, and the audit row.
-- `approveTaskSuggestion` and `persistApproveTaskSuggestion` remain the execution mechanism. The new route does not create tasks by a second code path.
-- The existing route stays the legacy contract and does not become a fallback for Core proposal ids.
+- The new route MUST authenticate, load the server-owned proposal, check identity, version, expiration, and permissions, and reject material overrides.
+- It SHOULD call the existing domain transition and `persistApproveTaskSuggestion` only after the checklist in the scope document (revised ruling §2.2) is satisfied. Those functions are a direction. They are not confirmed suitable without modification.
+- The new route MUST NOT create tasks by a second write path.
+- The legacy route MUST keep its current contract for legacy proposals and MUST reject a proposal classified as strict-policy. Classification MUST be server-owned. A client flag or `clientProfile` is not sufficient. That rejection MUST hold when the Core feature flag is off.
 
-Phase 0G may test the strict policy as pure functions. It must not add the route.
-
-The director decides whether this recommendation stands or whether a stored-type branch on the existing route is still required. Until that review, no endpoint is chosen.
+Phase 0G MAY test the strict policy as pure functions. It MUST NOT add the route.

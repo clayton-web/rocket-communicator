@@ -1,3 +1,5 @@
+> NON-AUTHORITATIVE condensed summary. The authoritative record of this ruling is [PHASE_STAGE1_SCOPE_RULING_VERBATIM.md](PHASE_STAGE1_SCOPE_RULING_VERBATIM.md). This file is kept only as a traceable summary. Do not treat it as the complete ruling.
+
 # ROCKET CORE — ARCHITECTURE DIRECTOR RULING: Stage 1 Android Coordinator Scope Document
 Relayed by Clayton Beckler on 2026-12-01. Reference: Draft PR #3, commit 9eed74734b842e6edf2115803751bf845bbba159. Decision: APPROVED WITH CONDITIONS. Document status: Draft — Pending Phase 0G Validation. Authorization: documentation revisions and architectural planning only. (Condensed transcription; all rulings, lists and conditions preserved.)
 

@@ -5,7 +5,8 @@
 Planning draft only. Clayton authorized the original draft and this revision on 2026-12-01. Governing rulings, in order for this draft:
 
 1. [rulings/PHASE_ANDROID_COORDINATOR_RULING.md](rulings/PHASE_ANDROID_COORDINATOR_RULING.md), stored byte for byte. Not edited by this revision.
-2. [rulings/PHASE_STAGE1_SCOPE_RULING.md](rulings/PHASE_STAGE1_SCOPE_RULING.md), stored byte for byte. It answers questions Q1–Q7 and adds amendments A–E. Where it conditions the earlier draft, it controls this document.
+2. [rulings/PHASE_STAGE1_SCOPE_RULING_VERBATIM.md](rulings/PHASE_STAGE1_SCOPE_RULING_VERBATIM.md) is the authoritative Stage 1 scope ruling. [rulings/PHASE_STAGE1_SCOPE_RULING.md](rulings/PHASE_STAGE1_SCOPE_RULING.md) is a non-authoritative condensed summary of that same ruling.
+3. [rulings/PHASE_STAGE1_REVISED_SCOPE_RULING.md](rulings/PHASE_STAGE1_REVISED_SCOPE_RULING.md) accepts this document as the working scope and supersedes the earlier preference to extend the legacy approve route. See [rulings/README.md](rulings/README.md).
 
 Nothing here is an implementation authorization, a merge authorization, a migration, or a production change. Wording is proposed or intended. It does not create a new architectural commitment. The final HTTP confirmation path is unresolved until the director reviews [STAGE1_APPROVAL_ENDPOINT_COMPATIBILITY_ASSESSMENT.md](STAGE1_APPROVAL_ENDPOINT_COMPATIBILITY_ASSESSMENT.md).
 
@@ -111,7 +112,9 @@ Proposed errors: unauthenticated; feature disabled; organization or property not
 
 ### 4.2 Strict confirmation
 
-Proposed request, all binding, none of them a substitute for the stored proposal: authenticated actor (from the session, not the body); organization; proposal id; proposal version; capability and action type; resolved property id; the material action payload or its canonical content hash; expiration time; acknowledgement. The request must not be able to replace the task description, the property, the due date, or any other material field.
+**Decision (revised ruling §2): a new versioned confirmation route. Mandatory.** The exact URL is **deferred** to Stage 1 interface design (revised ruling §4.1). It MUST follow existing API naming and versioning. It MUST NOT introduce a new versioning framework. The URL is not a Phase 0G blocker. Phase 0G MUST stay independent of route names.
+
+Proposed request, all binding, none of them a substitute for the stored proposal: authenticated actor (from the session, not the body); organization; proposal id; proposal version; capability and action type; resolved property id; the material action payload or its canonical content hash; expiration time; acknowledgement. The request MUST NOT replace the task description, the property, the due date, or any other material field.
 
 Proposed response: the task id existing domain services created, the fields read back after the write, and the conversation status.
 
@@ -166,7 +169,59 @@ Three different things:
 | Stored reminder record      | A schedule row, only if the existing product already supports recording one without sending. Creating one is not delivery |
 | Automated reminder delivery | Sending a notification. Remains disabled. Stage 1 does not enable it                                                      |
 
-The Android UI must say, in plain language, that a saved follow-up does not mean Clayton will be notified, for as long as delivery stays disabled.
+The Android UI MUST say that a saved follow-up does not mean Clayton will be notified, for as long as delivery stays disabled.
+
+### 5.4 Legacy-route bypass (revised ruling §2.3)
+
+**Mandatory.** A new confirmation route does not by itself stop a strict-policy proposal from being posted to `POST /api/v1/task-suggestions/{suggestionId}/approve`. The legacy route MUST reject a proposal governed by the strict policy. That rejection MUST remain effective when the Core feature flag is off. Classification MUST be trusted and server-owned. A client flag, route preference, or `clientProfile` value is prohibited as the discriminator.
+
+Acceptable approaches, **proposed for Stage 1 design review**, not chosen here:
+
+- A persisted proposal classification.
+- A server-owned capability or policy identifier.
+- A structurally distinct proposal representation with an enforced execution boundary.
+
+### 5.5 Reconciliation and idempotency (revised ruling §2.4)
+
+**Verified on this tree, not a new store:**
+
+- `persistApproveTaskSuggestion` writes the task, the suggestion update, the responsibility row, and the `AuditEvent` in one `db.$transaction` (`packages/db/src/transactions/a6-owner-suggestion-transactions.ts`).
+- `updateTaskSuggestionWithExpectedVersion` updates only when `id`, `organizationId`, and `version` match (`packages/db/src/repositories/suggestion-repository.ts`).
+- `TaskSuggestion.approvedTaskId` is unique (`packages/db/prisma/schema.prisma`).
+- `owner-suggestion-routes.test.ts` records that approve has no idempotency key: a replay returns HTTP 409 and does not return the created task.
+
+**Consequence.** Atomicity and the unique `approvedTaskId` can stop a second task for the same suggestion. They do not let the client recover the original outcome from the 409. A read of that suggestion id, which already exposes `approvedTaskId`, is an existing reference. A separate idempotency table is **not proposed**. Stage 1 design SHOULD recover the original task through that proposal id before adding infrastructure.
+
+The five cases that MUST be reconcilable without a second task: the transaction commits and the HTTP response is lost; Android retries after a timeout; the app closes immediately after confirmation; two confirmation requests arrive together; a previously successful confirmation is submitted again. The client MUST be able to recover the original outcome or a reliable reference to it.
+
+### 5.6 Shared execution mechanism (revised ruling §2.2)
+
+`approveTaskSuggestion` and `persistApproveTaskSuggestion` are a **direction**, not a finding that they are suitable unchanged. Before Stage 1 implementation, verification MUST show that the shared mechanism:
+
+- cannot substitute unapproved action content
+- cannot bypass the strict policy through another entry point
+- provides the required atomicity and concurrency
+- supports the reconciliation in §5.5
+- preserves existing domain ownership
+- writes sufficient audit evidence
+
+If it cannot, a narrowly scoped change to that shared mechanism MAY be proposed. Duplicating the business write to avoid editing it is prohibited.
+
+### 5.7 Temporary lifecycle (revised ruling §4.4)
+
+**Configurable policy values, not permanent constants.** Provisional pilot defaults:
+
+| State                                  | Provisional default                                                                                                                                                                                                                                |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Conversation idle                      | 24 hours after the last meaningful interaction                                                                                                                                                                                                     |
+| Conversation absolute life             | 7 days from creation. An expired conversation MUST NOT resume silently                                                                                                                                                                             |
+| Proposal validity                      | 24 hours from creation, checked at confirmation. Extending the conversation MUST NOT extend proposal validity                                                                                                                                      |
+| Temporary raw input                    | Only while an active conversation, clarification, or interruption recovery needs it. Delete when no longer needed. MUST NOT outlive the conversation unless a later authorization says so. MUST NOT be the default contents of a durable audit row |
+| Durable approval and execution records | MUST NOT be deleted only because the conversation expired. Follow existing audit and business-record retention                                                                                                                                     |
+
+Logical expiry MUST be enforced even if a cleanup job does not run. Cleanup SHOULD use existing infrastructure. A new scheduler, worker, or external service is prohibited unless necessity is demonstrated. Phase 0G MAY evaluate expiry from a supplied timestamp and these policy inputs. It MUST NOT implement cleanup.
+
+Raw input (revised ruling §4.3): do not retain it by default beyond the operational need above. No new `rawInput` column is required merely because `InterpretationRun` lacks one. Permanent conversation history, learning, training, and unrestricted logs are prohibited. If a specific audit purpose needs the original instruction, the purpose, period, and access controls MUST be written down before implementation.
 
 ## 6. Security and server-side controls
 
@@ -220,7 +275,9 @@ Step A, on the authorized synthetic-data run, record and separate successful, cl
 - successful completion rate
 - percentage resolved without AI
 
-Step B: after that baseline, submit proposed numerical targets and operating limits for review. Those numbers must be approved before Stage 1 is declared complete. This draft does not invent them.
+Step B numerical acceptance thresholds are **deferred** until that baseline exists (revised ruling §4.2). They MUST be submitted for review before Stage 1 is declared complete. This draft does not invent them. No separate analytics platform is proposed.
+
+**Pre-pilot operational safety limits are a different requirement.** They MUST be proposed before any AI-enabled pilot, and they MAY later change by an authorized configuration change. They are not the Step B targets. The proposal MUST cover: maximum model calls per interaction or workflow; maximum retries; maximum clarification-loop length; request timeout behaviour; input and output size limits; model failure handling; cost containment and emergency disablement.
 
 Immediate structural rules, in force without waiting for Step B:
 
@@ -322,14 +379,26 @@ Questions the director has now answered, recorded so they are not reopened:
 - Q6. Measure first, then propose numbers, and get those numbers approved before Stage 1 is complete.
 - Q7. Do not reuse the current approve route as-is, and do not build a second approval engine. The URL is unresolved pending the assessment.
 
-Still unresolved, for the director:
+Resolved by the revised ruling, and no longer open:
 
-- The final HTTP confirmation design. The assessment recommends a new versioned route that delegates to the same persistence transaction. That recommendation is not a decision.
-- The numeric Step B thresholds, which cannot exist until Step A has run.
-- Whether any temporary `rawInput` retention is needed at all. Default is no permanent raw storage.
-- The exact lifetime and cleanup of temporary conversation rows, to be proposed with the Stage 1 persistence proposal, not in Phase 0G.
+- Confirmation route shape: a new versioned route. Exact URL deferred (§4.2).
+- Step B numbers: deferred until the baseline. Pre-pilot safety limits are separate (§8).
+- Raw input: restricted. Not stored by default beyond the active need (§5.7).
+- Temporary lifecycle: provisional configurable defaults in §5.7. Cleanup design is still for Stage 1, using existing infrastructure.
 
-No conflict found that this draft resolves by editing an ADR or the master document. None were edited.
+Still unresolved:
+
+- The exact confirmation path string, during Stage 1 interface design.
+- Which of the three server-owned classification approaches in §5.4 is used.
+- Whether `approveTaskSuggestion` and `persistApproveTaskSuggestion` pass the §5.6 checklist without a narrow change.
+- Step B numbers, after Step A.
+- How expired temporary rows are cleaned up with existing infrastructure.
+
+### 10.1 Contradiction review
+
+Documents actually read for this pass: master §§4, 5, 22, and 23; ADR-001, ADR-006, ADR-012, and ADR-020; the Android coordinator ruling header; the verbatim Stage 1 scope ruling Question 7; the revised ruling §§2, 4, 5, 6, 7, and 9.
+
+No new conflict requires an ADR or master edit. The revised ruling §2 supersedes Question 7's preference to extend the legacy approve route. That supersession is recorded in [rulings/README.md](rulings/README.md). ADR-012 still permits a minimal internal client and still requires a usable interface for operational completion; §7 follows that without a web shell. ADR-020 still forbids a Phase 0G migration; §5.7 does not add one. Master §23 still lists later Android capabilities; §11 defers them. ADR-001's automated import check is not present yet in `packages/domain/eslint.config.mjs` (it only spreads `@aicaa/eslint-config/next`). That is a gap for the Phase 0G proposal, not a contradiction in this scope. None of those files were edited.
 
 ## 11. Exclusions and authorization boundaries
 
@@ -356,3 +425,4 @@ The scope ruling accepts the following, subject to the module matching the maste
 13. Existing Communicator routes still run when Core is disabled.
 14. Feature flags are read only in the surrounding application or adapter. The pure module may receive policy inputs. It must not read environment variables, remote configuration, or a flag provider.
 15. Any time-dependent policy receives an explicit clock or timestamp. The module does not read the process clock itself for that decision.
+16. Lifecycle durations in §5.7 are supplied policy inputs, not constants compiled into the module.
