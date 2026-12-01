@@ -160,6 +160,41 @@ Risk: a later adapter imports Core and also calls the legacy approve route for a
 - Numeric pre-pilot safety limits. The policy type SHOULD carry them, but the numbers are not chosen here.
 - Whether a later Stage 1 change to `persistApproveTaskSuggestion` is required. Out of this phase. Scope §5.6 is the checklist.
 
+## Director conditions (ruling §4)
+
+Authoritative text: [../rulings/PHASE0G_PROPOSAL_RULING_VERBATIM.md](../rulings/PHASE0G_PROPOSAL_RULING_VERBATIM.md) §4. This section records only what changes in the proposal.
+
+The six modules in §B are organizational boundaries, not six abstraction layers. The implementation MUST be the smallest set of files that stays testable. It MUST NOT add a generic capability registry, plugin framework, workflow engine, event bus, dependency-injection framework, or other speculative extension mechanism (ruling §3).
+
+A Core proposal type does not imply a persisted proposal entity. Persistence shape stays deferred to Stage 1 design (ruling §1 and §5).
+
+**C1.** Boundary enforcement MUST be an allowlist of permitted internal package dependencies, not only a deny-list of known packages. The check MUST cover static imports, type-only imports, re-exports, dynamic imports, and indirect paths. It MUST include a negative test, or other reproducible evidence, that a prohibited dependency fails the check. That check MUST run inside the existing required job **Domain lint, test, build** (`.github/workflows/ci.yml`). That job already runs `pnpm --filter @aicaa/domain lint` and `pnpm test:domain` for the pure package. The Web job's `pnpm lint` step is an explicit filter list in the root `package.json` (`@aicaa/web`, `@aicaa/domain`, `@aicaa/db`, `@aicaa/ai`) and the Web job is skipped when Domain fails, so it MUST NOT be the only place the boundary check runs. No new workflow is proposed. The missing ADR-001 import check in `packages/domain/eslint.config.mjs` is a separate existing gap. This phase MUST NOT become a repository-wide import remediation.
+
+**C2.** Type ownership, from files read for this amendment. Anything not in that list is unverified.
+
+| Kind                              | What was read                                                                                                                                                                                                                                                                          | Proposal change                                                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Safely reusable shared type       | None found that can be imported without the domain barrel                                                                                                                                                                                                                              | Do not import `@aicaa/domain`                                                                                           |
+| Core-specific orchestration types | Not in the repo yet                                                                                                                                                                                                                                                                    | MUST be defined in `@aicaa/rocket-core`                                                                                 |
+| Domain-owned business types       | `packages/domain/src/entities/task-suggestion.ts`; `types/actor.ts` (imports capability and assignment types); `types/ids.ts` (branded task, suggestion, and Gmail ids); `src/index.ts` re-exports `UtcInstant` and `TaskSuggestion` from the only public export, `package.json` `"."` | MUST NOT be imported into Core. `UtcInstant` is a string alias, but the public entry also exports the legacy suggestion |
+| Transport and persistence         | OpenAPI `ApproveTaskSuggestionRequest` in `packages/contracts/openapi/components/schemas/task-suggestion.yaml`; Prisma `TaskSuggestion` and `AuditEvent`                                                                                                                               | Stay outside Core. Map at the adapter                                                                                   |
+
+Where a domain type cannot be imported without that barrel, Core MUST use a minimal owned representation and the adapter MUST map it. No shared-type package restructure.
+
+**C3.** Pure decision functions MUST NOT read system time, environment variables, external services, or a random id generator. Identifiers MUST be supplied as inputs or created outside the module. `interpretation.ts` MUST only consume and validate a supplied result. It MUST NOT call an AI provider.
+
+**C4.** `approval.ts` evaluates policy on supplied inputs. It does not enforce runtime security. Phase 0G MUST NOT claim database atomicity, durable idempotency, current authorization, persistence integrity, concurrent execution safety, or legacy-route bypass prevention. Typed outcomes MUST separate "eligible for execution" from "verified execution success". Pure approval tests are not proof the workflow is secure.
+
+**C5.** For one proposal version, material fields MUST be treated as immutable. A material change MUST be a revised proposal and a new approval. `readonly` in TypeScript is not runtime or persisted immutability. Phase 0G defines the integrity inputs and the validation behaviour only. Hashing, persistence, and transport stay unresolved.
+
+**C6.** The only capability in this phase is property-linked task capture: recognize that capability, identify missing or ambiguous information, request clarification, consume supplied authorized property context, build a structured proposal, evaluate approval policy, and return a typed outcome. Any other capability MUST return an explicit unsupported outcome. Owner-person resolution, PM intelligence, and maintenance workflows are out of scope.
+
+Ruling §6 items (confirmation URL, server-owned classification and legacy-route bypass, shared-mechanism verification, temporary cleanup, pre-pilot safety limits, and post-baseline numeric thresholds) stay deferred. Phase 0G implementation choices MUST NOT settle them.
+
+Ruling §7: implementation stays blocked until containment, the PR #2 merge, the PR #1 merge, an accepted baseline, an update of this proposal's commit references to that baseline, and Clayton's explicit implementation authorization. References in §A to `c383081` and `ab09125` are the drafting baseline only. They MUST be replaced after those pulls land. PR #5 stays independently reviewable. Unrelated documentation MUST NOT be copied into the implementation pull request.
+
+Ruling §8 adds acceptance evidence on top of §7 below. Pure-policy tests MUST be labelled as such. Tests that need HTTP, a database, or the legacy route are Stage 1 integration tests and MUST NOT be presented as Phase 0G proof. New evidence required, not repeated from §7: independent pure-module execution; deterministic supplied inputs; supported and unsupported capabilities; missing information and ambiguity; structured proposal generation; material proposal-change handling; approval and expiration policy; explicit failure outcomes; automated boundary enforcement and a demonstrated rejected import; no network, database, or delivery dependency; no change to existing business-write paths; existing application regression checks still pass; all four required CI checks pass. A skipped Web check is not a pass.
+
 ## 7. Acceptance criteria
 
 - The package builds and its tests pass with no network and no database.
