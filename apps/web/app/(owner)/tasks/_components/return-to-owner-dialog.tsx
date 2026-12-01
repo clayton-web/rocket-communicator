@@ -108,8 +108,8 @@ export function ReturnToOwnerDialog({
         <h2 id={titleId}>Return to owner</h2>
         <div id={descId}>
           <p>
-            Delivery to <strong>{recipientLabel}</strong> failed. Returning this Task removes
-            that failed assignment and leaves the Task with you, unassigned.
+            Delivery to <strong>{recipientLabel}</strong> failed. Returning this Task removes that
+            failed assignment and leaves the Task with you, unassigned.
           </p>
           <p>The failed delivery will not be retried or sent again.</p>
           <p>After this, you can hand the Task off again when you are ready.</p>

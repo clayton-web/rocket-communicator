@@ -45,8 +45,7 @@ export async function POST(request: Request) {
 async function readOptionalSyncBody(
   request: Request,
 ): Promise<
-  | { ok: true; confirmHistoryCursorReseed: boolean }
-  | { ok: false; response: NextResponse }
+  { ok: true; confirmHistoryCursorReseed: boolean } | { ok: false; response: NextResponse }
 > {
   const text = await request.text();
   if (!text.trim()) {
@@ -70,11 +69,7 @@ function parseSyncBody(
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       ok: false,
-      response: jsonErrorResponse(
-        'VALIDATION_ERROR',
-        'Request body must be a JSON object.',
-        400,
-      ),
+      response: jsonErrorResponse('VALIDATION_ERROR', 'Request body must be a JSON object.', 400),
     };
   }
   const record = parsed as Record<string, unknown>;

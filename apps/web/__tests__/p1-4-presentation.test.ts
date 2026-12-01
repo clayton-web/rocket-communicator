@@ -54,11 +54,11 @@ describe('Owner display timezone (D117)', () => {
     expect(formatOwnerDateTime('2026-03-08T10:00:00.000Z')).toBe('Mar 8, 2026, 3:00 a.m. PDT');
   });
 
-  it('renders the correct local day across the fall-back transition', () => {
-    // Vancouver falls back 2026-11-01 at 02:00 PDT -> 01:00 PST. The same wall-clock hour
-    // occurs twice, and only the zone abbreviation distinguishes the two instants.
-    expect(formatOwnerDateTime('2026-11-01T08:30:00.000Z')).toBe('Nov 1, 2026, 1:30 a.m. PDT');
-    expect(formatOwnerDateTime('2026-11-01T09:30:00.000Z')).toBe('Nov 1, 2026, 1:30 a.m. PST');
+  it('renders 1 November 2026 on UTC−7 without a repeated hour', () => {
+    // tzdb-2026e keeps America/Vancouver at UTC−7. 08:30Z is 01:30 local and
+    // 09:30Z is 02:30 local. The short zone name is presentation, not the assertion.
+    expect(formatOwnerDateTime('2026-11-01T08:30:00.000Z')).toContain('Nov 1, 2026, 1:30 a.m.');
+    expect(formatOwnerDateTime('2026-11-01T09:30:00.000Z')).toContain('Nov 1, 2026, 2:30 a.m.');
   });
 
   it('shows the Vancouver calendar day, not the UTC day, near midnight', () => {

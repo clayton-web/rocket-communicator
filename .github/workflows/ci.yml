@@ -196,6 +196,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # v3 defaults to "tools platform-tools". The removed "tools" package
+          # makes sdkmanager fail. platform-tools stays; platforms and
+          # build-tools are installed in the next step.
+          packages: platform-tools
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses >/dev/null || true
