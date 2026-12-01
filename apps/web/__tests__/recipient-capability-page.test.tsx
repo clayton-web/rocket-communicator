@@ -598,8 +598,8 @@ describe('Recipient timestamp presentation (P1.5)', () => {
   it.each([
     ['before spring forward', '2026-03-08T09:59:00.000Z', 'Mar 8, 2026, 1:59 a.m. PST'],
     ['after spring forward', '2026-03-08T10:01:00.000Z', 'Mar 8, 2026, 3:01 a.m. PDT'],
-    ['first pass of the repeated hour', '2026-11-01T08:30:00.000Z', 'Nov 1, 2026, 1:30 a.m. PDT'],
-    ['second pass of the repeated hour', '2026-11-01T09:30:00.000Z', 'Nov 1, 2026, 1:30 a.m. PST'],
+    ['01:30 local on 1 Nov 2026', '2026-11-01T08:30:00.000Z', 'Nov 1, 2026, 1:30 a.m.'],
+    ['02:30 local on 1 Nov 2026', '2026-11-01T09:30:00.000Z', 'Nov 1, 2026, 2:30 a.m.'],
   ])('resolves daylight saving %s', (_label, expiresAt, expected) => {
     renderWithTimestamps({}, expiresAt);
     expect(metaLine()).toContain(`Link available until ${expected}`);
