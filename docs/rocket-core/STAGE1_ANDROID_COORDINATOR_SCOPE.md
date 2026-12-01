@@ -2,165 +2,175 @@
 
 **Draft — Pending Phase 0G Validation**
 
-Planning draft only. Clayton authorized this documentation on 2026-12-01. The governing ruling is [rulings/PHASE_ANDROID_COORDINATOR_RULING.md](rulings/PHASE_ANDROID_COORDINATOR_RULING.md) (APPROVED WITH CONDITIONS, planning only). Nothing in this file is an implementation authorization, a merge authorization, or a production change.
+Planning draft only. Clayton authorized the original draft and this revision on 2026-12-01. Governing rulings, in order for this draft:
 
-Wording below is proposed or intended. It does not create a new architectural commitment. Assumptions about Phase 0G are listed in section 12 and have to be reconciled before any Stage 1 implementation approval.
+1. [rulings/PHASE_ANDROID_COORDINATOR_RULING.md](rulings/PHASE_ANDROID_COORDINATOR_RULING.md), stored byte for byte. Not edited by this revision.
+2. [rulings/PHASE_STAGE1_SCOPE_RULING.md](rulings/PHASE_STAGE1_SCOPE_RULING.md), stored byte for byte. It answers questions Q1–Q7 and adds amendments A–E. Where it conditions the earlier draft, it controls this document.
+
+Nothing here is an implementation authorization, a merge authorization, a migration, or a production change. Wording is proposed or intended. It does not create a new architectural commitment. The final HTTP confirmation path is unresolved until the director reviews [STAGE1_APPROVAL_ENDPOINT_COMPATIBILITY_ASSESSMENT.md](STAGE1_APPROVAL_ENDPOINT_COMPATIBILITY_ASSESSMENT.md).
 
 ## 1. References
 
-Verified against `docs/rocket-core/MASTER_ARCHITECTURE.md` and the ADR files in `docs/rocket-core/decisions/`. Section numbers are the numbered headings in the master document.
+Verified against `docs/rocket-core/MASTER_ARCHITECTURE.md` and `docs/rocket-core/decisions/`. Section numbers are the numbered headings in the master document.
 
-| Source                                                                    | What this draft uses it for                                                                                                |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Master §4 Architectural Layers                                            | Interfaces, Core, integration, and specialized apps stay separate                                                          |
-| Master §5 Architectural Deployment Strategy                               | Modular monolith; no separate Core service for this stage                                                                  |
-| Master §6 AI Usage Policy                                                 | Software first; AI only where deterministic software is not enough                                                         |
-| Master §7 AI Cost and Performance Controls                                | Record cost and latency; do not invent a baseline                                                                          |
-| Master §9 Source-of-Truth Ownership                                       | Apps keep business records. Core does not become the task or property store                                                |
-| Master §10 Generalized Entity Resolution                                  | Exact match, alias, then clarification. AI is last                                                                         |
-| Master §11 Context Management                                             | Working context for the current case, not a new memory product                                                             |
-| Master §16 Permission-Based Autonomy and §17 Permission Scope             | Approval is for a specific action and its parameters                                                                       |
-| Master §19 Failure Recovery                                               | A failed or interrupted step is reported, not invented as success                                                          |
-| Master §21 Reminder Capabilities                                          | Capture of a reminder is not delivery                                                                                      |
-| Master §22 Shared Backend Strategy                                        | One backend. Android may be the richer personal client                                                                     |
-| Master §23 Native Android Capabilities                                    | Text is in scope for Stage 1. Voice, share, screen capture, and notifications are later, and section 11 excludes them here |
-| Master §24 Commercial PWA Capabilities                                    | Deferred. No commercial shell in this stage                                                                                |
-| Master §26 Stage 1: Context-Aware Task Capture                            | The milestone this draft narrows to property-linked task and reminder capture                                              |
-| [ADR-001](decisions/ADR-001-logical-module-first.md)                      | Pure in-process module. No separate service on day one                                                                     |
-| [ADR-002](decisions/ADR-002-task-system-of-record.md)                     | Communicator `Task` stays the task system of record                                                                        |
-| [ADR-006](decisions/ADR-006-memory-versus-context-free-interpretation.md) | First interpretation pass stays context-free                                                                               |
-| [ADR-007](decisions/ADR-007-hybrid-memory-capture.md)                     | Working context is allowed. Long-term memory is not this stage                                                             |
-| [ADR-008](decisions/ADR-008-autonomy-ceiling.md)                          | Stages 1–3 stop at approved execution                                                                                      |
-| [ADR-009](decisions/ADR-009-reminder-reuse.md)                            | Follow-up capture without delivery                                                                                         |
-| [ADR-012](decisions/ADR-012-shared-api-without-parity.md)                 | Existing communicator is the initial interface. Provision 5 prefers reuse over a new frontend                              |
-| [ADR-014](decisions/ADR-014-no-silent-entity-commit.md)                   | Property confirmation is part of the action approval, and a separate question when the match is ambiguous                  |
-| [ADR-018](decisions/ADR-018-timezone.md)                                  | `America/Vancouver` is the IANA zone for local intent. Not a fixed offset                                                  |
-| [ADR-019](decisions/ADR-019-service-authentication.md)                    | In-process call still carries service principal, user, organization, and the approved payload                              |
-| [ADR-020](decisions/ADR-020-core-schema.md)                               | Any later Core rows would be a schema inside the communicator database. No migration is authorized                         |
+| Source                                                                    | What this draft uses it for                                                                                                            |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Master §4 Architectural Layers                                            | Interfaces, Core, integration, and specialized apps stay separate                                                                      |
+| Master §5 Architectural Deployment Strategy                               | Modular monolith; no separate Core service for this stage                                                                              |
+| Master §6 AI Usage Policy                                                 | Software first; AI only where deterministic software is not enough                                                                     |
+| Master §7 AI Cost and Performance Controls                                | Measure, then set numbers. Do not invent a baseline                                                                                    |
+| Master §9 Source-of-Truth Ownership                                       | Apps keep business records. Core does not become the task or property store                                                            |
+| Master §10 Generalized Entity Resolution                                  | Exact match, alias, then clarification. An AI-produced identifier is never authoritative                                               |
+| Master §11 Context Management                                             | Working context for the current case, not a new memory product                                                                         |
+| Master §16 Permission-Based Autonomy and §17 Permission Scope             | Approval is for a specific action and its parameters                                                                                   |
+| Master §19 Failure Recovery                                               | An uncertain outcome is reconciled before another business write                                                                       |
+| Master §21 Reminder Capabilities                                          | A follow-up date is not delivery                                                                                                       |
+| Master §22 Shared Backend Strategy                                        | One backend. Android may be the richer personal client                                                                                 |
+| Master §23 Native Android Capabilities                                    | Richer native capabilities remain the longer direction. Stage 1 does not build them. The section is not edited                         |
+| Master §24 Commercial PWA Capabilities                                    | Deferred. No commercial shell and no web coordinator in this stage                                                                     |
+| Master §26 Stage 1: Context-Aware Task Capture                            | The milestone this draft narrows to property-linked task capture                                                                       |
+| [ADR-001](decisions/ADR-001-logical-module-first.md)                      | Pure in-process module. No separate service on day one                                                                                 |
+| [ADR-002](decisions/ADR-002-task-system-of-record.md)                     | Communicator `Task` stays the task system of record                                                                                    |
+| [ADR-006](decisions/ADR-006-memory-versus-context-free-interpretation.md) | Q1: the first model call stays free of retrieved business context. Not reopened                                                        |
+| [ADR-007](decisions/ADR-007-hybrid-memory-capture.md)                     | Hybrid memory stands. Stage 1 does not add long-term memory                                                                            |
+| [ADR-008](decisions/ADR-008-autonomy-ceiling.md)                          | Stages 1–3 stop at approved execution                                                                                                  |
+| [ADR-009](decisions/ADR-009-reminder-reuse.md)                            | Follow-up capture without delivery                                                                                                     |
+| [ADR-012](decisions/ADR-012-shared-api-without-parity.md)                 | Q2: API tests may serve as the minimal internal client for backend validation. Not edited                                              |
+| [ADR-014](decisions/ADR-014-no-silent-entity-commit.md)                   | Property confirmation is part of the action approval, and a separate question when the match is ambiguous                              |
+| [ADR-018](decisions/ADR-018-timezone.md)                                  | `America/Vancouver` is the IANA zone for local intent. Not a fixed offset                                                              |
+| [ADR-019](decisions/ADR-019-service-authentication.md)                    | In-process call still carries service principal, user, organization, and the approved payload                                          |
+| [ADR-020](decisions/ADR-020-core-schema.md)                               | Q3: temporary coordination rows, if later authorized, stay inside the communicator database. No second database. No Phase 0G migration |
 
 ## 2. Proposed component boundaries
 
-Intended split, matching ruling section 4 and ADR-001. Not a design to build in this pull request.
+Intended split, matching the Android coordinator ruling section 4 and ADR-001.
 
-| Part                            | Proposed responsibility                                                                                                                                                                                                    | Not its job                                                                                           |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Existing Android app            | Presentation and interaction: text entry, showing clarification, showing the proposal, approve or reject, showing the verified result, keeping a pending capture across a process death                                    | Interpretation, property authority, task writes, delivery                                             |
-| Rocket Core                     | Proposed pure in-process module: interpret the instruction from supplied text, decide when clarification is required, prepare a structured proposal, require approval, and accept a verified execution result from outside | Network, database, business writes, delivery, or a call to an AI provider from inside the pure module |
-| Existing domain services        | Own business records and execution: property lookup through the authorized integration, task creation, reminder-schedule recording, audit                                                                                  | Becoming Core, or being bypassed by the phone                                                         |
-| Surrounding Communicator server | Authentication, server-side feature flags, persistence of temporary proposal state, calls into Core, calls out to AI and to PM context, execution through existing services                                                | A second product                                                                                      |
+| Part                            | Proposed responsibility                                                                                                                                                                                                                                                             | Not its job                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Existing Android app            | Presentation and interaction only: text entry, clarification, the proposal, approve or reject, the verified result, and a pending capture across process death                                                                                                                      | Interpretation, property authority, task writes, delivery, or a second approval engine                                 |
+| Rocket Core                     | Proposed pure in-process module: deterministic interpretation where it is enough; a context-free model call only when it is not; decide when clarification is required; build a structured proposal from supplied results; apply deterministic approval policy to an explicit clock | Network, database, business writes, delivery, reading environment variables, remote config, or a feature-flag provider |
+| Existing domain services        | Own business records and execution: authorized property lookup, task creation, any stored reminder record the product already supports, audit                                                                                                                                       | Becoming Core, or being bypassed by the phone                                                                          |
+| Surrounding Communicator server | Authentication, server-side feature flags, temporary coordination persistence, calls into Core, calls out to AI and to property context, execution through existing services                                                                                                        | A second product or a web coordinator                                                                                  |
 
-Proposed deployment shape: Core is a module in this monorepo, called in process. No microservice, no separate database, and no extra infrastructure for Stage 1. External context, AI calls, persistence, and execution stay outside the pure module, in the surrounding layers ADR-001 already requires. A separate PostgreSQL schema inside the communicator database (ADR-020) is a later persistence question, not a second database, and no migration is part of this draft.
+Proposed deployment shape: Core is a module in this monorepo, called in process. No microservice, no separate database, and no extra infrastructure for Stage 1. Context retrieval, AI calls, persistence, and execution stay outside the pure module.
+
+### 2.1 Intended interpretation workflow (Q1)
+
+Context awareness is a property of the workflow, not of every model call. Proposed sequence:
+
+1. Receive the instruction.
+2. Interpret with deterministic software where that is sufficient.
+3. Where a model is needed, the first model call receives no retrieved business context.
+4. Extract the capability, property references, task description, and date references.
+5. Retrieve authorized property context through an adapter.
+6. Resolve references deterministically where possible.
+7. Clarify when the result is ambiguous.
+8. A later context-assisted model call only when software still cannot decide.
+9. Construct the structured action proposal.
+10. Obtain approval before any execution.
+
+The scope distinguishes five stages: initial interpretation; authorized context retrieval; deterministic resolution; optional context-assisted reasoning; action proposal construction. Multi-turn clarification may use temporary conversation state in the orchestration layer. A simple clarification answer must not automatically start another model call.
 
 ## 3. Existing functionality that can be reused
 
-Read on 2026-12-01 from the tree at `ab0912503e5201eb99d1406db2439154d355792c` (application code identical to `main` `7f6bf2f` for these paths). Each item says what was read and whether it meets ruling section 7 without modification.
+Read on 2026-12-01 from commit `9eed74734b842e6edf2115803751bf845bbba159` (application code identical to `main` `7f6bf2f` for these paths). Detail of the approve route is in the compatibility assessment. This section states suitability, not a claim that section 7 of the first coordinator ruling is already met.
 
 ### 3.1 Capture-to-proposal path
 
 What was read:
 
-- Android `ManualCaptureUseCase.submit` writes a `PendingCaptureOperation`, then `ManualCaptureRepository.createManualCapture` posts `ManualCaptureRequestWire` (`rawInput`, `capturedAt`, `timezone`) to `POST /api/v1/manual-captures` with the stored idempotency key. `ManualCaptureOutcome.classify` decides whether `pendingStore` keeps the operation. `discardPending` clears it only after the caller has the result.
-- Web `POST` in `apps/web/app/api/v1/manual-captures/route.ts` authenticates through `runOwnerInterpretationRoute`, fixes `sourceKind` to `owner_manual_capture`, and calls `interpretCapture`. The route comment states that `rawInput` is not persisted and that no canonical Task is created.
-- `interpretCapture` in `apps/web/lib/interpretation/service.ts` fingerprints the request, replays a committed `InterpretationRun` when the idempotency key matches, calls `provider.interpret` with `rawInput`, `capturedAt`, and `timezone` only, builds `TaskSuggestion` rows, and persists them with `persistInterpretationOccurrence`.
+- Android `ManualCaptureUseCase.submit` writes a `PendingCaptureOperation`, then `ManualCaptureRepository.createManualCapture` posts `ManualCaptureRequestWire` (`rawInput`, `capturedAt`, `timezone`) to `POST /api/v1/manual-captures` with the stored idempotency key.
+- Web `POST` in `apps/web/app/api/v1/manual-captures/route.ts` authenticates through `runOwnerInterpretationRoute`, fixes `sourceKind` to `owner_manual_capture`, and calls `interpretCapture`. The route states that `rawInput` is not persisted and that no canonical Task is created.
+- `interpretCapture` in `apps/web/lib/interpretation/service.ts` fingerprints the request, replays a committed `InterpretationRun` when the idempotency key matches, calls `provider.interpret` with `rawInput`, `capturedAt`, and `timezone` only, and persists `TaskSuggestion` rows through `persistInterpretationOccurrence`.
 
-Suitable to reuse as the text-in, proposals-out step. It does not, without modification, satisfy the Stage 1 workflow or the section 7 safeguards:
+Suitable as the text-in, proposals-out step, and the first model call is already context-free, which matches Q1. Gaps: no authorized property retrieval, no deterministic property resolution, no clarification loop, and no property on `TaskSuggestion`.
 
-- The provider call receives no property records. That matches ADR-006. It does not retrieve authorized property context, resolve a property, or ask a clarification when several properties match.
-- `TaskSuggestion` (domain entity and Prisma model) has summary points, due instant, priority, recipient, version, and status. It has no property id, no owner-person id, and no proposal hash of a property-linked action.
-- The route returns proposals. Approval is a later call. That split is worth keeping.
-- Idempotent replay avoids a second provider call for the same capture. It is not a multi-turn conversation.
+`rawInput` is not stored. That absence is not treated as a defect. Approval integrity requires the exact proposed action, not an indefinite copy of the original instruction. If a later design keeps temporary raw input for recovery, debugging, or audit, it must name the purpose, who may read it, and when it is deleted. Permanent raw conversation storage is not the default.
 
 ### 3.2 Confirmation endpoint
 
-What was read:
+What was read is listed in the compatibility assessment. Short form: `POST /api/v1/task-suggestions/{suggestionId}/approve` checks the Owner, a pending status, and `If-Match`. It does not bind a property, a content hash, or an expiry, and `approveOwnerSuggestion` may apply summary points, due instant, and priority from the request. Rocket Core must not reuse that route as-is. It also must not grow a second approval service. The intended shape is one deterministic approval and execution mechanism, with existing domain services performing the business write. Whether that mechanism is reached by extending this route or by a new versioned route is unresolved.
 
-- `POST /api/v1/task-suggestions/[suggestionId]/approve` in `approve/route.ts`. It requires an Owner route context, an `If-Match` suggestion version (`parseSuggestionIfMatch`), body acknowledgement `suggestion_approved`, a responsibility selection, and optional summary points, due instant, and priority (`parseApproveSuggestionBody`). It calls `approveOwnerSuggestion`.
-- `approveOwnerSuggestion` in `apps/web/lib/suggestions/mutations.ts` loads the suggestion for that owner and organization, calls domain `approveTaskSuggestion`, then `createStandaloneTask` and `persistApproveTaskSuggestion` in one transaction, with an audit action `suggestion.approve`.
-- `approveTaskSuggestion` in `packages/domain/src/state-machines/task-suggestion.machine.ts` checks `approve_task_suggestion`, rejects a terminal status (`pending` only; `approved`, `dismissed`, and `merged` are terminal), and checks the If-Match version.
-- Android `ProposalOwnerRepository.approve` posts to that approve path. `ProposalOwnerRepository.dismiss` posts to the dismiss path. Dismiss does not create a task.
+### 3.3 Persistence
 
-Section 7, item by item:
-
-| Safeguard                           | Met without modification?                                                                                                                                                                                                              |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Authenticated user                  | Yes. The Owner actor and organization come from the server session, not from the body                                                                                                                                                  |
-| Exact proposed action               | No. The approve body may replace summary points, due instant, and priority at confirmation time. There is no comparison to a stored hash of the proposal the user was shown                                                            |
-| Resolved property                   | No. The suggestion has no property field, and approve does not take or check one                                                                                                                                                       |
-| Intended changes                    | Only as free-text summary points and an optional due instant. Not a structured property-linked change set                                                                                                                              |
-| Proposal version                    | Yes for the suggestion row. `If-Match` must match `version`, and approve bumps it                                                                                                                                                      |
-| Duplicate confirmation              | Partially. A second approve of a terminal suggestion fails the state machine, and a stale `If-Match` fails the precondition. There is no idempotency key on approve, unlike capture                                                    |
-| Expiry                              | No. `approveTaskSuggestion` does not read an expiry. `TaskSuggestion` has retention metadata, not an approval deadline                                                                                                                 |
-| Material change before confirmation | No dedicated revalidation. An edit uses `editTaskSuggestion` and bumps `version`, so a stale approve fails. An approve request that itself carries different summary points or a different due instant is accepted as the task content |
-| AI cannot waive approval            | The approve function is ordinary software. Nothing in this path asks a model whether approval is required                                                                                                                              |
-
-Conclusion: reuse the endpoint only behind an adapter that adds the missing bindings. Do not treat today's approve call as already satisfying section 7.
-
-### 3.3 Persistence and temporary conversation state
-
-What was read:
-
-- `InterpretationRun` (`interpretation_runs`): organization, idempotency key (unique with organization), request fingerprint, source kind, outcome, model and policy versions. It does not store `rawInput`.
-- `TaskSuggestion`: durable pending proposal until approve, dismiss, or merge. `interpretationRunId` links 0..N suggestions to one run.
-- Android `PendingCaptureOperation` in the local pending store: the phone can retry the same capture after a process death. That store is the capture tuple, not the server's conversation.
-
-Suitable as the proposal record and as capture retry. Not suitable, without a new temporary record, for ruling section 6's conversation context: clarification questions, the resolved property, the proposal version the user approved, or recovery of a pending approval after the app is killed if the phone no longer holds the suggestion id. `rawInput` is deliberately not stored, so the server cannot rebuild the conversation from the run row.
-
-No long-term conversational memory, preference learning, or cross-conversation personalization was found on this path. That absence matches the Stage 1 exclusion. It is not evidence that a later stage is forbidden (ADR-007).
+`InterpretationRun` and pending `TaskSuggestion` rows are durable proposal records. Android `PendingCaptureOperation` retries one capture. Neither is a multi-turn conversation. Q3: any later temporary conversation rows use the existing Communicator database inside the ADR-020 schema boundary. No second database. Prefer existing suitable persistence before new tables. Ownership: Rocket Core would own coordination state; domain services own business records; Rocket PM stays authoritative for its property records; task services stay authoritative for created tasks. Any added temporary rows would need authenticated user and organization ownership, property-level access checks, a lifecycle and expiration, controlled retention and cleanup, recovery after interruption, and separation from durable audit records. Entire conversation histories are not stored indefinitely. No migration and no persistence implementation are part of Phase 0G. A schema proposal belongs in a later Stage 1 implementation proposal.
 
 ## 4. Proposed API contracts
 
-Documentation only. Names are intended shapes for review, not a commitment to paths or fields. Errors are proposed. No handler is authorized.
+Documentation only. Names are intended shapes for review. The HTTP path that confirms a Core proposal is unresolved. Errors are proposed. No handler is authorized.
 
-The phone would keep using the existing capture and suggestion routes only where section 3 says they already fit. The coordinator-specific operations below are the proposed gap. Each one is expected to require an authenticated Owner session. `clientProfile`, if sent, is a capability description and is ignored for identity and authorization.
+Each operation expects an authenticated Owner session. `clientProfile`, if sent, describes display capabilities. It is ignored for identity and authorization. The server chooses the approval policy from the stored proposal type or other trusted server metadata. A client flag must not select the policy.
 
-### 4.1 Start or continue a coordinator turn
+### 4.1 Start or continue a turn
 
-Proposed request: conversation id or empty for a new one; the text instruction; client-supplied capture time; IANA timezone; an idempotency key; optional `clientProfile`.
+Proposed request: conversation id or empty; the text; client-supplied capture time; IANA timezone; an idempotency key; optional `clientProfile`.
 
-Proposed response: conversation id; either a clarification question, or a proposal. A proposal includes proposal id, version, resolved property id and the label the user must see, optional owner contact as retrieved and not invented, optional follow-up local date, the structured intended changes, and a content hash.
+Proposed response: conversation id; either a clarification question or a proposal. A proposal includes proposal id, version, content hash, resolved property id and the label the user must see, the task description, an optional follow-up local date, the structured intended changes, expiration time, and whether a follow-up is only a date on the task (see section 8.1). It does not include a verified owner-person.
 
 Proposed errors: unauthenticated; feature disabled; organization or property not permitted; validation; idempotency conflict when the same key is reused with a different body; provider failure returned as a failure, not as a task.
 
-### 4.2 Approve
+### 4.2 Strict confirmation
 
-Proposed request: conversation id; proposal id; version; content hash; explicit acknowledgement. No free-text override of the property or the changes.
+Proposed request, all binding, none of them a substitute for the stored proposal: authenticated actor (from the session, not the body); organization; proposal id; proposal version; capability and action type; resolved property id; the material action payload or its canonical content hash; expiration time; acknowledgement. The request must not be able to replace the task description, the property, the due date, or any other material field.
 
-Proposed response: the task id that existing domain services created, the verified fields read back after the write, and the conversation status.
+Proposed response: the task id existing domain services created, the fields read back after the write, and the conversation status.
 
-Proposed errors: version mismatch; hash mismatch (the client is told to reload and approve again); expired; already executed (same body and key returns the original result; a second different attempt is rejected); property no longer permitted; feature disabled; execution failure with no claim that the task exists.
+Proposed errors: version or hash mismatch (reload and approve the revised proposal); expired; already executed (the same idempotency key returns the original result; a different attempt is rejected); property no longer permitted; feature disabled, including for a proposal that already exists; execution failure with no claim that the task exists.
+
+A material edit is a new proposal version and needs a new approval. The pure module may define and test this policy, the immutable proposal, the validation rules, and the typed outcomes. Phase 0G does not change the HTTP approve route, add persistence, perform a business write, or implement the full workflow.
 
 ### 4.3 Reject or cancel
 
-Proposed request: conversation id; proposal id; version.
-
-Proposed response: proposal status `rejected` or `cancelled`. No task id.
-
-Proposed errors: version mismatch; already executed.
+Proposed request: conversation id; proposal id; version. Response: rejected or cancelled, and no task id. Errors: version mismatch; already executed.
 
 ### 4.4 Read pending state
 
-Proposed request: conversation id.
-
-Proposed response: the same clarification or proposal the server still holds, or an empty state when nothing is pending. Used after a dropped network response or an app restart.
-
-Proposed errors: unknown conversation; feature disabled; not the authenticated user's conversation.
+Proposed request: conversation id. Response: the clarification or proposal the server still holds, or an empty state. Used after a lost response or an app restart. Errors: unknown conversation; feature disabled; not this user's conversation.
 
 ## 5. Conversation state and approval handling
 
 Intended rules:
 
-- State is temporary: the current turn's context, the pending proposal, and the approval or rejection record needed to finish or audit that proposal. No long-term conversational memory, no preference learning, no cross-conversation personalization, and no new learning store.
-- Recovery after interruption is a read of that temporary state (section 4.4) plus the Android pending-capture store for the in-flight HTTP call. Closing the app must not create a task and must not drop a proposal the server still considers pending.
-- Approval is bound to the authenticated user, the exact proposed action, the resolved property, the intended changes, and the proposal version (and the content hash in the proposed contract).
-- Duplicate confirmation: the first successful approve executes once. A retry of that same request returns the same result. Any other confirmation of that proposal is rejected.
-- Expiry: a proposal past its intended deadline is not executable. The user must start again or receive a new proposal. The deadline is proposed as a server timestamp on the proposal. No number is chosen here.
-- Tamper and material change: if the property, the changes, or the version differ from what was approved, the server revalidates and requires a new approval. AI does not decide that a change is immaterial.
+- State is temporary: current turn context, the pending proposal, and the approval or rejection record needed to finish or audit that proposal. No long-term conversational memory, no preference learning, and no cross-conversation personalization.
+- The proposal the server stores for Rocket Core is immutable. Its canonical content hash, or an equivalent server-owned digest, is what confirmation checks. The client does not supply a replacement description or date on the confirmation request.
+- Approval binds all of: authenticated actor; organization; proposal id; proposal version; capability and action type; resolved property id; material action payload; expiration time; required permissions. Also enforced: pending status; current authorization; expiration; idempotency; concurrency so two confirms cannot create two tasks; no duplicate business write; revalidation when something material changed; an audit row for the execution outcome.
+- Duplicate confirmation: the first success executes once. A retry of that same idempotent request returns that result. Any other confirmation of that proposal is rejected. Today's approve route does not do this; a replay with the same `If-Match` is a conflict. See the assessment.
+- Expiry: a proposal past its server expiration is not executable.
+- Recovery after interruption reads section 4.4. Where the outcome is uncertain, the server reconciles the existing operation before another business write.
 - Reject creates nothing.
-- Reminder capture, if the proposal includes a follow-up, records the follow-up through the existing schedule machinery only. It does not enable delivery (ADR-009).
+- Disabling the feature must not send a pending Core proposal down the legacy approve path (section 6).
+
+### 5.1 Property resolution (amendment A)
+
+Proposed deterministic rules. An identifier produced by a model is never authoritative. Every selected property is checked against authorized records after the caller is authenticated, inside organization, role, and property boundaries.
+
+| Situation                                             | Intended behaviour                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Exact match to one authorized property                | That property is the resolved id on the proposal                                            |
+| Partial text matching exactly one authorized property | That property, shown with the label the user must confirm                                   |
+| Partial text matching more than one                   | Clarification. No silent choice                                                             |
+| No authorized match                                   | No proposal with a property id. Ask for a better reference or report that none is available |
+| Model emits an id                                     | Discard it as authority. Resolve only from authorized records                               |
+
+### 5.2 Owner-person resolution (Q5)
+
+Deferred. Not an acceptance requirement. The example "Follow up with the owner of 1587 Hammond on Friday" may become a task on the resolved property whose text still contains that instruction. The system must not invent, infer, or claim an owner-person record. An unresolved person stays descriptive task text. The UI must not show that person as a verified contact. No owner contact record is created or modified. No communication to an owner is started. If a specific person's identity is required for the action to be safe, the system clarifies or reports that the person is unavailable. If an existing authoritative owner relationship is found in data this stage does not already use, report it for review. Do not expand Stage 1 to consume it. This narrows the earlier ruling's optional owner-resolution step. It does not reopen owner-person architecture.
+
+### 5.3 Reminder terminology (amendment B)
+
+Three different things:
+
+| Term                        | Meaning in this stage                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Task with a follow-up date  | A task whose due or follow-up date is stored. This is what Stage 1 may create                                             |
+| Stored reminder record      | A schedule row, only if the existing product already supports recording one without sending. Creating one is not delivery |
+| Automated reminder delivery | Sending a notification. Remains disabled. Stage 1 does not enable it                                                      |
+
+The Android UI must say, in plain language, that a saved follow-up does not mean Clayton will be notified, for as long as delivery stays disabled.
 
 ## 6. Security and server-side controls
 
-Intended defaults, all off, per ruling section 8. Client-side flags are not sufficient.
+Intended defaults, all off. Client-side flags are not sufficient. Flags live in the surrounding application or adapter. The pure module may receive a policy input. It must not read environment variables, remote configuration, or a flag provider.
 
 | Control                                        | Intended default |
 | ---------------------------------------------- | ---------------- |
@@ -172,54 +182,72 @@ Intended defaults, all off, per ruling section 8. Client-side flags are not suff
 | Gmail Review                                   | Off              |
 | Autonomous execution                           | Off              |
 
-`clientProfile` may describe what the client can display. It is never identity, never an organization, and never permission to write.
+Organization, role, and property permissions stay mandatory.
 
-Organization, role, and property permissions stay mandatory. A property the user cannot access is not offered as a resolved match and cannot be confirmed.
+Feature isolation (amendment D): while the feature is disabled, the strict Core approval policy stays in force for any Core proposal that already exists. Disabling Core blocks new execution. It must not let that proposal fall through to the weaker legacy approve behaviour. Existing non-Core Communicator routes continue.
 
-Disabling Core is intended to remove only the coordinator routes. Existing manual capture, suggestion review, tasks, and handoff stay available. That separation is a requirement of the kill switch, not a claim that a flag exists today. No such Core flag was found in this reading.
-
-The kill switch is server-side. A phone build that still shows the entry point must receive a disabled response and must not write.
+Minimum property context (amendment E): the adapter retrieves only what Stage 1 needs to match and to show a confirmable label: the authorized property id and the address or name the user must see. It does not send a complete property file, owner dossier, or tenant roster to a model when that subset is enough. Retrieval happens after authorization.
 
 ## 7. Backend test and deployment strategy
 
-Proposed order. Each gate needs its own recorded authorization (ruling section 1D). This draft does not grant any of them.
+Three validation levels (Q2). No web coordinator and no separate web shell.
 
-1. Private backend test environment, authorized before any personal Android test against a server that has the capability.
-2. Synthetic data before any live business data.
-3. Building an Android test package.
-4. Installing that package on Clayton's phone.
-5. Deploying a Core-enabled backend.
-6. Enabling Core for Clayton only.
-7. Permitting writes to live business data.
-8. Releasing to anyone else. Out of Stage 1.
+| Level                   | What it is                                                                                        | What it is not                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Phase 0G                | Pure module tests, including approval policy on supplied inputs and an explicit clock             | Android, HTTP, a database, or a model provider |
+| Stage 1 backend         | Authenticated API tests and integration tests, plus a minimal dev harness that is not a web shell | Final user acceptance                          |
+| Stage 1 user acceptance | The existing Android app on Clayton's phone                                                       | Satisfied by API tests alone                   |
 
-Installing the app and enabling the backend are different operations. A sideload does not turn the feature on. Merging a pull request does not deploy it.
+ADR-012 provision 5 allows a minimal internal client for early integration testing. This draft treats authenticated API tests and that harness as that client for backend validation, and the existing Android app as the usable interface for acceptance. ADR-012 is not edited. No wording conflict is claimed: the ADR permits a minimal client and also says Stage 1 is not operationally complete until a person uses a usable interface. A web shell is not required by that sentence.
 
-Acceptable checks before a phone is involved: automated integration tests and direct authenticated API calls. A separate internal web coordinator is deferred (ruling 1E). CLI and API tests are the intended harness.
+Each operational gate still needs its own recorded authorization: private backend test environment; synthetic data before live data; building an Android test package; installing it on Clayton's phone; deploying a Core-enabled backend; enabling Core for Clayton only; permitting live business writes; releasing to anyone else. Installing the app does not enable the backend. Merging a pull request does not deploy it.
 
 ## 8. Software-first and AI usage
 
-No performance or cost baseline was found for a coordinator conversation. Do not treat any number in older suggestion tests as that baseline. The baseline is intended to be the first authorized synthetic-data run: record the metrics below, then set targets from that run before live-data testing. Until then the only targets are qualitative: a button press does not call a model; a failed model call does not create a task; delivery stays off.
+No cost or latency baseline exists. Q6 approves measuring first. That is not an open-ended exemption.
 
-| Operation                                        | Intended mechanism                                                       |
-| ------------------------------------------------ | ------------------------------------------------------------------------ |
-| Exact property lookup                            | Conventional software                                                    |
-| Property alias matching                          | Conventional software                                                    |
-| Standard date calculation in `America/Vancouver` | Conventional software (ADR-018). Not a fixed PST/PDT offset              |
-| Permission checks                                | Conventional software                                                    |
-| Approval enforcement, expiry, version, and hash  | Conventional software                                                    |
-| Task creation and read-back                      | Existing domain services                                                 |
-| Audit of the approve or reject                   | Existing audit write on the execution path                               |
-| Informal language interpretation                 | AI may be used                                                           |
-| Ambiguity the matcher cannot settle              | AI may propose a question. The user answers. Software applies the answer |
-| Reasoning where no deterministic rule exists     | AI may be used, then software validates                                  |
-| Approve or reject button                         | No AI call                                                               |
+Step A, on the authorized synthetic-data run, record and separate successful, clarification, and failed requests:
 
-Metrics to record on every test run: AI call count, latency, error count, and estimated cost. No dollar target is stated here because no baseline exists.
+- AI calls per completed task
+- AI calls per clarification turn
+- input and output tokens
+- estimated cost per completed task
+- model latency
+- end-to-end proposal latency
+- approval-to-execution latency
+- interpretation failures
+- clarification frequency
+- successful completion rate
+- percentage resolved without AI
+
+Step B: after that baseline, submit proposed numerical targets and operating limits for review. Those numbers must be approved before Stage 1 is declared complete. This draft does not invent them.
+
+Immediate structural rules, in force without waiting for Step B:
+
+- No model call for a standard approval button press.
+- No model call for deterministic permission checks.
+- No model call for execution verification when software can read the saved record.
+- No repeated interpretation of unchanged inputs.
+- Bounded retries and bounded clarification loops.
+- A defined timeout and a defined failure behaviour.
+- No uncontrolled chain of model calls.
+
+Instrumentation must not record tenant, owner, or property detail beyond what the metric needs.
+
+| Operation                                             | Intended mechanism                                                                                               |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Exact, partial, multiple, and empty property matching | Conventional software against authorized records                                                                 |
+| Date calculation in `America/Vancouver`               | Conventional software (ADR-018), given an explicit timestamp                                                     |
+| Permission checks, expiry, version, hash, idempotency | Conventional software                                                                                            |
+| Task creation and read-back                           | Existing domain services                                                                                         |
+| Audit of approve or reject                            | Existing audit write on the execution path                                                                       |
+| Informal language, when software cannot classify it   | One context-free model call                                                                                      |
+| Ambiguity the matcher cannot settle                   | A clarification question. The user's answer is applied by software. Another model call only when still necessary |
+| Approve or reject button                              | No model call                                                                                                    |
 
 ## 9. Acceptance tests
 
-One successful conversation is not acceptance.
+One successful conversation is not acceptance. Owner-person resolution is not in this list.
 
 Core functionality:
 
@@ -228,6 +256,7 @@ Core functionality:
 - Request clarification when multiple properties match.
 - Resolve relative dates using Vancouver time.
 - Create an approved task and verify the saved record.
+- Leave an unresolved owner reference as descriptive task text, and do not show it as a verified contact.
 
 Security and approval:
 
@@ -235,7 +264,7 @@ Security and approval:
 - Reject unauthorized property access.
 - Reject duplicate confirmation requests.
 - Reject expired or materially changed proposals.
-- Prevent access when the server-side feature flag is disabled.
+- Prevent access when the server-side feature flag is disabled, including a Core proposal that already exists, with no fallback to legacy approval.
 
 Android reliability:
 
@@ -244,59 +273,86 @@ Android reliability:
 - Prevent duplicate tasks after repeated button presses.
 - Display genuine backend failures accurately.
 - Preserve existing Communicator functionality.
+- State clearly that a saved follow-up does not send a notification while delivery is disabled.
 
 Operational safeguards:
 
 - Verify reminder delivery remains disabled.
 - Verify Gmail Review remains disabled.
-- Verify AI usage and execution audit records.
+- Verify AI usage and execution audit records, without extra sensitive payloads.
 - Demonstrate the server-side kill switch.
 - Complete synthetic-data testing before live-data testing.
+- Step A metrics recorded, and Step B thresholds approved, before Stage 1 is called complete.
+
+Failure recovery (amendment C). Where the outcome is uncertain, reconcile the existing operation before another business write:
+
+- The business write succeeds and the HTTP response is lost.
+- The user confirms again after a timeout.
+- The app restarts while a proposal is pending.
+- Permission changes after the proposal was created.
+- Property context is unavailable before approval.
+- The feature is disabled while a proposal is pending.
+- The AI provider fails.
+- The proposal expires.
+- A material edit requires a new approval.
 
 ## 10. Dependencies, blockers, and unresolved questions
 
 Dependencies before implementation approval, not before this draft:
 
-- Communicator production containment, with evidence, then PM containment as its own authorization (ruling section 2).
+- Communicator production containment, with evidence, then PM containment as its own authorization.
 - PR #2 merged only after explicit authorization, then PR #1 rebased and merged only after its own authorization.
+- This draft updated onto that documentation baseline, still a draft, with all four CI checks passing, then returned for review.
 - A Phase 0G proposal, then an authorized and validated Phase 0G module, then this document reconciled to that module.
 
 Blockers for calling the current code "already Stage 1":
 
-- Approve does not bind a property, a content hash, or an expiry (section 3.2).
-- Capture does not resolve a property or run a clarification loop (section 3.1).
-- No server-side Core kill switch exists (section 6).
-- No synthetic-data environment is authorized by this draft.
+- Approve does not bind a property, a content hash, or an expiry, and it can replace summary points and the due instant.
+- Capture does not resolve a property.
+- No server-side Core kill switch exists.
+- No synthetic-data environment and no Step A baseline exist yet.
 
-Unresolved questions for the Architecture Director:
+Questions the director has now answered, recorded so they are not reopened:
 
-- ADR-006 versus a context-aware reading of Stage 1. The ruling's own order (interpret, then retrieve context) matches ADR-006 if `provider.interpret` stays free of property records and a later software step does the lookup. Feeding property rows into the first model call would conflict with ADR-006. This draft assumes the first pass stays context-free. Confirm that assumption.
-- ADR-012 provision 5 allows a minimal internal client for early testing. Ruling 1E defers a separate internal web coordinator and allows CLI and API tests. This draft follows 1E. Confirm that this does not withdraw the ADR-012 permission, and that API tests count as that minimal client.
-- ADR-020 places later conversation and approval rows in a schema inside the communicator database. Ruling section 4 forbids a separate Core database. Those are compatible if the schema is not treated as a security boundary and if Phase 0G still ships with no migration. Confirm that temporary Stage 1 state, when eventually authorized, is allowed to be that schema rather than new columns on `TaskSuggestion`.
-- ADR-007 permits working context and does not permanently ban later long-term memory. Ruling section 6 excludes long-term memory from Stage 1. No conflict is claimed for this stage. Confirm that the exclusion is stage scope, not a reversal of ADR-007.
-- Master §23 lists voice, screen awareness, share, and notifications as eventual Android capabilities. Section 11 excludes them from Stage 1. No ADR is reopened. Confirm that the exclusion is stage scope only.
-- Owner-person resolution remains unavailable: property records hold contact strings, not a verified owner person. Stage 1 may display those strings. It must not invent a person. Confirm that this limit still stands.
-- No cost baseline exists (section 8). The director is asked to accept "measure first, then set numbers" rather than a numeric target in this draft.
+- Q1. ADR-006 stands. The first model call stays context-free. No ADR edit.
+- Q2. API tests and a non-web harness validate the backend. Android acceptance is separate. ADR-012 is not edited. No wording conflict found.
+- Q3. Temporary rows, if later authorized, use the communicator database and the ADR-020 boundary. No second database. No Phase 0G migration. No ADR edit.
+- Q4. Long-term memory, preference learning, voice, screen awareness, screenshots, screen capture, share-sheet, and further conversational interfaces are deferred, not rejected. Master §23 and ADR-007 stay as written. Native Android may later be richer than a commercial PWA. Parity is not required. Stage 1 builds none of that infrastructure.
+- Q5. Owner-person resolution is deferred and is not an acceptance test.
+- Q6. Measure first, then propose numbers, and get those numbers approved before Stage 1 is complete.
+- Q7. Do not reuse the current approve route as-is, and do not build a second approval engine. The URL is unresolved pending the assessment.
+
+Still unresolved, for the director:
+
+- The final HTTP confirmation design. The assessment recommends a new versioned route that delegates to the same persistence transaction. That recommendation is not a decision.
+- The numeric Step B thresholds, which cannot exist until Step A has run.
+- Whether any temporary `rawInput` retention is needed at all. Default is no permanent raw storage.
+- The exact lifetime and cleanup of temporary conversation rows, to be proposed with the Stage 1 persistence proposal, not in Phase 0G.
+
+No conflict found that this draft resolves by editing an ADR or the master document. None were edited.
 
 ## 11. Exclusions and authorization boundaries
 
-Excluded from this stage, per ruling section 11: voice; share-sheet integration; screenshots and screen capture; Android screen awareness; push notifications; a commercial PWA; WhatsApp; long-term memory learning; autonomy levels 3 and 4; automated reminder delivery; maintenance request creation; tenant communications; email drafting and sending; general-purpose PM dashboard questions; additional business capabilities. A later scope may consider any of these. This draft does not.
+Excluded from this stage: voice; share-sheet integration; screenshots and screen capture; Android screen awareness; push notifications; a commercial PWA; WhatsApp; long-term memory learning; preference learning; autonomy levels 3 and 4; automated reminder delivery; maintenance request creation; tenant communications; email drafting and sending; general-purpose PM dashboard questions; additional business capabilities; a web coordinator. These are deferred, not rejected, except where an ADR already caps autonomy at level 2 for Stages 1–3 (ADR-008). A later scoped approval may consider the deferred items. This draft does not build them.
 
-Authorization boundary, per ruling section 14. This document does not authorize production containment, a pull-request merge, Phase 0G implementation, Stage 1 implementation, a backend deploy, feature activation, or a production data change. Clayton authorizes each gate separately. Previously settled ADR decisions are not reopened. The intended outcome is the narrowest reliable Core on Clayton's phone, on a foundation that can be reused.
+This document does not authorize production containment, a pull-request merge, Phase 0G implementation, Stage 1 implementation, a backend deploy, feature activation, or a production data change. Clayton authorizes each gate separately.
 
 ## 12. Phase 0G assumptions
 
-Each line is an assumption to reconcile against the accepted Phase 0G module before Stage 1 implementation is approved. None of them is a claim that Phase 0G has been built.
+The scope ruling accepts the following, subject to the module matching the master document and the ADRs. They are confirmed as assumptions for planning. They are not a claim that Phase 0G has been built.
 
-1. Core will be a pure in-process module in this repository, testable without Android, without PM, without a database, and without an AI provider.
-2. The module will not open a socket, write a database, write a business record, or send a reminder.
-3. Package boundaries and forbidden imports will be enforced by an automated check.
-4. Inputs and outputs will be typed. Approval and policy decisions inside the module will be deterministic.
-5. The module will be able to run on a supplied or mocked interpretation result.
-6. Property retrieval, model calls, persistence, and task execution will stay in surrounding layers.
-7. There will be no Core microservice and no separate Core database.
-8. The first interpretation call will remain context-free (ADR-006), with property resolution after that call.
-9. Temporary conversation state, if it needs rows, will wait for a Stage 1 persistence authorization and will not be part of the Phase 0G change.
-10. Server-side feature flags defaulting to off will wrap the surrounding adapter, not the pure module's unit tests.
-11. `America/Vancouver` scheduling will keep using an IANA zone. Presentation labels, including PDT versus PCT, stay a separate non-blocking item.
-12. Existing Communicator routes will still run when the Core flag is off.
+1. Core will be a pure in-process module in this repository.
+2. The module will not open a socket or use a database.
+3. The module will not write a business record or send a reminder.
+4. Package boundaries and forbidden imports will be enforced by an automated check.
+5. Inputs and outputs will be typed. Approval policy inside the module will be deterministic.
+6. The module will run on a supplied or mocked interpretation result.
+7. Property retrieval, model calls, persistence, and task execution will stay outside the module.
+8. There will be no Core microservice and no second database.
+9. The first model call will stay context-free (ADR-006 and Q1).
+10. Temporary conversation persistence stays deferred past Phase 0G. No migration in that phase.
+11. Feature controls default to off.
+12. `America/Vancouver` remains the default IANA zone.
+13. Existing Communicator routes still run when Core is disabled.
+14. Feature flags are read only in the surrounding application or adapter. The pure module may receive policy inputs. It must not read environment variables, remote configuration, or a flag provider.
+15. Any time-dependent policy receives an explicit clock or timestamp. The module does not read the process clock itself for that decision.
