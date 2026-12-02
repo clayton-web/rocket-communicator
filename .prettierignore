@@ -17,3 +17,6 @@ docs/rocket-core/MASTER_ARCHITECTURE.md
 docs/rocket-core/PHASE0_RULINGS.md
 docs/rocket-core/PHASE0A_REVIEW_RULINGS.md
 docs/rocket-core/PHASE0BCD_PREP_RULINGS.md
+# Condensed ruling records. Keep byte-for-byte; do not reflow.
+docs/rocket-core/rulings/PHASE_ANDROID_COORDINATOR_RULING.md
+docs/rocket-core/rulings/PHASE_STAGE1_SCOPE_RULING.md
