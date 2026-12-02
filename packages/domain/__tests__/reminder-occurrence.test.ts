@@ -26,8 +26,10 @@ import {
  * below was confirmed independently by formatting it back through `Intl` in the target zone —
  * for example `2026-03-08T16:00:00.000Z` renders as "2026-03-08, 09:00 PDT" in Vancouver.
  *
- * The 2026 North American transitions used throughout: spring forward **8 March 2026** (02:00
- * local becomes 03:00) and fall back **1 November 2026** (02:00 local becomes 01:00).
+ * The 2026 Vancouver transition used throughout is the spring forward on **8 March 2026**
+ * (02:00 local becomes 03:00). tzdb-2026e does not fall back on 1 November 2026: the offset
+ * stays UTC−7 and that hour is not repeated. Europe/London still covers a skipped hour and
+ * a repeated hour. Dated expectations for the policy change live in tzdb-2026e.fixture.ts.
  */
 
 const VANCOUVER = 'America/Vancouver';
@@ -187,10 +189,13 @@ describe('09:00 America/Vancouver resolution across 2026 transitions (D103)', ()
     expect(nineAmVancouver('2026-03-09').instant).toBe('2026-03-09T16:00:00.000Z');
   });
 
-  it('resolves the fall transition day and its neighbours', () => {
+  it('resolves November 2026 at UTC−7 with no rollback', () => {
+    // tzdb-2026e northamerica, Zone America/Vancouver, lines 2197–2201:
+    // `-8:00 Canada P%sT` until 2026 Mar 9; temporary `-8:00 Canada PDT` until
+    // 2026 Nov 1 2:00; then `-7:00 - MST`. 09:00 local is 16:00 UTC.
     expect(nineAmVancouver('2026-10-31').instant).toBe('2026-10-31T16:00:00.000Z');
-    expect(nineAmVancouver('2026-11-01').instant).toBe('2026-11-01T17:00:00.000Z');
-    expect(nineAmVancouver('2026-11-02').instant).toBe('2026-11-02T17:00:00.000Z');
+    expect(nineAmVancouver('2026-11-01').instant).toBe('2026-11-01T16:00:00.000Z');
+    expect(nineAmVancouver('2026-11-02').instant).toBe('2026-11-02T16:00:00.000Z');
   });
 
   it('treats 09:00 as an ordinary wall time on transition days', () => {
@@ -203,16 +208,18 @@ describe('09:00 America/Vancouver resolution across 2026 transitions (D103)', ()
     }
   });
 
-  it('keeps 09:00 local by shortening and lengthening the interval, not by adding a fixed day', () => {
+  it('keeps 09:00 local by the spring-forward gap, not by adding a fixed day', () => {
     const hour = 60 * 60 * 1000;
     const springGapMs =
       nineAmVancouver('2026-03-08').epochMs - nineAmVancouver('2026-03-07').epochMs;
-    const fallGapMs = nineAmVancouver('2026-11-01').epochMs - nineAmVancouver('2026-10-31').epochMs;
+    const novemberGapMs =
+      nineAmVancouver('2026-11-01').epochMs - nineAmVancouver('2026-10-31').epochMs;
     const ordinaryGapMs =
       nineAmVancouver('2026-07-31').epochMs - nineAmVancouver('2026-07-30').epochMs;
 
     expect(springGapMs).toBe(23 * hour);
-    expect(fallGapMs).toBe(25 * hour);
+    // No November 2026 rollback, so this interval is an ordinary 24 hours at UTC−7.
+    expect(novemberGapMs).toBe(24 * hour);
     expect(ordinaryGapMs).toBe(24 * hour);
   });
 });
@@ -247,15 +254,16 @@ describe('transitioning target hours (D103)', () => {
     expect(resolution.resolvedHour).toBe(2);
   });
 
-  it('selects the earlier instant when a wall time is repeated', () => {
-    // 01:00 happens twice in Vancouver on 2026-11-01: 08:00Z (PDT) and 09:00Z (PST).
+  it('treats 01:00 in Vancouver on 2026-11-01 as one instant', () => {
+    // The temporary PDT line ends at 2026 Nov 1 2:00 and the next line stays at
+    // UTC−7, so 01:00 is not repeated. 01:00 local is 08:00 UTC.
     const resolution = resolveLocalWallClock({
       localDate: localDate('2026-11-01'),
       hour: 1,
       timeZone: VANCOUVER,
     });
 
-    expect(resolution.kind).toBe('repeated_earliest');
+    expect(resolution.kind).toBe('exact');
     expect(resolution.instant).toBe('2026-11-01T08:00:00.000Z');
     expect(resolution.resolvedHour).toBe(1);
     expect(resolution.resolvedLocalDate).toBe('2026-11-01');
@@ -284,7 +292,7 @@ describe('transitioning target hours (D103)', () => {
     expect(resolution.instant).toBe('2026-01-01T00:00:00.000Z');
   });
 
-  it('resolves minutes inside a repeated hour to the earlier instant', () => {
+  it('resolves 01:30 in Vancouver on 2026-11-01 to the single UTC−7 instant', () => {
     const resolution = resolveLocalWallClock({
       localDate: localDate('2026-11-01'),
       hour: 1,
@@ -292,7 +300,7 @@ describe('transitioning target hours (D103)', () => {
       timeZone: VANCOUVER,
     });
 
-    expect(resolution.kind).toBe('repeated_earliest');
+    expect(resolution.kind).toBe('exact');
     expect(resolution.instant).toBe('2026-11-01T08:30:00.000Z');
   });
 });
