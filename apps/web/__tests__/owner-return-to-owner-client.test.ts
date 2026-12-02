@@ -71,9 +71,7 @@ describe('Owner return-to-owner API client', () => {
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.data.assignment).toBeUndefined();
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-      `/api/v1/tasks/${TASK_ID}/return-to-owner`,
-    );
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`/api/v1/tasks/${TASK_ID}/return-to-owner`);
     const init = lastInit();
     expect(init.method).toBe('POST');
     expect(headerValue(init, 'If-Match')).toBe(TASK_ETAG);

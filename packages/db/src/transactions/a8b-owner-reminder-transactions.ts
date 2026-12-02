@@ -1,5 +1,9 @@
 import type { TaskStatus } from '@aicaa/domain';
-import { decideReminderScheduling, isDueDateChangeMaterial, resolveAdvanceReminderEnabled } from '../../../domain/dist/index.js';
+import {
+  decideReminderScheduling,
+  isDueDateChangeMaterial,
+  resolveAdvanceReminderEnabled,
+} from '../../../domain/dist/index.js';
 import type { DbClient } from '../client/create-prisma-client.js';
 import type { AuditEventRecord } from '../mappers/domain-mappers.js';
 import { createAuditEvent, type CreateAuditEventInput } from '../repositories/audit-repository.js';
@@ -369,11 +373,7 @@ export async function persistOwnerReminderGenerationChange(input: {
         priorSchedule.advanceDisposition === 'not_enabled' &&
         input.advanceWhenEnabled.skippedAdvanceAttempt &&
         input.generation.status !== 'suspended_waiting'
-          ? await recordSkippedAdvance(
-              tx,
-              schedule,
-              input.advanceWhenEnabled.skippedAdvanceAttempt,
-            )
+          ? await recordSkippedAdvance(tx, schedule, input.advanceWhenEnabled.skippedAdvanceAttempt)
           : null;
       const audit = await createAuditEvent(
         tx,

@@ -13,3 +13,7 @@ packages/db/dist
 **/supabase/.temp
 # Issued governing document. Keep byte-for-byte; do not reflow.
 docs/rocket-core/MASTER_ARCHITECTURE.md
+# Authoritative historical ruling text is excluded to preserve it verbatim.
+docs/rocket-core/PHASE0_RULINGS.md
+docs/rocket-core/PHASE0A_REVIEW_RULINGS.md
+docs/rocket-core/PHASE0BCD_PREP_RULINGS.md
