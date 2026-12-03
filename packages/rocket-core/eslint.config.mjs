@@ -75,6 +75,25 @@ const sourceBoundary = {
         message: 'Date.now is forbidden in rocket-core src.',
       },
       {
+        selector:
+          "CallExpression[callee.computed=true][callee.object.name='Date'][callee.property.value='now']",
+        message: 'Date.now is forbidden in rocket-core src.',
+      },
+      {
+        selector: "CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']",
+        message: 'fetch is forbidden in rocket-core src.',
+      },
+      {
+        selector:
+          "MemberExpression[object.object.name='globalThis'][object.property.name='process'][property.name='env']",
+        message: 'process is forbidden in rocket-core src.',
+      },
+      {
+        selector:
+          "CallExpression[callee.object.name='Reflect'][callee.property.name='construct'][arguments.0.name='Date'][arguments.1.elements.length=0]",
+        message: 'new Date() with no arguments is forbidden in rocket-core src.',
+      },
+      {
         selector: "NewExpression[callee.name='Date'][arguments.length=0]",
         message: 'new Date() with no arguments is forbidden in rocket-core src.',
       },
@@ -105,7 +124,7 @@ const sourceBoundary = {
 /** @type {import('eslint').Linter.Config[]} */
 const config = [
   {
-    ignores: ['dist/**', 'node_modules/**'],
+    ignores: ['dist/**', 'node_modules/**', '**/*.d.ts', '**/*.d.mts'],
   },
   ...baseConfig,
   sourceBoundary,

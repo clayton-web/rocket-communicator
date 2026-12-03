@@ -20,7 +20,8 @@ type FindingRule =
   | 'triple-slash'
   | 'process-env'
   | 'date-now'
-  | 'date-constructor';
+  | 'date-constructor'
+  | 'fetch-call';
 
 interface BoundaryFinding {
   readonly rule: FindingRule;
@@ -91,8 +92,11 @@ function scanSource(input: ScanInput): BoundaryFinding[] {
     if (isDateNow(node)) {
       findings.push({ rule: 'date-now', detail: node.getText(source) });
     }
-    if (isBareDateConstructor(node)) {
+    if (isBareDateConstructor(node) || isReflectConstructBareDate(node)) {
       findings.push({ rule: 'date-constructor', detail: node.getText(source) });
+    }
+    if (isGlobalThisFetch(node)) {
+      findings.push({ rule: 'fetch-call', detail: node.getText(source) });
     }
     ts.forEachChild(node, visit);
   };
@@ -119,31 +123,78 @@ function specifierKind(node: ts.ImportDeclaration | ts.ExportDeclaration): strin
   return node.importClause?.isTypeOnly === true ? 'import-type' : 'static-import';
 }
 
+function isProcessObject(expression: ts.Expression): boolean {
+  if (ts.isIdentifier(expression) && expression.text === 'process') return true;
+  return (
+    ts.isPropertyAccessExpression(expression) &&
+    ts.isIdentifier(expression.expression) &&
+    expression.expression.text === 'globalThis' &&
+    expression.name.text === 'process'
+  );
+}
+
 function isProcessEnv(node: ts.Node): boolean {
   if (ts.isPropertyAccessExpression(node)) {
-    return (
-      node.name.text === 'env' &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'process'
-    );
+    return node.name.text === 'env' && isProcessObject(node.expression);
   }
-  if (
-    ts.isElementAccessExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === 'process'
-  ) {
-    return ts.isStringLiteral(node.argumentExpression) && node.argumentExpression.text === 'env';
+  if (ts.isElementAccessExpression(node)) {
+    return (
+      ts.isStringLiteral(node.argumentExpression) &&
+      node.argumentExpression.text === 'env' &&
+      isProcessObject(node.expression)
+    );
   }
   return false;
 }
 
 function isDateNow(node: ts.Node): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  const callee = node.expression;
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === 'Date' &&
+    callee.name.text === 'now'
+  ) {
+    return true;
+  }
+  return (
+    ts.isElementAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === 'Date' &&
+    ts.isStringLiteral(callee.argumentExpression) &&
+    callee.argumentExpression.text === 'now'
+  );
+}
+
+function isGlobalThisFetch(node: ts.Node): boolean {
   return (
     ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression) &&
+    node.expression.name.text === 'fetch' &&
     ts.isIdentifier(node.expression.expression) &&
-    node.expression.expression.text === 'Date' &&
-    node.expression.name.text === 'now'
+    node.expression.expression.text === 'globalThis'
+  );
+}
+
+function isReflectConstructBareDate(node: ts.Node): boolean {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  if (node.expression.name.text !== 'construct') return false;
+  if (
+    !ts.isIdentifier(node.expression.expression) ||
+    node.expression.expression.text !== 'Reflect'
+  ) {
+    return false;
+  }
+  const constructor = node.arguments[0];
+  const args = node.arguments[1];
+  return (
+    constructor !== undefined &&
+    ts.isIdentifier(constructor) &&
+    constructor.text === 'Date' &&
+    args !== undefined &&
+    ts.isArrayLiteralExpression(args) &&
+    args.elements.length === 0
   );
 }
 
@@ -367,6 +418,45 @@ describe('source boundary scan', () => {
       ),
     ).toBe(true);
   });
+
+  it('rejects indirect clock, process, fetch, and constructor access', () => {
+    expect(
+      hasRule(
+        scanSource({ path: 'src/bad.ts', text: 'export const loaded = globalThis.fetch("/");\n' }),
+        'fetch-call',
+      ),
+    ).toBe(true);
+    expect(
+      hasRule(
+        scanSource({ path: 'src/bad.ts', text: "export const now = Date['now']();\n" }),
+        'date-now',
+      ),
+    ).toBe(true);
+    expect(
+      hasRule(
+        scanSource({
+          path: 'src/bad.ts',
+          text: 'export const home = globalThis.process.env.HOME;\n',
+        }),
+        'process-env',
+      ),
+    ).toBe(true);
+    expect(
+      hasRule(
+        scanSource({
+          path: 'src/bad.ts',
+          text: 'export const now = Reflect.construct(Date, []);\n',
+        }),
+        'date-constructor',
+      ),
+    ).toBe(true);
+    expect(
+      scanSource({
+        path: 'src/local.ts',
+        text: 'const instant = new Date(0);\nexport const utc = Date.UTC(2026, 5, 15);\nexport const value = instant.getTime() + utc;\n',
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe('package boundary', () => {
@@ -443,5 +533,26 @@ describe('eslint boundary', () => {
     const messages = results[0]?.messages ?? [];
     expect(messages.some((message) => message.severity === 2)).toBe(true);
     expect(messages.map((message) => message.ruleId)).toContain('no-restricted-syntax');
+  });
+
+  it('rejects indirect fetch, Date access, process, and Reflect.construct in a synthetic source string', async () => {
+    const eslint = new ESLint({ cwd: PACKAGE_ROOT });
+    const results = await eslint.lintText(
+      [
+        'export const loaded = globalThis.fetch("/");',
+        "export const now = Date['now']();",
+        'export const home = globalThis.process.env.HOME;',
+        'export const constructed = Reflect.construct(Date, []);',
+        '',
+      ].join('\n'),
+      { filePath: path.join(PACKAGE_ROOT, 'src/synthetic-indirect.ts') },
+    );
+    const messages = results[0]?.messages ?? [];
+    const text = messages.map((message) => message.message).join('\n');
+    expect(messages.filter((message) => message.severity === 2).length).toBeGreaterThanOrEqual(4);
+    expect(text).toContain('fetch is forbidden');
+    expect(text).toContain('Date.now is forbidden');
+    expect(text).toContain('process is forbidden');
+    expect(text).toContain('new Date() with no arguments is forbidden');
   });
 });

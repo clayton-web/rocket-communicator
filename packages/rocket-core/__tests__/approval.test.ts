@@ -193,7 +193,7 @@ describe('pure policy: approval policy eligibility', () => {
     expect(proposalDiffersFromSnapshot(snapshot, snapshot)).toBe(false);
   });
 
-  it('detects a runtime mutation of a readonly proposal', () => {
+  it('rejects a payload mismatch when the evaluated proposal text differs from the binding', () => {
     const proposal = preparedProposal();
     const snapshot = bindApprovalSnapshot(proposal);
     const request = confirmation(proposal);
@@ -205,6 +205,43 @@ describe('pure policy: approval policy eligibility', () => {
     expect(evaluated.kind).toBe('policy-rejection');
     if (evaluated.kind !== 'policy-rejection') return;
     expect(evaluated.reasons).toContain('payload-mismatch');
+  });
+
+  it('rejects runtime-mutation and does not return an eligible outcome', () => {
+    const proposal = preparedProposal();
+    const request = confirmation(proposal);
+    let payloadReads = 0;
+    const shifting = {
+      ...proposal,
+      get payload() {
+        payloadReads += 1;
+        if (payloadReads <= 2) return proposal.payload;
+        return { ...proposal.payload, taskDescription: 'changed during evaluation' };
+      },
+    } as TaskCaptureProposal;
+    const evaluated = evaluateApprovalPolicy({ ...request, proposal: shifting });
+    expect(evaluated.kind).not.toBe('eligible-for-execution');
+    expect(evaluated.kind).toBe('policy-rejection');
+    if (evaluated.kind !== 'policy-rejection') return;
+    expect(evaluated.reasons).toContain('runtime-mutation');
+  });
+
+  it('returns a typed rejection for a structurally malformed proposal', () => {
+    const proposal = preparedProposal();
+    const request = confirmation(proposal);
+    const cases: unknown[] = [
+      null,
+      { ...proposal, payload: null },
+      { ...proposal, integrityEvidence: undefined },
+      { ...proposal, propertyId: undefined },
+      { ...proposal, payload: { taskDescription: 'Inspect the roof', followUpAt: 12 } },
+    ];
+    for (const malformed of cases) {
+      const evaluation = () =>
+        evaluateApprovalPolicy({ ...request, proposal: malformed as TaskCaptureProposal });
+      expect(evaluation).not.toThrow();
+      expect(evaluation()).toEqual({ kind: 'policy-rejection', reasons: ['invalid-input'] });
+    }
   });
 
   it('rejects expiry at the supplied now and after it, and accepts a time before it', () => {

@@ -41,6 +41,10 @@ export function proposalDiffersFromSnapshot(
  * Eligibility is not an execution record.
  */
 export function evaluateApprovalPolicy(input: ApprovalPolicyInput): Outcome {
+  if (!isRecord(input)) return policyRejection(['invalid-input']);
+  const structure = proposalStructureIssue(input.proposal);
+  if (structure !== null) return policyRejection([structure]);
+
   const snapshot = bindApprovalSnapshot(input.proposal);
   const reasons: PolicyRejectionCode[] = [];
 
@@ -114,6 +118,48 @@ function readCallerRecord(input: unknown): CallerExecutionRecord | null {
   return { proposalId: record.proposalId, detail: record.detail };
 }
 
+function proposalStructureIssue(value: unknown): 'invalid-input' | 'invalid-expiry' | null {
+  if (!isRecord(value)) return 'invalid-input';
+  if (
+    !isNonEmptyString(value.proposalId) ||
+    typeof value.version !== 'number' ||
+    !Number.isSafeInteger(value.version) ||
+    value.version < 1 ||
+    !isNonEmptyString(value.organizationId) ||
+    !isNonEmptyString(value.actorId) ||
+    !isNonEmptyString(value.capability) ||
+    !isNonEmptyString(value.actionType) ||
+    !isNonEmptyString(value.propertyId)
+  ) {
+    return 'invalid-input';
+  }
+  const payload = value.payload;
+  if (!isRecord(payload)) return 'invalid-input';
+  if (typeof payload.taskDescription !== 'string' || !isFollowUpValue(payload.followUpAt)) {
+    return 'invalid-input';
+  }
+  if (!isRecord(value.integrityEvidence) || !isNonEmptyString(value.integrityEvidence.value)) {
+    return 'invalid-input';
+  }
+  if (
+    !Object.hasOwn(value, 'expiresAt') ||
+    value.expiresAt === null ||
+    value.expiresAt === undefined
+  ) {
+    return 'invalid-input';
+  }
+  if (!isRecord(value.expiresAt) || !isUtcInstant(value.expiresAt)) return 'invalid-expiry';
+  return null;
+}
+
+function isFollowUpValue(value: unknown): boolean {
+  return value === null || isUtcInstant(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function isWellFormedProposal(proposal: TaskCaptureProposal): boolean {
   return (
     isNonEmptyString(proposal.proposalId) &&
@@ -153,7 +199,10 @@ function sameFollowUp(left: UtcInstant | null, right: UtcInstant | null): boolea
 }
 
 function copyProposal(proposal: TaskCaptureProposal): TaskCaptureProposal {
-  const followUp = proposal.payload.followUpAt;
+  const payload = proposal.payload;
+  const followUp = payload.followUpAt;
+  const expiresAt = proposal.expiresAt;
+  const integrityEvidence = proposal.integrityEvidence;
   return {
     proposalId: proposal.proposalId,
     version: proposal.version,
@@ -163,7 +212,7 @@ function copyProposal(proposal: TaskCaptureProposal): TaskCaptureProposal {
     actionType: proposal.actionType,
     propertyId: proposal.propertyId,
     payload: {
-      taskDescription: proposal.payload.taskDescription,
+      taskDescription: payload.taskDescription,
       followUpAt:
         followUp === null
           ? null
@@ -173,10 +222,10 @@ function copyProposal(proposal: TaskCaptureProposal): TaskCaptureProposal {
             },
     },
     expiresAt: {
-      epochMilliseconds: proposal.expiresAt.epochMilliseconds,
-      canonical: proposal.expiresAt.canonical,
+      epochMilliseconds: expiresAt.epochMilliseconds,
+      canonical: expiresAt.canonical,
     },
-    integrityEvidence: { value: proposal.integrityEvidence.value },
+    integrityEvidence: { value: integrityEvidence.value },
   };
 }
 

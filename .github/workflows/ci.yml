@@ -84,7 +84,7 @@ jobs:
         run: pnpm build:domain
 
       - name: Rocket Core lint
-        run: pnpm --filter @aicaa/rocket-core lint
+        run: pnpm --filter @aicaa/rocket-core lint && pnpm --filter @aicaa/rocket-core typecheck
 
       - name: Rocket Core tests
         run: pnpm --filter @aicaa/rocket-core test
