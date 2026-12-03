@@ -83,6 +83,15 @@ jobs:
       - name: Domain build
         run: pnpm build:domain
 
+      - name: Rocket Core lint
+        run: pnpm --filter @aicaa/rocket-core lint
+
+      - name: Rocket Core tests
+        run: pnpm --filter @aicaa/rocket-core test
+
+      - name: Rocket Core build
+        run: pnpm --filter @aicaa/rocket-core build
+
   web:
     name: Web format, lint, test, build
     runs-on: ubuntu-latest
