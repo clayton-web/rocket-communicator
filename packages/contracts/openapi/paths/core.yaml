@@ -1,0 +1,90 @@
+paths:
+  /api/v1/core/turns:
+    post:
+      operationId: createCoreTurn
+      tags: [Core]
+      summary: Create or replay one Core turn
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/CoreTurnRequest'
+      responses:
+        '201':
+          description: A new Core request was recorded
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreTurnResponse'
+        '200':
+          description: The idempotency key replayed the existing Core request
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreTurnResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '409':
+          $ref: '../components/responses.yaml#/components/responses/Conflict'
+  /api/v1/core/state:
+    get:
+      operationId: getCoreState
+      tags: [Core]
+      summary: Read Core request status, result, verification reference, and history
+      parameters:
+        - name: requestId
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Current Core state for the organization
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreStateResponse'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/responses.yaml#/components/responses/NotFound'
+  /api/v1/core/confirm:
+    post:
+      operationId: confirmCoreTurn
+      tags: [Core]
+      summary: Unused until WP-AGENT-1
+      responses:
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '409':
+          description: Confirm is unused until WP-AGENT-1
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+  /api/v1/core/reject:
+    post:
+      operationId: rejectCoreTurn
+      tags: [Core]
+      summary: Unused until WP-AGENT-1
+      responses:
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '409':
+          description: Reject is unused until WP-AGENT-1
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'

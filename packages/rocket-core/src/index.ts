@@ -41,3 +41,26 @@ export {
   acceptSuppliedExecutionOutcome,
   type ApprovalPolicyInput,
 } from './approval.js';
+
+export {
+  CORE_STATUSES,
+  MS_A_BUDGET,
+  budgetBreach,
+  canTransition,
+  injectionSuspected,
+  type BrowserExecutionEngine,
+  type BudgetUsage,
+  type CoreStatus,
+  type ExecutionBudget,
+  type ExecutionInput,
+  type ExecutionRecord,
+  type WorkflowDefinition,
+} from './execution.js';
+
+export {
+  buildCoreReport,
+  type CoreReport,
+  type MeasurementClass,
+  type ReportExecutionRow,
+  type ReportUsageRow,
+} from './report.js';

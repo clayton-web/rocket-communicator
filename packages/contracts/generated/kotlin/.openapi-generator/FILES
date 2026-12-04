@@ -15,6 +15,10 @@ docs/CommunicationProvider.md
 docs/CompleteCapabilityTaskRequest.md
 docs/CompleteTaskRequest.md
 docs/ConfirmedFactSummaryPoint.md
+docs/CoreStateResponse.md
+docs/CoreTurnKind.md
+docs/CoreTurnRequest.md
+docs/CoreTurnResponse.md
 docs/CreateGmailReviewRequest.md
 docs/CreateGmailSenderExclusionRequest.md
 docs/CreateManualCaptureRequest.md
@@ -130,6 +134,10 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CommunicationProv
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteCapabilityTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmedFactSummaryPoint.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreStateResponse.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnKind.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnRequest.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailReviewRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailSenderExclusionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateManualCaptureRequest.kt

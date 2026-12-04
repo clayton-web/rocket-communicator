@@ -21,6 +21,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/core/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create or replay one Core turn */
+        post: operations["createCoreTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/core/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Core request status, result, verification reference, and history */
+        get: operations["getCoreState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/core/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unused until WP-AGENT-1 */
+        post: operations["confirmCoreTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/core/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unused until WP-AGENT-1 */
+        post: operations["rejectCoreTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/task-suggestions": {
         parameters: {
             query?: never;
@@ -1402,6 +1470,41 @@ export interface components {
             role: components["schemas"]["AuthenticatedRole"];
             displayName?: string;
         };
+        CoreTurnRequest: {
+            idempotencyKey: string;
+            kind: components["schemas"]["CoreTurnKind"];
+            /** @description Loopback HTTP fixture URL. Required for kind run. Not stored as raw text. */
+            targetUrl?: string;
+            parentRequestId?: string;
+            /** @description Inclusive report window start, as an ISO-8601 instant. */
+            from?: string;
+            /** @description Exclusive report window end, as an ISO-8601 instant. */
+            to?: string;
+        };
+        CoreTurnResponse: {
+            requestId: string;
+            status: string;
+            workflowId: string;
+            derivedDescription?: string;
+            created: boolean;
+            verificationReference?: string;
+            outcomeKind?: string;
+            errorClass?: string;
+            isRetry?: boolean;
+            attempt?: number;
+            /** @description Deterministic report or verification result. No extra fields. */
+            result?: Record<string, never>;
+            /** @description Organization history page. */
+            history?: Record<string, never>;
+        };
+        CoreStateResponse: {
+            requestId: string;
+            status: string;
+            workflowId: string;
+            verificationReference?: string;
+            result?: Record<string, never>;
+            history?: Record<string, never>;
+        };
         /**
          * @description The only authenticated application role in version one (D048).
          * @enum {string}
@@ -2612,6 +2715,8 @@ export interface components {
             taskSuggestions: components["schemas"]["TaskSuggestion"][];
         };
         /** @enum {string} */
+        CoreTurnKind: "run" | "report" | "cancel";
+        /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
         /** @enum {string} */
         Sensitivity: "normal" | "financial" | "legal" | "personal";
@@ -2933,6 +3038,112 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    createCoreTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CoreTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description The idempotency key replayed the existing Core request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreTurnResponse"];
+                };
+            };
+            /** @description A new Core request was recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreTurnResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    getCoreState: {
+        parameters: {
+            query: {
+                requestId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Core state for the organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreStateResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    confirmCoreTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Confirm is unused until WP-AGENT-1 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    rejectCoreTurn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Reject is unused until WP-AGENT-1 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     listTaskSuggestions: {

@@ -30,6 +30,7 @@ fun AuthenticatedShellScreen(
     onGmail: () -> Unit,
     onMessages: () -> Unit,
     onTasks: () -> Unit,
+    onCore: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -107,6 +108,16 @@ fun AuthenticatedShellScreen(
                 .testTag("tasks_entry_button")
         ) {
             Text(text = stringResource(R.string.tasks_entry))
+        }
+        AicaaTextButton(
+            onClick = onCore,
+            enabled = !signingOut,
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("core_entry_button")
+        ) {
+            Text(text = stringResource(R.string.core_entry))
         }
         AicaaTextButton(
             onClick = onSignOut,

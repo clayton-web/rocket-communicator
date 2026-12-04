@@ -63,6 +63,11 @@ tags:
       the shared interpretation service. Not a generic `/interpretations` API, not A5-style SMS
       polling, not A6, and not a combined Gmail + Messages inbox. Android Review invocation is
       a later slice.
+  - name: Core
+    description: |
+      Rocket Core milestone A. Four routes only: turn, read-state, confirm, and reject.
+      Confirm and reject are unused until WP-AGENT-1. The server refuses every route when
+      the Core flag is off. No AI provider is called.
   - name: OwnerNotifications
     description: |
       Owner Event Notification Engine (A8.5; D133–D136). Event-driven and Owner-audience, separate
@@ -75,6 +80,14 @@ security:
 paths:
   /api/v1/session:
     $ref: './paths/session.yaml#/paths/~1api~1v1~1session'
+  /api/v1/core/turns:
+    $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1turns'
+  /api/v1/core/state:
+    $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1state'
+  /api/v1/core/confirm:
+    $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1confirm'
+  /api/v1/core/reject:
+    $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1reject'
   /api/v1/task-suggestions:
     $ref: './paths/task-suggestions.yaml#/paths/~1api~1v1~1task-suggestions'
   /api/v1/task-suggestions/{suggestionId}:
@@ -185,6 +198,12 @@ components:
       $ref: './components/schemas/common.yaml#/components/schemas/CursorPage'
     Session:
       $ref: './components/schemas/session.yaml#/components/schemas/Session'
+    CoreTurnRequest:
+      $ref: './components/schemas/core.yaml#/components/schemas/CoreTurnRequest'
+    CoreTurnResponse:
+      $ref: './components/schemas/core.yaml#/components/schemas/CoreTurnResponse'
+    CoreStateResponse:
+      $ref: './components/schemas/core.yaml#/components/schemas/CoreStateResponse'
     AuthenticatedRole:
       $ref: './components/schemas/session.yaml#/components/schemas/AuthenticatedRole'
     Recipient:
