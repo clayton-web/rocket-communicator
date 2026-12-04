@@ -111,10 +111,37 @@ describe('D082 Review excerpt linkage migration shape', () => {
     const before = migrationDirsBefore(migrationDir);
     expect(before.some((dir) => dir.includes('d181_messages_review_persistence'))).toBe(true);
     expect(before.some((dir) => dir.includes('a6_suggestion_persistence'))).toBe(true);
-    const after = readdirSync(migrationsDir)
+    const names = readdirSync(migrationsDir)
       .filter((name) => statSync(path.join(migrationsDir, name)).isDirectory())
-      .filter((name) => name > migrationDir);
-    expect(after).toEqual([]);
+      .sort();
+    const establishedThroughD082 = [
+      '20260713190000_a4_persistence_foundation',
+      '20260716140000_a5_gmail_persistence',
+      '20260717180000_a6_suggestion_persistence',
+      '20260718210000_a7_handoff_persistence',
+      '20260718223000_a7_handoff_concurrency_hardening',
+      '20260731040000_a8_reminder_persistence',
+      '20260731170000_a8_3b_reminder_concurrency',
+      '20260731230000_a8_advance_waiting_skip',
+      '20260801120000_a8_4a_worker_safety',
+      '20260802094500_a8_4a_settlement_marker',
+      '20260802173000_a8_4b1_capability_skip_reason',
+      '20260802210000_a8_4b2_repeated_ambiguous_stop_reason',
+      '20260803090000_a8_4b3_advance_due_scan_index',
+      '20260803120000_a8_5a_owner_notification_intents',
+      '20260810210000_interpretation_run_persistence',
+      '20260810220000_task_suggestion_revision_persistence',
+      '20260810230000_interpretation_run_suggestion_ownership',
+      '20260811190000_responsibility_selection_evidence',
+      '20260813180000_d178_advance_enabled',
+      '20260813210000_s7_gmail_sender_exclusion',
+      '20260814010000_d181_messages_review_persistence',
+      '20260814020000_d082_review_excerpt_linkage',
+    ];
+    expect(names.slice(0, establishedThroughD082.length)).toEqual(establishedThroughD082);
+    expect(names.slice(establishedThroughD082.length).every((name) => name > migrationDir)).toBe(
+      true,
+    );
   });
 
   it('keeps sourceCommunicationEventId unique and A6-only in the schema', () => {

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const migrationPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../prisma/migrations/20260814015900_core_ms_a_tables/migration.sql',
+  '../prisma/migrations/20261204235410_core_ms_a_tables/migration.sql',
 );
 
 describe('Core migration is one additive directory', () => {

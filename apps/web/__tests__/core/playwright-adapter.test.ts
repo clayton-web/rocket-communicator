@@ -27,6 +27,7 @@ async function listen(
 describe('synthetic-page-read on local Chromium', () => {
   const closers: Array<() => Promise<void>> = [];
   let browserReady = false;
+  let browserSkipReason = '';
 
   beforeAll(async () => {
     try {
@@ -37,14 +38,20 @@ describe('synthetic-page-read on local Chromium', () => {
       });
       await browser.close();
       browserReady = true;
-    } catch {
-      browserReady = false;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("Executable doesn't exist")) {
+        browserSkipReason = message;
+        browserReady = false;
+        return;
+      }
+      throw error;
     }
   });
 
-  function skipWithoutBrowser(ctx: { skip: () => void }) {
+  function skipWithoutBrowser(ctx: { skip: (reason?: string) => void }) {
     if (!browserReady) {
-      ctx.skip();
+      ctx.skip(browserSkipReason);
     }
   }
 

@@ -26,6 +26,9 @@ importers:
       '@aicaa/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@aicaa/rocket-core':
+        specifier: workspace:*
+        version: link:../../packages/rocket-core
       '@aicaa/ui':
         specifier: workspace:*
         version: link:../../packages/ui
