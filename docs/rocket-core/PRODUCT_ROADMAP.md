@@ -1,0 +1,78 @@
+# Product Roadmap
+
+> **Level 2.** Load for roadmap or workflow-design work. WP-GOV-2 Phase G draft, pinned to `d2c7f6d`; t5u rulings coordinator-recorded (EDD-n), not yet repository-effective. Restates owner strategy by reference; authorizes nothing (t3u §20, t5u §16). PSS dispositions: DECISION_REGISTER §3.
+
+## 1. Product roles
+
+- **Rocket Communicator** is the existing native Android app and the primary personal interface. It covers instructions, clarification, confirmation, progress, approvals, results, outstanding tasks and on-demand reports (t3u §4).
+- **Rocket Core** is the central orchestration layer (t3u §4; MASTER §1–§4).
+- A future, possibly reduced-feature commercial PWA is kept distinct from the richer personal Android app (t3u §4, §17; ADR-012).
+
+## 2. Development sequence (t3u §3; browser-first direction accepted, EDD-03; milestones A–D, EDD-15)
+
+| #   | Step                                                                                                                                                                                                                       | Status                                                                                                                              |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Conversational connectivity between the Android app and Rocket Core                                                                                                                                                        | Planned. Not authorized                                                                                                             |
+| 2   | A secure, independently callable, server-hosted browser execution capability                                                                                                                                               | Planned. Assessment in `strategy/BROWSER_EXECUTION_ASSESSMENT.md`. Not authorized: no provisioning, credentials or live browser use |
+| 3   | First useful browser workflow initiated from Android, reached through milestones A (synthetic demonstration) and B (permitted read-only source); then C (authenticated) and D (consequential) (ACTIVE_DEVELOPMENT_PLAN §2) | Planned                                                                                                                             |
+| 4   | Activate the four priority workflow categories                                                                                                                                                                             | Planned                                                                                                                             |
+| 5   | Progressively add direct APIs, deterministic software and browser automation                                                                                                                                               | Planned                                                                                                                             |
+| 6   | Expand contextual intelligence, PM integration, memory and autonomy                                                                                                                                                        | Planned                                                                                                                             |
+| 7   | Keep improving cost, speed, reliability and function from operational evidence                                                                                                                                             | Continuous                                                                                                                          |
+
+- **Coordinator-first refinement (EDD-31, EDD-33; t162u §2–§3; owner t163u).** A minimal Core Coordinator (ARCHITECTURE_GUIDE §2 'Coordinator') is built alongside steps 1–3, not ahead of them, and is first validated by the read-only development-assignment capability. It is never a prerequisite for Android connectivity or the first browser workflow. Documentation is then refined incrementally from coordinator operational evidence (EDD-36). Product priorities are unchanged: Android interface, browser-first, the four categories, mandatory telemetry and on-demand reporting, in parallel where safe.
+- **Goal.** Usable functionality as early as safely possible.
+- **Not prerequisites for the first browser workflow:** comprehensive APIs, full PM functionality, or four separately built agents (t3u §3).
+- **Planning targets** (t3u §16) are **provisional**, not deadlines. The 6–10-week pilot figure is not a commitment (EDD-29). Recalculated estimates: Phase G resolution package §7.
+- **Execution preference** (t3u §5): (1) direct APIs, (2) deterministic software, (3) deterministic browser automation, (4) AI browser. Browser execution may stay permanent where no API exists.
+- **Prior direction, superseded within scope** (EDD-03, EDD-04; PSS-1, 2, 3, 7, 8, 15 accepted in principle; their exact changes are stated in each implementing WP; until the accepted plan lands, the existing sequence binds):
+  - RCA#813 §3–§4 and RCA#820 §5: "Complete Rocket Core and Rocket Communicator MVP first… Prove end-to-end orchestration through property-linked task capture… Subsequently assess secure general-purpose remote computer interaction". WP-CU was not authorized.
+  - t1u §10, which listed remote computer interaction second and the four agents third to sixth.
+  - MASTER §27–§29: Stage 2 read-only PM intelligence, then Stage 3 with maintenance request creation as the first write.
+
+## 3. Priority workflow categories (t3u §2)
+
+| Category            | Meaning                                                         | Evidence status (`strategy/WORKFLOW_KNOWLEDGE.md`)                                                                                                                                               |
+| ------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rocket Documents    | Tenancy document package and Dropbox Sign e-signature           | **Verified run** (DOC chat). Not a callable agent                                                                                                                                                |
+| Rocket Touchbase    | The existing **REALTOR showing-scheduling** workflow, not a CRM | **Operation of Touchbase itself: MISSING** (no transcript shows it). The Scheduler showing-texts flow for rental tenants is **adjacent only**. Owner confirmation needed `(owner decision OD-6)` |
+| Rocket Ad Generator | Rental ad writing, photo edits, Craigslist draft and publish    | **Verified run.** The evidence is in the Research chat (RES); the Ad Generator chat holds none                                                                                                   |
+| Rocket Research     | Rental comparables; Paragon sales CMA                           | Rental comps: 4 runs, **executor fetches, not browser runs; browser path UNVERIFIED** (RES). Paragon CMA: browser run, worked only through the owner's Mac (RA)                                  |
+
+None of these is callable by Rocket Core. The demonstrated runs used Grok Bot's executor or browser, or the owner's Mac; none used a Rocket-owned engine (BROWSER_EXECUTION_ASSESSMENT §1).
+
+- The earlier Grok conversations are workflow discovery, operational knowledge and feasibility evidence. They are not integration feasibility (t3u §2, §6).
+- The knowledge extraction and reuse assessment are in `strategy/WORKFLOW_KNOWLEDGE.md`.
+- **First useful workflow (milestone B):** chosen after the permitted-source assessment (OTD-06, EDD-15). Rental comps are not a dependency of milestone A; the historical comps runs were executor fetches, so no browser feasibility is claimed from them.
+- Software verified to exist (read-only check, 2026-12-04): rocket-communicator, rocket-pm-dashboard, rocket-inspection-app and rocketlogic. A "Rocket Documents" coming-soon entry exists in `rocketlogic/lib/products.ts`. No functioning agent exists, which matches RCA#820.
+
+## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
+
+These run in the existing Android app (RCA#797 §1):
+
+- W1, capture (example paraphrased, not quoted): a follow-up instruction about an owner and a property issue leads to a clarification or a proposal, then one task.
+- W2, clarify.
+- W3, reject.
+- W4, resume without duplicates.
+- W5, honest unavailability.
+
+They are kept (EDD-26). Their place in the new sequence follows PSS-7 (DECISION_REGISTER §3).
+
+**Stage 1 excludes** the items in the controlling list, Android ruling §11, which are "deferred, not rejected": voice, share-sheet, screenshots and screen capture, screen awareness, push notifications, commercial PWA, WhatsApp, long-term memory learning, autonomy levels 3–4, general PM dashboard questions, and extra business capabilities. Also excluded:
+
+- a web coordinator (STAGE1 scope l.405);
+- email or SMS sending, reminder delivery, maintenance execution, autonomous reminders, PM writes, and owner or tenant contact (RCA#782 §3);
+- release to other users without separate authorization (Android ruling §1D).
+
+The four t3u categories include consequential external actions (booking, publishing, messaging). These remain excluded until the exact scope is stated per slice (PSS-10) and the owner grants the category permission (OD-9). Site policies also limit them: Craigslist terms bar automated posting, and BC MLS rules bar scraping (OTD-09, OTD-17).
+
+Live-data acceptance also needs partial-address resolution (D-A) and WP-PM-1.
+
+## 5. Deferred (F)
+
+- Commercial PWA.
+- Autonomy levels 3–4 (ADR-008).
+- Step B thresholds (U-2).
+- Eight branding and distribution decisions (ADR-012).
+- Rocket Dev beyond the read-only `dev.assignment.propose` capability (EDD-33; AM-12): coding-agent gateway, automated edits, branches, pushes, merges and deploys (`ROCKET-DEV.md`).
+- Advanced dashboards, trend analysis and optimization analytics after the first release (t3u §15).

@@ -1,0 +1,84 @@
+# Minimal machine-readable governance index (Level 2; not loaded routinely).
+# Not a policy engine. Read-only rule index consumed by the Core Coordinator (EDD-35); changes are row 5 class (AM-13). Each entry points to the rule's single home.
+# enforcement: software = a system blocks it today | ai = an agent must interpret and apply it | human = needs a named person's authorization.
+version: 0.1
+pinned_main: d2c7f6db17b8352b99e7cb6c98d7accbabb982cc
+software_enforced: # existing enforcement; agents still verify, never rely on it alone (EVIDENCE)
+  - {
+      id: GOV-M1,
+      rule: 'required-checks-main ruleset: four checks, strict, empty bypass',
+      enforcer: github-ruleset,
+      home: reference/AUTHORIZATION_PROCEDURES.md,
+    }
+  - {
+      id: CC-A1,
+      rule: 'containment-production-main ruleset',
+      enforcer: github-ruleset,
+      home: reference/CONTAINMENT_AND_RISKS.md,
+    }
+  - {
+      id: CC-PIN,
+      rule: 'public alias pinned; Auto-assign disabled',
+      enforcer: vercel-settings,
+      home: reference/CONTAINMENT_AND_RISKS.md,
+    }
+  - {
+      id: ADR-001,
+      rule: 'rocket-core package boundary',
+      enforcer: boundary-policy.mjs (CI),
+      home: ARCHITECTURE_GUIDE.md,
+    }
+  - {
+      id: K1,
+      rule: 'verbatim files excluded from formatting',
+      enforcer: .prettierignore + format check,
+      home: DECISION_REGISTER.md,
+    }
+  - {
+      id: ENFORCE,
+      rule: 'backend enforcement; Core flag off by default',
+      enforcer: server code (planned WP-RC-A),
+      home: ARCHITECTURE_GUIDE.md,
+    }
+manual_verification: # run in the WP and reported; not CI-enforced (AM-13)
+  - {
+      id: D165,
+      rule: 'decision register unchanged / harness green',
+      enforcement: manual,
+      check: 'pnpm docs:decisions:verify, run in the WP and reported',
+      home: GOVERNANCE_AND_SECURITY.md,
+    }
+candidates_for_software: # deterministic checks proposed in CONTEXT_AND_LIFECYCLE §4
+  - { id: BASE, check: repo-state }
+  - { id: ROW4-LIMITS, check: authorization-scope }
+  - { id: WP-SCOPE, check: file-scope }
+  - { id: VERBATIM, check: hash }
+  - { id: GOV-A1, check: test-result }
+  - { id: DOC-BUDGET, check: doc-consistency }
+ai_interpreted: # load trigger = GOVERNANCE §0
+  - { id: ENV-GUARD, home: docs/ENGINEERING_WORKFLOW.md, trigger: any-command }
+  - { id: EVIDENCE, home: GOVERNANCE_AND_SECURITY.md, trigger: any-report }
+  - { id: CONFIG-STOP, home: reference/AUTHORIZATION_PROCEDURES.md, trigger: unexpected-config }
+  - { id: NO-AUTO, home: GOVERNANCE_AND_SECURITY.md, trigger: failure }
+  - { id: BX-1..BX-15, home: reference/BROWSER_CONTROLS.md, trigger: browser-work }
+  - { id: ARCH-CONSTRAINTS, home: ARCHITECTURE_GUIDE.md, trigger: code-change }
+  - { id: MISSING-NOT-PERMISSION, home: GOVERNANCE_AND_SECURITY.md, trigger: always }
+human_authorization: # rows of GOVERNANCE §4 and BROWSER_CONTROLS §0
+  - {
+      rows: [2, 7, 8, 10, 11],
+      authorizer: owner,
+      granularity: per-operation,
+      extra: { 8: activation-or-lift-decision },
+    }
+  - {
+      rows: [3, 4],
+      authorizer: owner,
+      granularity: per-WP,
+      limits: [pushes, corrections<=3, reruns<=2, preview-ack],
+    }
+  - { rows: [5], authorizer: owner, granularity: explicit-in-WP-scope }
+  - { rows: [6], authorizer: owner, granularity: separate-ready-and-merge, plus: GO }
+  - { rows: [9], authorizer: owner, granularity: incident-time }
+  - { rows: [13, 14, 15, 16], authorizer: owner, granularity: per-WP-or-boundary }
+  - { rows: [17], authorizer: owner, granularity: per-action-runtime-approval, binding_items: 7 }
+  - { rulings: [architecture, ADR, communicator-law], authorizer: director }

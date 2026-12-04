@@ -8,7 +8,16 @@
 4. [PHASE0BCD_PREP_RULINGS.md](PHASE0BCD_PREP_RULINGS.md), issued 2026-11-28. Stored byte for byte. It authorized the isolated CI repair and the baseline documentation.
 5. [PHASE0BCD_CONSOLIDATED_RULINGS.md](PHASE0BCD_CONSOLIDATED_RULINGS.md), issued 2026-11-28. **APPROVED WITH CONDITIONS. Governing for Phase 0B, 0C, and 0D.** Stored byte for byte. Where it differs from the preparation ruling, this document controls. It approves communicator containment for Clayton to execute after preflight, a separate PM procedure, and the PR #2 formatting follow-up. It does not authorize Cursor to apply containment, create `release`, merge either pull request, or deploy.
 
+## Documentation operating model (WP-GOV-2)
+
+- **Level 1, every task:** [PROJECT_STATE.md](PROJECT_STATE.md), [GOVERNANCE_AND_SECURITY.md](GOVERNANCE_AND_SECURITY.md), [ARCHITECTURE_GUIDE.md](ARCHITECTURE_GUIDE.md). Load triggers: GOVERNANCE_AND_SECURITY §0.
+- **Level 2, by trigger:** [ACTIVE_DEVELOPMENT_PLAN.md](ACTIVE_DEVELOPMENT_PLAN.md), [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md), [DECISION_REGISTER.md](DECISION_REGISTER.md), [reference/](reference/), [strategy/](strategy/).
+- **Level 3, on demand:** [audits/wp-gov-2/](audits/wp-gov-2/) (formatted once on add; originals hashed off-repo), [rulings/](rulings/) verbatim files and [rulings/transcript/](rulings/transcript/) (byte copies), this folder's historical records.
+- The governing documents below are unchanged.
+
 ## Phase status
+
+Historical, as of 2026-11-28. Current state: [PROJECT_STATE.md](PROJECT_STATE.md).
 
 | Phase                       | Status                                                      |
 | --------------------------- | ----------------------------------------------------------- |
@@ -19,7 +28,7 @@
 | 0D CI repair                | Original blockers resolved; formatting follow-up authorized |
 | 0E Final branch protection  | Pending containment and green CI                            |
 | 0F Controlled integration   | Pending                                                     |
-| 0G Pure Core module         | Pending                                                     |
+| 0G Pure Core module         | Closed (RCA#782)                                            |
 | 0H PM stub rename           | Pending                                                     |
 | 0I Exit gate                | Pending                                                     |
 
@@ -77,7 +86,7 @@ Decision log: [decisions/README.md](decisions/README.md). Matrix: [adr/ADR-DECIS
 
 Phase 0 plan (0A–0I and the 25 exit criteria): [deliverables/17-phased-plan.md](deliverables/17-phased-plan.md).
 
-Still open: [OPEN-DECISIONS.md](OPEN-DECISIONS.md).
+Still open: [reference/OPEN_ITEMS.md](reference/OPEN_ITEMS.md) ([OPEN-DECISIONS.md](OPEN-DECISIONS.md) redirects there).
 
 Production baseline (0B, API verification accepted, UI preflight open): [PHASE0B-BASELINE.md](PHASE0B-BASELINE.md). Containment (0C, owner execution after preflight; PM procedure prepared): [PHASE0C-DEPLOYMENT-CONTAINMENT.md](PHASE0C-DEPLOYMENT-CONTAINMENT.md). Clayton's checklist is in that file. CI repair: a separate pull request. [ci/CI-REPAIR-PROPOSAL.md](ci/CI-REPAIR-PROPOSAL.md) is the earlier proposal.
 

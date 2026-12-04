@@ -41,3 +41,7 @@ Finding 2.4 of the Phase 0A review. Not implemented now.
 - Coding agents must not be able to change their own deployment safeguards.
 - A new capability does not become operational until it is verified and registered.
 - Cursor and Grok integration remains subject to technical verification. No agent may start another from a customer conversation in this phase.
+
+## Scope note (EDD-33, AM-12)
+
+One read-only capability, `dev.assignment.propose`, is permitted. It returns a proposed assignment and executes nothing. Every other statement in this file still binds: no gateway, no automated edits, and no branches, pushes, merges or deploys. `dev.*` is otherwise reserved. Source: [rulings/WP_GOV_2_DELTA_ACCEPTANCE_VERBATIM.md](rulings/WP_GOV_2_DELTA_ACCEPTANCE_VERBATIM.md); register [DECISION_REGISTER.md](DECISION_REGISTER.md) §2a.
