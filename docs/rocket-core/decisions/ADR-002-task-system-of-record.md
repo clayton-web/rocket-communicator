@@ -32,6 +32,10 @@ A server-to-server way to call Owner HTTP. That credential does not exist today 
 
 Android can keep its task screens. Core does not become the task database in the first three stages. Moving task ownership later is a separate decision.
 
+## Scope note (AM-1; WP-RC-A′, director ruling t184u R2)
+
+Core operational records (CoreRequest, CoreExecution, approval, usage and audit records) record what Rocket Core was asked and did. They are not tasks and are not a second task table. The Communicator `Task` stays the system of record for business tasks. A Core workflow never creates a Communicator Task merely to have an operational history record. A property-linked request stores `communicatorTaskId` when an approved business action creates or uses a Task (Alternative 2 unchanged). This note does not change any Task behaviour.
+
 ## Text verification
 
 Checked against master document §§4–22 and Phase 0 rulings §2. No conflicting data ownership, no unauthorized implementation scope, no permanent restriction created from an MVP limit, no weakened approval rule, and no new infrastructure were found in this record. Deferred work stays labeled deferred. No unreported consequential decision was found that is outside the summarized agreement already covered by the batch ruling.
