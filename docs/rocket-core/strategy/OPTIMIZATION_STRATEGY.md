@@ -1,0 +1,89 @@
+# Continuous optimization strategy (t3u §11)
+
+> **DRAFT (WP-GOV-2 Phase D).** This document is conceptual. Optimization _recommends_ changes and never applies them by itself (t3u §11 last paragraph; Rocket Dev boundary, `docs/rocket-core/ROCKET-DEV.md`: no automated edits or deploys; ADR-008 autonomy ≤ 2). ⚠ Using operational telemetry as optimization input conflicts with the rule that it is never promoted into learning input (D113) and with observation-only learning (D155). Pending PSS-5 and Q-34; nothing here is in force.
+
+## 1. Signals and how each is derived (deterministic queries over TASK_HISTORY_TELEMETRY_REPORTING records)
+
+| t3u §11 signal                         | Deterministic derivation                                                                                                                                                                                                                                                                                                                | Data needed                                 |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Frequently repeated requests           | Count tasks by `workflowId` plus normalized parameter shape (not text) per period                                                                                                                                                                                                                                                       | Task                                        |
+| Repeated browser interaction sequences | Hash each browser-ai execution's step trace (action type, selector and URL path pattern; no page text) and count identical or near-identical hashes                                                                                                                                                                                     | Step traces (workflow knowledge class)      |
+| High token consumption                 | Sum of reported tokens by workflow and agent; share of total                                                                                                                                                                                                                                                                            | UsageRecord                                 |
+| Expensive execution methods            | Cost per completed task by `method` within the same workflow                                                                                                                                                                                                                                                                            | UsageRecord and Execution                   |
+| Slow workflows                         | p50 and p90 `durationMs` by workflow, excluding owner wait states (awaiting_approval, awaiting_owner_auth)                                                                                                                                                                                                                              | Execution plus state timestamps             |
+| Frequent errors                        | Counts by `errorClass` and workflow                                                                                                                                                                                                                                                                                                     | Execution                                   |
+| Repeated clarification                 | Tasks entering `awaiting_clarification`, by workflow and question type                                                                                                                                                                                                                                                                  | Task state history                          |
+| Unnecessary AI calls                   | AI calls whose output was a constant or a deterministic function of their inputs (for example the same extraction result across runs), and AI steps on pages where a deterministic script also succeeded (from offline replay on recorded synthetic fixtures; live shadow runs count as row 17 executions and need workflow activation) | UsageRecord and traces                      |
+| Suited to deterministic software       | Workflows whose AI steps show stable outputs or traces at or above a threshold (for example ≥ 5 runs and ≥ 90% identical)                                                                                                                                                                                                               | Derived                                     |
+| Suited to direct API                   | Workflows touching a site in the API catalogue (Dropbox Sign, Drive, Touchbase ICS) via browser                                                                                                                                                                                                                                         | Workflow definition plus a static catalogue |
+| Suited to reusable browser automation  | Stable trace hashes on sites without a permitted API                                                                                                                                                                                                                                                                                    | Derived                                     |
+
+**Known evidence for the first candidates** (from WORKFLOW_KNOWLEDGE; frequencies observed in transcripts, low sample size)
+
+- Rental comps: four requests between Oct and Nov. A stable output shape (CSV, range, links) suggests a deterministic stats and templating step.
+- Dropbox Sign field placement was redone manually: there are fixed initials and signature rules. Template plus API is a strong candidate.
+- Showing texts follow a fixed template plus a sheet read.
+
+## 2. Prioritization
+
+Each candidate gets a scored card. Every input is labelled **observed** or **estimated**.
+
+| Factor                                             | Source                                                               |
+| -------------------------------------------------- | -------------------------------------------------------------------- |
+| Execution frequency (per month)                    | Observed                                                             |
+| Current cost per run and per month                 | Observed (reported or estimated classes carried through)             |
+| Potential cost reduction                           | Estimated, using the pricing basis plus the expected method change   |
+| Potential time savings (elapsed and owner minutes) | Estimated; needs an owner-supplied baseline                          |
+| Reliability improvement (failure-rate delta)       | Observed current, estimated future                                   |
+| Implementation effort                              | Engineering estimate                                                 |
+| Security implications                              | Qualitative: new credentials or scopes, external writes, site policy |
+
+**Ranking**
+
+- Ranking is deterministic: (monthly saving + time value) ÷ effort.
+- Security-negative items are flagged and never auto-ranked to the top.
+- AI may write the explanatory paragraph only (t3u §10 split).
+
+## 3. Before and after comparison
+
+- Every optimization becomes a **new workflow version**. Executions record `workflowVersion`.
+- The comparison window covers N executions or D days before and after. It reports:
+  - cost per completed task;
+  - p50 and p90 duration;
+  - failure rate, retry rate and clarification rate;
+  - AI tokens per task.
+
+  Measurement-class mixes are shown. If the before and after classes differ, for example estimated before and reported after, the report says so.
+
+- Report `insufficient_data` below a minimum sample size, for example fewer than 10 runs per side.
+
+## 4. Observed versus estimated
+
+- **Observed**: computed from recorded executions.
+- **Estimated**: projections, plus any value with a non-`reported` measurement class.
+
+Reports never present an estimate as a saving achieved. "Time Rocket saved me" is always estimated and needs owner-confirmed manual baselines per workflow (OTD-14).
+
+## 5. Authorization limits
+
+**Optimization may**
+
+- compute signals;
+- draft recommendations;
+- draft a candidate deterministic script for human review (only once Rocket Dev or coding work is authorized). A branch or push is a GOVERNANCE row 3 action needing owner WP authorization plus GO, and Preview shares production credentials (PREVIEW). Automated optimization never creates branches or pushes (BX-9).
+
+**Optimization may not**, without explicit authorization:
+
+- modify production workflow definitions;
+- switch execution methods;
+- add integrations or credentials;
+- grant permissions;
+- change approval or gated-step behaviour;
+- raise limits.
+
+Each such change follows the normal package, review, merge and release separation (ROCKET-DEV constraints). The kill switch and limits apply to new versions from their first run.
+
+## 6. Timing
+
+- **First milestone**: record the fields only (traces, method, version, usage).
+- **H package**: compute signals and recommendations after about 4 weeks or about 50 executions of real owner-pilot data, whichever comes later. This is an estimate.
