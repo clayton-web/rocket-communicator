@@ -11,10 +11,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.aicommunication.assistant.AicaaApplication
 import com.aicommunication.assistant.capture.CaptureUiState
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
 import com.aicommunication.assistant.capture.returnsToSourceSurface
 import com.aicommunication.assistant.contracts.models.Session
+import com.aicommunication.assistant.core.CoreChatScreen
+import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
@@ -29,7 +32,8 @@ private enum class AuthenticatedDestination {
     MessagesIntake,
     TaskList,
     TaskDetail,
-    Assign
+    Assign,
+    CoreChat
 }
 
 @Composable
@@ -120,9 +124,22 @@ fun AuthenticatedOwnerFlow(
                 onGmail = { destination = AuthenticatedDestination.GmailIntake },
                 onMessages = { destination = AuthenticatedDestination.MessagesIntake },
                 onTasks = { destination = AuthenticatedDestination.TaskList },
+                onCore = { destination = AuthenticatedDestination.CoreChat },
                 onSignOut = onSignOut,
                 modifier = modifier
             )
+        AuthenticatedDestination.CoreChat -> {
+            val application = context.applicationContext as? AicaaApplication
+            if (application == null) {
+                androidx.compose.material3.Text(text = "Core is unavailable in this process.")
+            } else {
+                CoreChatScreen(
+                    repository = CoreOwnerRepository(application.ownerApiExecutor),
+                    onBack = { destination = AuthenticatedDestination.Shell },
+                    modifier = modifier
+                )
+            }
+        }
         // Manual capture proposes and creates no Task. Accept may later open Task detail.
         // Edit and Dismiss stay on this capture result.
         AuthenticatedDestination.Capture ->

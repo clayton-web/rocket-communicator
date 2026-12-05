@@ -51,9 +51,11 @@ const nextConfig = {
   reactStrictMode: true,
   transpilePackages: ['@aicaa/domain', '@aicaa/ai'],
   // @aicaa/db and google-auth-library are Node-only; keep them out of client/edge bundles.
-  serverExternalPackages: ['@aicaa/db', 'google-auth-library'],
+  serverExternalPackages: ['@aicaa/db', 'google-auth-library'].concat('playwright-core'),
   outputFileTracingRoot: monorepoRoot,
   outputFileTracingIncludes: {
+    '/api/v1/core': dbBackedRouteTraceFiles,
+    '/api/v1/core/**/*': dbBackedRouteTraceFiles,
     '/api/v1/tasks': dbBackedRouteTraceFiles,
     '/api/v1/tasks/**/*': dbBackedRouteTraceFiles,
     '/api/v1/task-suggestions': dbBackedRouteTraceFiles,

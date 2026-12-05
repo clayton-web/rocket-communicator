@@ -1,0 +1,15 @@
+
+# CoreTurnRequest
+
+## Properties
+| Name | Type | Description | Notes |
+| ------------ | ------------- | ------------- | ------------- |
+| **idempotencyKey** | **kotlin.String** |  |  |
+| **kind** | [**CoreTurnKind**](CoreTurnKind.md) |  |  |
+| **targetUrl** | **kotlin.String** | Loopback HTTP fixture URL. Required for kind run. Not stored as raw text. |  [optional] |
+| **parentRequestId** | **kotlin.String** |  |  [optional] |
+| **from** | **kotlin.String** | Inclusive report window start, as an ISO-8601 instant. |  [optional] |
+| **to** | **kotlin.String** | Exclusive report window end, as an ISO-8601 instant. |  [optional] |
+
+
+

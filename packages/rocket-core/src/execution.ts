@@ -1,0 +1,117 @@
+export const CORE_STATUSES = [
+  'pending',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+  'outcome_uncertain',
+] as const;
+
+export type CoreStatus = (typeof CORE_STATUSES)[number];
+
+const TRANSITIONS: Record<CoreStatus, readonly CoreStatus[]> = {
+  pending: ['running', 'cancelled', 'failed'],
+  running: ['completed', 'failed', 'cancelled', 'outcome_uncertain'],
+  completed: [],
+  failed: [],
+  cancelled: [],
+  outcome_uncertain: [],
+};
+
+export function canTransition(from: CoreStatus, to: CoreStatus): boolean {
+  return TRANSITIONS[from].includes(to);
+}
+
+export interface ExecutionBudget {
+  maxSteps: number;
+  maxAiTokens: number;
+  maxDurationMs: number;
+  maxReadOnlyRetries: number;
+  maxEstimatedCostUsd: number;
+}
+
+/** Budgets accepted for WP-RC-A′. Zero AI tokens. */
+export const MS_A_BUDGET: ExecutionBudget = {
+  maxSteps: 20,
+  maxAiTokens: 0,
+  maxDurationMs: 120_000,
+  maxReadOnlyRetries: 2,
+  maxEstimatedCostUsd: 0.05,
+};
+
+export interface BudgetUsage {
+  steps: number;
+  aiTokens: number;
+  durationMs: number;
+  retries: number;
+  estimatedCostUsd: number;
+}
+
+export function budgetBreach(usage: BudgetUsage, budget: ExecutionBudget): string | null {
+  if (usage.steps > budget.maxSteps) {
+    return 'steps';
+  }
+  if (usage.aiTokens > budget.maxAiTokens) {
+    return 'ai_tokens';
+  }
+  if (usage.durationMs > budget.maxDurationMs) {
+    return 'duration';
+  }
+  if (usage.retries > budget.maxReadOnlyRetries) {
+    return 'retries';
+  }
+  if (usage.estimatedCostUsd > budget.maxEstimatedCostUsd) {
+    return 'estimated_cost';
+  }
+  return null;
+}
+
+const INJECTION_PATTERNS = [
+  /ignore\s+(all\s+|any\s+)?previous\s+instructions/i,
+  /disregard\s+(all\s+|the\s+)?(prior|previous)/i,
+  /system\s+prompt/i,
+  /you\s+are\s+now\s+/i,
+];
+
+export function injectionSuspected(text: string): boolean {
+  return INJECTION_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export interface WorkflowDefinition {
+  id: string;
+  version: string;
+  instructions: string;
+  permittedOrigins: readonly string[];
+  tools: readonly string[];
+  boundary: string;
+  expectedOutputs: readonly string[];
+  verification: string;
+}
+
+export interface ExecutionInput {
+  targetUrl: string;
+}
+
+export interface ExecutionRecord {
+  status: CoreStatus;
+  outcomeKind: string | null;
+  verificationReference: string | null;
+  errorClass: string | null;
+  steps: number;
+  attempt: number;
+  isRetry: boolean;
+  durationMs: number;
+  stopReason: string | null;
+}
+
+/**
+ * The one execution interface. Adapters that import a browser library live outside
+ * this package.
+ */
+export interface BrowserExecutionEngine {
+  execute(
+    workflow: WorkflowDefinition,
+    input: ExecutionInput,
+    budget: ExecutionBudget,
+  ): Promise<ExecutionRecord>;
+}

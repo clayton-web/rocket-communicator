@@ -1324,3 +1324,83 @@ enum ResponsibilitySelectionPartyKind {
   owner
   recipient
 }
+
+/// Core operational request (ADR-020 AM-2). Not a communicator Task. No relation to any
+/// communicator model. The `core_` prefix is a name, not a security boundary.
+model CoreRequest {
+  id                 String   @id @db.VarChar(64)
+  organizationId     String   @map("organization_id") @db.VarChar(64)
+  actorId            String   @map("actor_id") @db.VarChar(64)
+  source             String   @db.VarChar(64)
+  derivedDescription String   @map("derived_description") @db.VarChar(2000)
+  workflowId         String   @map("workflow_id") @db.VarChar(128)
+  workflowVersion    String   @map("workflow_version") @db.VarChar(32)
+  status             String   @db.VarChar(32)
+  parentId           String?  @map("parent_id") @db.VarChar(64)
+  idempotencyKey     String   @map("idempotency_key") @db.VarChar(128)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, idempotencyKey], map: "core_request_org_idempotency_key")
+  @@index([organizationId, createdAt(sort: Desc)], map: "core_request_org_created_at_idx")
+  @@map("core_request")
+}
+
+/// One attempt to carry out a CoreRequest. Plain identifiers only. No foreign key.
+model CoreExecution {
+  id                    String    @id @db.VarChar(64)
+  requestId             String    @map("request_id") @db.VarChar(64)
+  organizationId        String    @map("organization_id") @db.VarChar(64)
+  method                String    @db.VarChar(64)
+  engine                String    @db.VarChar(64)
+  status                String    @db.VarChar(32)
+  attempt               Int
+  isRetry               Boolean   @map("is_retry")
+  startedAt             DateTime  @map("started_at") @db.Timestamptz(3)
+  completedAt           DateTime? @map("completed_at") @db.Timestamptz(3)
+  durationMs            Int?      @map("duration_ms")
+  outcomeKind           String?   @map("outcome_kind") @db.VarChar(64)
+  verificationReference String?   @map("verification_reference") @db.VarChar(128)
+  errorClass            String?   @map("error_class") @db.VarChar(64)
+  stepCount             Int       @default(0) @map("step_count")
+
+  @@index([organizationId, requestId], map: "core_execution_org_request_idx")
+  @@index([organizationId, startedAt], map: "core_execution_org_started_at_idx")
+  @@map("core_execution")
+}
+
+/// Metadata-only measurement for one execution. Null quantity means Unavailable, never zero.
+model CoreUsageRecord {
+  id               String   @id @db.VarChar(64)
+  executionId      String   @map("execution_id") @db.VarChar(64)
+  organizationId   String   @map("organization_id") @db.VarChar(64)
+  kind             String   @db.VarChar(64)
+  quantity         Float?
+  unit             String   @db.VarChar(32)
+  costAmount       Float?   @map("cost_amount")
+  currency         String?  @db.VarChar(8)
+  pricingVersion   String?  @map("pricing_version") @db.VarChar(64)
+  measurementClass String   @map("measurement_class") @db.VarChar(32)
+  recordedAt       DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@index([organizationId, executionId], map: "core_usage_record_org_execution_idx")
+  @@map("core_usage_record")
+}
+
+/// Core audit row. `note` is a derived phrase, never raw instruction text or page content.
+model CoreAuditEvent {
+  id             String   @id @db.VarChar(64)
+  organizationId String   @map("organization_id") @db.VarChar(64)
+  actorKind      String   @map("actor_kind") @db.VarChar(32)
+  ownerId        String?  @map("owner_id") @db.VarChar(64)
+  action         String   @db.VarChar(64)
+  outcome        String   @db.VarChar(64)
+  requestId      String?  @map("request_id") @db.VarChar(64)
+  executionId    String?  @map("execution_id") @db.VarChar(64)
+  correlationId  String?  @map("correlation_id") @db.VarChar(64)
+  note           String   @db.VarChar(2000)
+  recordedAt     DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@index([organizationId, recordedAt], map: "core_audit_event_org_recorded_at_idx")
+  @@map("core_audit_event")
+}
