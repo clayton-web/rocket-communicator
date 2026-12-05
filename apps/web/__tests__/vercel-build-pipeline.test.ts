@@ -23,7 +23,9 @@ describe('Vercel / Production web build pipeline', () => {
       readFileSync(path.join(repoRoot, 'apps/web/package.json'), 'utf8'),
     ) as { scripts: Record<string, string>; dependencies: Record<string, string> };
     expect(webPkg.dependencies['@aicaa/ai']).toBe('workspace:*');
-    expect(webPkg.scripts.build).toBe('pnpm --filter @aicaa/ai build && next build');
+    expect(webPkg.scripts.build).toBe(
+      'pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/ai build && next build',
+    );
   });
 
   it('exports @aicaa/ai from compiled dist, not source', () => {
