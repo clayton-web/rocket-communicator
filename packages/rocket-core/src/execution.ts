@@ -105,13 +105,29 @@ export interface ExecutionRecord {
 }
 
 /**
+ * What an executor returns. It cannot complete the run: completion is a verifier judgment.
+ * `stopped` means the executor ended before producing a claim.
+ */
+export interface ExecutorObservation {
+  readonly stopped: boolean;
+  readonly outcomeKind: string | null;
+  readonly claimDigest: string | null;
+  readonly errorClass: string | null;
+  readonly steps: number;
+  readonly attempt: number;
+  readonly isRetry: boolean;
+  readonly durationMs: number;
+  readonly stopReason: string | null;
+}
+
+/**
  * The one execution interface. Adapters that import a browser library live outside
- * this package.
+ * this package. The return is an observation, not a completed record.
  */
 export interface BrowserExecutionEngine {
   execute(
     workflow: WorkflowDefinition,
     input: ExecutionInput,
     budget: ExecutionBudget,
-  ): Promise<ExecutionRecord>;
+  ): Promise<ExecutorObservation>;
 }

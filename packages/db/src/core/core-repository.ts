@@ -165,12 +165,22 @@ export async function markCoreRequestStatus(
   organizationId: string,
   requestId: string,
   status: CoreStatus,
+  options?: { onlyIfCurrentStatus?: CoreStatus },
 ) {
   const updated = await db.coreRequest.updateMany({
-    where: { id: requestId, organizationId },
+    where: {
+      id: requestId,
+      organizationId,
+      ...(options?.onlyIfCurrentStatus === undefined
+        ? {}
+        : { status: options.onlyIfCurrentStatus }),
+    },
     data: { status },
   });
   if (updated.count !== 1) {
+    if (options?.onlyIfCurrentStatus !== undefined) {
+      return getCoreRequest(db, organizationId, requestId);
+    }
     throw notFound('Core request was not found in this organization.');
   }
   return getCoreRequest(db, organizationId, requestId);

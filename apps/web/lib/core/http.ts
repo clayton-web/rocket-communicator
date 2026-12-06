@@ -3,7 +3,7 @@ import { loadDbRuntime } from '@/lib/db/runtime-db';
 import { requireOwnerSession } from '@/lib/auth/require-owner';
 
 import { isCoreEnabled } from './flag';
-import { CoreDisabledError } from './turn-service';
+import { CoreCoordinationError, CoreDisabledError } from './turn-service';
 
 export function coreDisabledResponse(): Response {
   return jsonErrorResponse('FORBIDDEN', 'Core is off.', 403);
@@ -25,6 +25,9 @@ export async function requireCoreOwner(): Promise<
 export async function coreErrorResponse(error: unknown): Promise<Response> {
   if (error instanceof CoreDisabledError) {
     return coreDisabledResponse();
+  }
+  if (error instanceof CoreCoordinationError) {
+    return jsonErrorResponse('INVALID_STATE_TRANSITION', 'Coordinator refused the turn.', 409);
   }
   const { isPersistenceError } = await loadDbRuntime();
   if (isPersistenceError(error)) {

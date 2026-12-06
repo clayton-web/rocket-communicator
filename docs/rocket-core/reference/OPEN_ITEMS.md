@@ -40,7 +40,7 @@ Register-only records (no amendment): MASTER §26–§29 sequencing superseded w
 - Q-25 location of PROJECT_STATE: decided. In-repo, updated by human-accepted ordinary commits (EDD-36; t166u C11).
 - Q-30 remainder: whether the browser track sits inside Stage 1. Proposed: outside Stage 1, under its own milestones A–D.
 - Q-31 kill-switch levels and revocation runbook: before the secure live pilot.
-- BX-15 injection response: proposed; set in WP-RC-A for synthetic pages.
+- BX-15 injection response: proposed; not in force. Applicability to synthetic pages is unresolved; WP-RC-A′ set only the synthetic-page injection stop (ACTIVE_DEVELOPMENT_PLAN §6 acceptance 5). Core does not retrieve BX-15.
 
 ## 4. Question index (Phase F Q-ids)
 

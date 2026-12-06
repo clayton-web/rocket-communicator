@@ -6,6 +6,7 @@ import {
   createCoreUsageRecords,
   getCoreRequest,
   listCoreRequests,
+  markCoreRequestStatus,
 } from '../src/core/core-repository.js';
 import { createTestDatabase } from '../src/testing.js';
 
@@ -90,6 +91,81 @@ describe('Core persistence on PGlite', () => {
       const to = new Date(Date.now() + 60_000);
       expect(await countCoreRequestsInWindow(db.prisma, 'org-a', from, to)).toBe(1);
       expect(await countCoreRequestsInWindow(db.prisma, 'org-b', from, to)).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('changes status only when the current status matches the guard', async () => {
+    const db = await createTestDatabase();
+    try {
+      const pending = await createCoreRequest(db.prisma, {
+        organizationId: 'org-a',
+        actorId: 'owner-a',
+        source: 'owner',
+        derivedDescription: 'synthetic-page-read v1; target guard',
+        workflowId: 'synthetic-page-read',
+        workflowVersion: '1',
+        idempotencyKey: 'guard-pending',
+      });
+      const skipped = await markCoreRequestStatus(
+        db.prisma,
+        'org-a',
+        pending.record.id,
+        'outcome_uncertain',
+        { onlyIfCurrentStatus: 'running' },
+      );
+      expect(skipped.status).toBe('pending');
+
+      const running = await markCoreRequestStatus(db.prisma, 'org-a', pending.record.id, 'running');
+      expect(running.status).toBe('running');
+      const applied = await markCoreRequestStatus(
+        db.prisma,
+        'org-a',
+        pending.record.id,
+        'outcome_uncertain',
+        { onlyIfCurrentStatus: 'running' },
+      );
+      expect(applied.status).toBe('outcome_uncertain');
+
+      const cancelledRequest = await createCoreRequest(db.prisma, {
+        organizationId: 'org-a',
+        actorId: 'owner-a',
+        source: 'owner',
+        derivedDescription: 'synthetic-page-read v1; target guard-cancel',
+        workflowId: 'synthetic-page-read',
+        workflowVersion: '1',
+        idempotencyKey: 'guard-cancel',
+      });
+      const cancelled = await markCoreRequestStatus(
+        db.prisma,
+        'org-a',
+        cancelledRequest.record.id,
+        'cancelled',
+      );
+      expect(cancelled.status).toBe('cancelled');
+      const stayed = await markCoreRequestStatus(
+        db.prisma,
+        'org-a',
+        cancelledRequest.record.id,
+        'outcome_uncertain',
+        { onlyIfCurrentStatus: 'running' },
+      );
+      expect(stayed.status).toBe('cancelled');
+
+      await expect(
+        markCoreRequestStatus(db.prisma, 'org-a', 'missing-request', 'outcome_uncertain', {
+          onlyIfCurrentStatus: 'running',
+        }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        markCoreRequestStatus(db.prisma, 'org-b', pending.record.id, 'failed', {
+          onlyIfCurrentStatus: 'outcome_uncertain',
+        }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect((await getCoreRequest(db.prisma, 'org-a', pending.record.id)).status).toBe(
+        'outcome_uncertain',
+      );
     } finally {
       await db.close();
     }

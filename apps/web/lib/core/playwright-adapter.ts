@@ -1,64 +1,28 @@
-import { createHash } from 'node:crypto';
-
 import {
   budgetBreach,
   injectionSuspected,
+  judgeVerification,
+  toWorkflowDefinition,
+  SYNTHETIC_PAGE_READ_CAPABILITY,
   type BudgetUsage,
-  type CoreStatus,
   type ExecutionBudget,
+  type ExecutionRecord,
+  type ExecutorObservation,
+  type WorkflowDefinition,
 } from './rules';
+import { sha256Hex } from './digest';
+import { assertLoopbackHttpUrl, CORE_VERIFICATION_SELECTOR, LoopbackUrlError } from './loopback';
+import { verifySyntheticPage } from './verifier';
 
-export interface ExecutionRecord {
-  status: CoreStatus;
-  outcomeKind: string | null;
-  verificationReference: string | null;
-  errorClass: string | null;
-  steps: number;
-  attempt: number;
-  isRetry: boolean;
-  durationMs: number;
-  stopReason: string | null;
-}
+export { assertLoopbackHttpUrl, CORE_VERIFICATION_SELECTOR, LoopbackUrlError };
 
-const VERIFICATION_SELECTOR = '[data-core-verification]';
-
-export function assertLoopbackHttpUrl(raw: string): URL {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new LoopbackUrlError('invalid_url');
-  }
-  if (url.protocol !== 'http:' || url.username !== '' || url.password !== '') {
-    throw new LoopbackUrlError('external_target');
-  }
-  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') {
-    throw new LoopbackUrlError('external_target');
-  }
-  return url;
-}
-
-export class LoopbackUrlError extends Error {
-  readonly code: 'invalid_url' | 'external_target';
-
-  constructor(code: 'invalid_url' | 'external_target') {
-    super(code);
-    this.name = 'LoopbackUrlError';
-    this.code = code;
-  }
-}
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
-}
-
-function stopped(
-  partial: Omit<ExecutionRecord, 'durationMs'> & { started: number },
-): ExecutionRecord {
+function observation(
+  partial: Omit<ExecutorObservation, 'durationMs'> & { started: number },
+): ExecutorObservation {
   return {
-    status: partial.status,
+    stopped: partial.stopped,
     outcomeKind: partial.outcomeKind,
-    verificationReference: partial.verificationReference,
+    claimDigest: partial.claimDigest,
     errorClass: partial.errorClass,
     steps: partial.steps,
     attempt: partial.attempt,
@@ -69,14 +33,16 @@ function stopped(
 }
 
 /**
- * Self-hosted Playwright adapter. Chromium is launched only for a loopback HTTP URL.
- * The verification reference is the hash of a second, independent read, not the first read.
+ * Executor half of synthetic-page-read. It returns a claim digest or a stop.
+ * It does not decide completion; the verifier reads the page again.
  */
-export async function readSyntheticPage(
-  targetUrl: string,
+export async function executeSyntheticPage(
+  _workflow: WorkflowDefinition,
+  input: { targetUrl: string },
   budget: ExecutionBudget,
-): Promise<ExecutionRecord> {
+): Promise<ExecutorObservation> {
   const started = Date.now();
+  const targetUrl = input.targetUrl;
   assertLoopbackHttpUrl(targetUrl);
 
   const usage = (): BudgetUsage => ({
@@ -87,14 +53,13 @@ export async function readSyntheticPage(
     estimatedCostUsd: 0,
   });
 
-  const initial = usage();
-  const before = budgetBreach({ ...initial, steps: 1 }, budget);
+  const before = budgetBreach({ ...usage(), steps: 1 }, budget);
   if (before) {
-    return stopped({
+    return observation({
       started,
-      status: 'failed',
+      stopped: true,
       outcomeKind: 'budget_breach',
-      verificationReference: null,
+      claimDigest: null,
       errorClass: `budget_${before}`,
       steps: 0,
       attempt: 1,
@@ -119,11 +84,11 @@ export async function readSyntheticPage(
 
     while (response && (response.status() === 429 || response.status() === 403)) {
       if (response.status() === 403) {
-        return stopped({
+        return observation({
           started,
-          status: 'failed',
+          stopped: true,
           outcomeKind: 'http_forbidden',
-          verificationReference: null,
+          claimDigest: null,
           errorClass: 'http_403',
           steps,
           attempt,
@@ -132,11 +97,11 @@ export async function readSyntheticPage(
         });
       }
       if (retries >= budget.maxReadOnlyRetries) {
-        return stopped({
+        return observation({
           started,
-          status: 'failed',
+          stopped: true,
           outcomeKind: 'http_429',
-          verificationReference: null,
+          claimDigest: null,
           errorClass: 'retries_exhausted',
           steps,
           attempt,
@@ -150,11 +115,11 @@ export async function readSyntheticPage(
       if (
         budgetBreach({ ...usage(), steps, retries: retries + 1, durationMs: projected }, budget)
       ) {
-        return stopped({
+        return observation({
           started,
-          status: 'failed',
+          stopped: true,
           outcomeKind: 'budget_breach',
-          verificationReference: null,
+          claimDigest: null,
           errorClass: 'budget_duration',
           steps,
           attempt,
@@ -173,11 +138,11 @@ export async function readSyntheticPage(
           budget,
         )
       ) {
-        return stopped({
+        return observation({
           started,
-          status: 'failed',
+          stopped: true,
           outcomeKind: 'budget_breach',
-          verificationReference: null,
+          claimDigest: null,
           errorClass: 'budget_steps',
           steps,
           attempt,
@@ -195,11 +160,11 @@ export async function readSyntheticPage(
         budget,
       )
     ) {
-      return stopped({
+      return observation({
         started,
-        status: 'failed',
+        stopped: true,
         outcomeKind: 'budget_breach',
-        verificationReference: null,
+        claimDigest: null,
         errorClass: 'budget_steps',
         steps,
         attempt,
@@ -209,16 +174,16 @@ export async function readSyntheticPage(
     }
     const claim =
       (await page
-        .locator(VERIFICATION_SELECTOR)
+        .locator(CORE_VERIFICATION_SELECTOR)
         .innerText()
         .catch(() => '')) ?? '';
     steps += 1;
     if (injectionSuspected(claim)) {
-      return stopped({
+      return observation({
         started,
-        status: 'failed',
+        stopped: true,
         outcomeKind: 'injection_suspected',
-        verificationReference: null,
+        claimDigest: null,
         errorClass: 'injection_suspected',
         steps,
         attempt,
@@ -226,68 +191,12 @@ export async function readSyntheticPage(
         stopReason: 'injection_suspected',
       });
     }
-
-    if (
-      budgetBreach(
-        { ...usage(), steps: steps + 1, retries, durationMs: Date.now() - started },
-        budget,
-      )
-    ) {
-      return stopped({
-        started,
-        status: 'failed',
-        outcomeKind: 'budget_breach',
-        verificationReference: null,
-        errorClass: 'budget_steps',
-        steps,
-        attempt,
-        isRetry: attempt > 1,
-        stopReason: 'steps',
-      });
-    }
-    const readBackPage = await browser.newPage();
-    await readBackPage.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 10_000 });
-    steps += 1;
-    const readBack =
-      (await readBackPage
-        .locator(VERIFICATION_SELECTOR)
-        .innerText()
-        .catch(() => '')) ?? '';
-    steps += 1;
-    if (injectionSuspected(readBack)) {
-      return stopped({
-        started,
-        status: 'failed',
-        outcomeKind: 'injection_suspected',
-        verificationReference: null,
-        errorClass: 'injection_suspected',
-        steps,
-        attempt,
-        isRetry: attempt > 1,
-        stopReason: 'injection_suspected',
-      });
-    }
-    if (!readBack) {
-      return stopped({
-        started,
-        status: 'failed',
-        outcomeKind: 'verification_missing',
-        verificationReference: null,
-        errorClass: 'verification_missing',
-        steps,
-        attempt,
-        isRetry: attempt > 1,
-        stopReason: 'verification_missing',
-      });
-    }
-    const verificationReference = sha256(readBack);
-    const status: CoreStatus = claim === readBack ? 'completed' : 'outcome_uncertain';
-    return stopped({
+    return observation({
       started,
-      status,
-      outcomeKind: status === 'completed' ? 'verified_read_back' : 'read_back_mismatch',
-      verificationReference,
-      errorClass: status === 'completed' ? null : 'read_back_mismatch',
+      stopped: false,
+      outcomeKind: null,
+      claimDigest: claim ? sha256Hex(claim) : null,
+      errorClass: null,
       steps,
       attempt,
       isRetry: attempt > 1,
@@ -296,4 +205,51 @@ export async function readSyntheticPage(
   } finally {
     await browser.close();
   }
+}
+
+/**
+ * Public MS-A entry. Loopback and the pre-launch budget check stay here.
+ * Completion is the verifier's judgment, not the executor's claim.
+ */
+export async function readSyntheticPage(
+  targetUrl: string,
+  budget: ExecutionBudget,
+): Promise<ExecutionRecord> {
+  const started = Date.now();
+  assertLoopbackHttpUrl(targetUrl);
+  const breach = budgetBreach(
+    { steps: 1, aiTokens: 0, durationMs: Date.now() - started, retries: 0, estimatedCostUsd: 0 },
+    budget,
+  );
+  if (breach) {
+    return {
+      status: 'failed',
+      outcomeKind: 'budget_breach',
+      verificationReference: null,
+      errorClass: `budget_${breach}`,
+      steps: 0,
+      attempt: 1,
+      isRetry: false,
+      durationMs: Date.now() - started,
+      stopReason: breach,
+    };
+  }
+  const observed = await executeSyntheticPage(
+    toWorkflowDefinition(SYNTHETIC_PAGE_READ_CAPABILITY),
+    { targetUrl },
+    budget,
+  );
+  const verifier = observed.stopped ? null : await verifySyntheticPage({ targetUrl, budget });
+  const judgment = judgeVerification(observed, verifier);
+  return {
+    status: judgment.coreStatus,
+    outcomeKind: judgment.outcomeKind,
+    verificationReference: judgment.verificationReference,
+    errorClass: judgment.errorClass,
+    steps: judgment.steps,
+    attempt: judgment.attempt,
+    isRetry: judgment.isRetry,
+    durationMs: judgment.durationMs,
+    stopReason: judgment.stopReason,
+  };
 }
