@@ -69,20 +69,11 @@ export interface ObjectiveTurnPorts {
   liveEndpoint?: string | null;
 }
 
-type Present = (
+type Present<T> = (
   requestId: string,
   created: boolean,
   result: { verificationReference: string | null; outcomeKind: string | null } | CoreReport | null,
-) => Promise<{
-  requestId: string;
-  status: CoreStatus;
-  pendingApproval?: {
-    approvalId: string;
-    summary: string;
-    expiresAt: string;
-    actionHash: string;
-  } | null;
-}>;
+) => Promise<T>;
 
 function leaseId(): string {
   return `lease_${randomBytes(8).toString('hex')}`;
@@ -116,12 +107,12 @@ async function writeSteps(
   }
 }
 
-export async function runObjectiveTurn(
+export async function runObjectiveTurn<T extends { requestId: string; status: CoreStatus }>(
   command: ObjectiveTurnCommand,
   ports: ObjectiveTurnPorts,
-  present: Present,
+  present: Present<T>,
   correlationId: string | null,
-): Promise<Awaited<ReturnType<Present>>> {
+): Promise<T> {
   const db = ports.db;
   const registry = ports.registry ?? CORE_CAPABILITY_REGISTRY;
   const now = ports.now ?? (() => new Date());
@@ -218,7 +209,7 @@ export async function runObjectiveTurn(
       modelProvider: ports.modelProvider ?? 'mock',
       modelId: ports.modelId ?? 'mock-planner',
       contextDigest: manifestDigest(manifest, sha256Hex),
-      contextRefs: manifest,
+      contextRefs: JSON.parse(JSON.stringify(manifest)),
     });
     executionId = execution.id;
 
@@ -860,13 +851,13 @@ async function settleObjectiveFailure(
   }
 }
 
-async function refuse(
+async function refuse<T extends { requestId: string; status: CoreStatus }>(
   db: DbClient,
   command: ObjectiveTurnCommand,
   failure: string,
-  present: Present,
+  present: Present<T>,
   correlationId: string | null,
-) {
+): Promise<T> {
   const created = await (
     await loadCoreIndex()
   ).createCoreRequest(db, {
@@ -923,12 +914,12 @@ export async function confirmAndContinue(input: {
     leaseId: leaseId(),
   });
   if (consumed.outcome !== 'consumed') return { outcome: 'conflict' };
-  let approval: Awaited<ReturnType<typeof getCoreApproval>>;
-  try {
-    approval = await (
-      await loadCoreIndex()
-    ).getCoreApproval(input.db, input.organizationId, input.approvalId);
-  } catch {
+  const approval = await (
+    await loadCoreIndex()
+  )
+    .getCoreApproval(input.db, input.organizationId, input.approvalId)
+    .catch(() => null);
+  if (!approval) {
     return {
       outcome: 'continued',
       requestId: consumed.requestId,

@@ -54,6 +54,7 @@ export {
   type ExecutionBudget,
   type ExecutionRecord,
   type ExecutorObservation,
+  type InstructionSourceId,
   type MaterialEffect,
   type MeasurementClass,
   type ModelPrice,

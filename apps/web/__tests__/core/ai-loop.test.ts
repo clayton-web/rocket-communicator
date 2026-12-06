@@ -2,8 +2,10 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as dbRuntime from '@aicaa/db/runtime';
+import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
+import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { confirmTurn, performTurn, rejectTurn } from '@/lib/core/turn-service';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { buildEvaluationScorecard } from '@/lib/core/rules';
@@ -68,11 +70,13 @@ describe('WP-AGENT-1 mocked AI loop', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
   });
 
   afterEach(async () => {
     delete process.env.CORE_ENABLED;
+    setCoreIndexForTests(null);
     resetDbRuntimeForTests();
     await db.close();
   });
