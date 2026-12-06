@@ -1,6 +1,6 @@
 # Continuous optimization strategy (t3u §11)
 
-> **DRAFT (WP-GOV-2 Phase D).** This document is conceptual. Optimization _recommends_ changes and never applies them by itself (t3u §11 last paragraph; Rocket Dev boundary, `docs/rocket-core/ROCKET-DEV.md`: no automated edits or deploys; ADR-008 autonomy ≤ 2). ⚠ Using operational telemetry as optimization input conflicts with the rule that it is never promoted into learning input (D113) and with observation-only learning (D155). Pending PSS-5 and Q-34; nothing here is in force.
+> **DRAFT (WP-GOV-2 Phase D).** Pinned to main `e7496600`. This document is conceptual. Optimization _recommends_ changes and never applies them by itself (t3u §11 last paragraph; Rocket Dev boundary, `docs/rocket-core/ROCKET-DEV.md`: no automated edits or deploys; ADR-008 autonomy ≤ 2). ⚠ Using operational telemetry as optimization input conflicts with the rule that it is never promoted into learning input (D113) and with observation-only learning (D155). D113, D155 and D184 remain binding; nothing here is in force.
 
 ## 1. Signals and how each is derived (deterministic queries over TASK_HISTORY_TELEMETRY_REPORTING records)
 
@@ -87,3 +87,17 @@ Each such change follows the normal package, review, merge and release separatio
 
 - **First milestone**: record the fields only (traces, method, version, usage).
 - **H package**: compute signals and recommendations after about 4 weeks or about 50 executions of real owner-pilot data, whichever comes later. This is an estimate.
+
+## 7. Learning Decision Engine (strategic direction)
+
+Director formulation t247u Parts G and E6; owner ratification (DOC-1); not operational authorization. Register entry: DECISION_REGISTER §2d (EDD-47). Knowledge governance standard: `deliverables/09-memory.md`. Nothing here is in force. D113, D155 and D184 remain binding. The Learning Decision Engine is a logical responsibility within Learning. It is not a separate service, agent, database or mandatory implementation.
+
+It determines whether an event warrants learning, whether retention and use are permitted, what should be learned, which method is appropriate, how much time, processing and expenditure are justified, how the learning should be applied, and whether it produces measurable improvement.
+
+- **Events (G1).** Possible triggers include user corrections, new authoritative information, recurring tasks, verified success and failure, stale or conflicting knowledge, expensive execution, missing capabilities, authorized demonstrations and material objective changes. Prefer deterministic event detection over continuous AI scanning.
+- **Eligibility and value (G2).** Permission, privacy, ownership, retention, security and governance are checked before any value assessment. Only eligible information is assessed. Do not set permanent scoring weights without operational evidence.
+- **Proportionate response (G3).** Discard, keep temporary context, record a permitted observation, consolidate existing knowledge, research, refine instructions, improve a workflow, add a regression test, or propose deterministic software. Select the smallest justified response.
+- **Methods (G4).** Reactive learning, active research, authorized observation, outcome-based learning, comparison, consolidation, cross-domain transfer and controlled experiments are methods inside this one responsibility, not subsystems.
+- **Meta-learning (G5).** Judge learning by reuse, accuracy, less repeated research, less time and cost, fewer recurring mistakes, better verified outcomes and the maintenance burden. Use that evidence to improve selection, retention and investment. Meta-learning does not require model retraining. Thresholds evolve from operational evidence.
+- **Self-maintenance (E6).** Identify stale, conflicting, duplicate or missing knowledge, obsolete instructions, broken integrations, recurring failures, underperforming capabilities, excessive AI use and deterministic automation opportunities. Prioritize by risk, frequency, impact, value, effort and confidence. Future controlled self-development may prepare a specification, delegate bounded development, test a proposal and present it for approval. Changes stay auditable, testable, reversible where practical and authorized. Rocket Core must not expand its own permissions, bypass governance, approve its own consequential changes or deploy unauthorized modifications.
+- **Learning investment.** Investment, retention and maintenance stay proportionate to expected future usefulness (Part B principle 4; Part H). Measure cost and benefit. Unvalidated learning stays isolated from authoritative knowledge.

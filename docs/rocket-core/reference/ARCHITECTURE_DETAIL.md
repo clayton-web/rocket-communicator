@@ -1,6 +1,6 @@
 # Architecture Detail (Level 2)
 
-> **Level 2.** Load for code, schema or contract work. Pinned to main `8bc5925` (WP-GOV-2-IMPL, PR #9); EDD-n rulings are repository-effective from that merge (director ruling t184u R3), except items marked "in principle" or "proposed". The authoritative architecture is `MASTER_ARCHITECTURE.md` (RCA#18, preserved unchanged). This file indexes constraints and the decisions that narrow them; the source controls.
+> **Level 2.** Load for code, schema or contract work. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". The authoritative architecture is `MASTER_ARCHITECTURE.md` (RCA#18, preserved unchanged). This file indexes constraints and the decisions that narrow them; the source controls.
 
 ## 1. Constraints
 
@@ -93,3 +93,5 @@ Stage 1 architectural planning is closed (RCA#820 §1). t3u requires reassessmen
 - **Retained unchanged.** The property-linked task architecture (W1–W5, ADR-002, ADR-014) and all class A items.
 - **Minimum viable shape.** Android (A9.0, A9.1) → Core routes (within the four U-1 routes for milestone A; K2 "no fifth coordinator route" binds; PSS-16, AM-8) → code-defined workflow registry → executor router (t3u §5 order) → one engine → hosted or self-hosted browser. Detail: `strategy/MINIMUM_VIABLE_ARCHITECTURE.md` (where it differs from a recorded decision, the decision governs).
 - **External constraints.** Craigslist terms bar automated posting and robot collection; BC MLS and Paragon rules bar scraping; site blocks are never circumvented (BX-10).
+
+**Knowledge-centric capability organization (strategic direction).** Director formulation t247u Part D; owner ratification (DOC-1); not operational authorization. Register entry: DECISION_REGISTER §2d (EDD-45). Capabilities, knowledge and instructions are organized independently of the agents or models that use them. A capability is a logical versioned bundle: identity, instructions and procedures, knowledge references, permitted tools and execution methods, permissions and constraints, verification, and applicable tests. It may be deterministic software, a shared intelligence model, a temporary delegated worker or a specialized agent. Product names do not require independent agents. Shared intelligence is the default; a specialized agent or temporary worker needs a demonstrated benefit that justifies its cost. Folders organize and do not provide security isolation. This does not authorize physical restructuring of code or documentation. Existing code and documentation organization is preserved.
