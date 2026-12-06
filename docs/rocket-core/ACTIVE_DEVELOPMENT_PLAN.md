@@ -47,7 +47,9 @@ Authorize P-1 (row 8) and WP-GOV-2-IMPL; approve the D-D proposal; authorize the
 
 ## 5. WP-AGENT-1 requirements (recorded; not authorized)
 
-Director formulation t247u Part J; owner ratification (DOC-1); not operational authorization. Register entry: DECISION_REGISTER §2d (EDD-51). Carried by reference to t247u Part J. This section does not authorize WP-AGENT-1, implementation, a CI change, learning or retention activation, or setting `CORE_ENABLED`.
+Director formulation t247u Part J; owner ratification (DOC-1); not operational authorization. Register entry: DECISION_REGISTER §2d (EDD-51). Carried by reference to t247u Part J. This section does not authorize hosted execution, a CI change, learning or retention activation, or setting `CORE_ENABLED`.
+
+S1 (local, mocked, no spend) is implemented in PR #13, awaiting independent verification. That implementation is not a resolution of the pre-hosted conditions and does not authorize AG2, hosted execution, or a live model call.
 
 - **J1. Instruction integrity and context provenance.** F-02 and F-08, as amended: instruction pins bind to authoritative source content, meaningful revisions and deterministic applicability; context supplied to AI is reconstructable through authoritative versioned references. A digest alone is insufficient.
 - **J2. Lifecycle, approval and execution.** F-05: the accepted schema and API direction, including an approval pause, execution methods, capability identity, model attribution and existing telemetry. Approval binds the exact authorized action, target, actor, organization, payload, expiry and permissions. Expenditure limits are enforced before AI calls. For delegated runs, completion requires independent verification. The verification basis is `outcome_kind` `recorded` versus `verified_read_back`. No new column.
