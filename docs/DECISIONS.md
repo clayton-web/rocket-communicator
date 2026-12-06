@@ -1452,6 +1452,22 @@ Records rewritten into the per-decision representation authorized by **D165**.
 
 **Notes:** Owner decision 2026-08-17 (documentation/governance only). **Amends D108** narrowly and only within the bounded scope above; D108 keeps status Approved with its operative text unchanged, and its Event Notification Engine dependency continues to bind Owner-audience notification and the A8 closure gate. **Amends D142** only by narrowing its A8-operational-enablement exit criterion to exclude the Recipient advance/overdue reminder path. **Does not lift D159**, which remains fully in force. The old D108 gate was **never enforced in runtime code**: `ENABLE_REMINDER_DELIVERY` is read independently in `apps/web/lib/reminders/process-config.ts`, the processor gates only on that flag plus a configured transport, and existing guard tests already forbid the reminder and Owner-notification engines from reading each other's flags (D135) — so this record needs and authorizes no source change. Complements D102–D110, D127–D136, D164, and D168. Domain status reconciliation: [WORKFLOWS.md](WORKFLOWS.md), [DEPLOYMENT.md](DEPLOYMENT.md), [MILESTONES.md](MILESTONES.md), [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md), [API_CONTRACT.md](API_CONTRACT.md), [GLOSSARY.md](GLOSSARY.md)
 
+### D183 — Rocket Core proposal path reconciled with D157
+
+**Status:** Approved
+
+**Decision:** **Rocket Core proposal path.** D-C (RCA#797) is the approved architecture decision that **D157** requires for a structurally distinct Core proposal mechanism. Core proposals live only in Core tables (`core_*`) and never as `TaskSuggestion` rows. Core workflow interpretation is a Core capability for Core requests. It does not replace the communicator interpretation capability for Task capture. The legacy protections stay: the legacy approve route rejects strict-policy proposals, **D168** is preserved, and the shared mechanism is never exposed as an approval-bypass route.
+
+**Notes:** Carried by WP-RC-A′ (AM-4). Owner approval: authorization (D) for WP-RC-A′, which pins this text; director acceptance: ruling t184u R2. Effective when the WP-RC-A′ pull request is merged. **Does not rewrite D157**, which remains Approved and operative.
+
+### D184 — Rocket Core execution records are not communicator telemetry
+
+**Status:** Approved
+
+**Decision:** **Core execution records.** CoreRequest, CoreExecution and usage records are a Core operational-record class in Core tables, metadata only. They are not communicator operational telemetry and not learning signals. Deterministic reports and owner-reviewed optimization recommendations may be derived from them. A recommendation never changes behaviour without a separately authorized change (BX-9), and never uses raw client information, credentials, browser recordings or sensitive traces. **D114** and **D115** apply unchanged. **D155** observation-only learning is unchanged.
+
+**Notes:** Carried by WP-RC-A′ (AM-5). Owner approval: authorization (D) for WP-RC-A′, which pins this text; director acceptance: ruling t184u R2. Effective when the WP-RC-A′ pull request is merged. **Does not rewrite D113**, which remains Approved and operative for communicator telemetry.
+
 ## Notes
 
 - **Retired labels.** "Stage 12", "A8.7d", and "A8.7e" named what is now called **A8 operational enablement**. D140 withdrew that sequencing; where an earlier row excluded those labels, the exclusion stands and reads as "A8 operational enablement". No new meaning is invented for them.

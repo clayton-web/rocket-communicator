@@ -1,6 +1,6 @@
 # Product Roadmap
 
-> **Level 2.** Load for roadmap or workflow-design work. WP-GOV-2 Phase G draft, pinned to `d2c7f6d`; t5u rulings coordinator-recorded (EDD-n), not yet repository-effective. Restates owner strategy by reference; authorizes nothing (t3u §20, t5u §16). PSS dispositions: DECISION_REGISTER §3.
+> **Level 2.** Load for roadmap or workflow-design work. Pinned to main `8bc5925`; EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (director ruling t184u R3), except items marked "in principle" or "proposed". Restates owner strategy by reference; authorizes nothing (t3u §20, t5u §16). PSS dispositions: DECISION_REGISTER §3.
 
 ## 1. Product roles
 
@@ -44,6 +44,7 @@ None of these is callable by Rocket Core. The demonstrated runs used Grok Bot's 
 - The earlier Grok conversations are workflow discovery, operational knowledge and feasibility evidence. They are not integration feasibility (t3u §2, §6).
 - The knowledge extraction and reuse assessment are in `strategy/WORKFLOW_KNOWLEDGE.md`.
 - **First useful workflow (milestone B):** chosen after the permitted-source assessment (OTD-06, EDD-15). Rental comps are not a dependency of milestone A; the historical comps runs were executor fetches, so no browser feasibility is claimed from them.
+- **Re-aim (owner t167u, t168u):** the first functional sequence is SEQ-A, then WP-RC-A′ ∥ WP-CC-1′, then WP-AGENT-1 (MS-G1), then WP-PILOT-1 (MS-G2). MS-A stays the deterministic synthetic milestone. Hosting follows the director's Hobby ruling (DECISION_REGISTER §2c).
 - Software verified to exist (read-only check, 2026-12-04): rocket-communicator, rocket-pm-dashboard, rocket-inspection-app and rocketlogic. A "Rocket Documents" coming-soon entry exists in `rocketlogic/lib/products.ts`. No functioning agent exists, which matches RCA#820.
 
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)

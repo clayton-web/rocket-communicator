@@ -1,6 +1,6 @@
 # Containment, Residual Risks and WP Restrictions (Level 2)
 
-> **Level 2.** Load for any production, containment, residual-risk or work-package-restriction question. WP-GOV-2 Phase G draft, pinned to `d2c7f6d`; t5u rulings coordinator-recorded (EDD-n), not yet repository-effective. Sources govern over this index.
+> **Level 2.** Load for any production, containment, residual-risk or work-package-restriction question. Pinned to main `8bc5925`; EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (director ruling t184u R3), except items marked "in principle" or "proposed". Sources govern over this index.
 
 ## 1. Containment (C) and work-package restrictions (D)
 

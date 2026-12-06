@@ -343,3 +343,28 @@ export type {
   OwnerNotificationSubjectKindValue,
   OwnerNotificationSuppressionReasonValue,
 } from './mappers/owner-notification-mappers.js';
+
+export {
+  CORE_MEASUREMENT_CLASSES,
+  CORE_STATUSES,
+  countCoreRequestsInWindow,
+  createCoreAuditEvent,
+  createCoreExecution,
+  createCoreRequest,
+  createCoreUsageRecords,
+  finishCoreExecution,
+  getCoreExecutionForRequest,
+  getCoreRequest,
+  listCoreExecutionsInWindow,
+  listCoreRequests,
+  listCoreUsageInWindow,
+  markCoreRequestStatus,
+  type CoreHistoryCursor,
+  type CoreMeasurementClass,
+  type CoreStatus,
+  type CreateCoreAuditInput,
+  type CreateCoreExecutionInput,
+  type CreateCoreRequestInput,
+  type CreateCoreUsageInput,
+  type FinishCoreExecutionInput,
+} from './core/core-repository.js';

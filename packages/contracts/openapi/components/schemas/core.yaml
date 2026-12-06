@@ -1,0 +1,78 @@
+components:
+  schemas:
+    CoreTurnKind:
+      type: string
+      enum: [run, report, cancel]
+    CoreTurnRequest:
+      type: object
+      required: [idempotencyKey, kind]
+      properties:
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+        kind:
+          $ref: '#/components/schemas/CoreTurnKind'
+        targetUrl:
+          type: string
+          maxLength: 2048
+          description: Loopback HTTP fixture URL. Required for kind run. Not stored as raw text.
+        parentRequestId:
+          type: string
+          maxLength: 64
+        from:
+          type: string
+          description: Inclusive report window start, as an ISO-8601 instant.
+        to:
+          type: string
+          description: Exclusive report window end, as an ISO-8601 instant.
+    CoreTurnResponse:
+      type: object
+      required: [requestId, status, workflowId, created]
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+        workflowId:
+          type: string
+        derivedDescription:
+          type: string
+        created:
+          type: boolean
+        verificationReference:
+          type: string
+        outcomeKind:
+          type: string
+        errorClass:
+          type: string
+        isRetry:
+          type: boolean
+        attempt:
+          type: integer
+        result:
+          type: object
+          additionalProperties: false
+          description: Deterministic report or verification result. No extra fields.
+        history:
+          type: object
+          additionalProperties: false
+          description: Organization history page.
+    CoreStateResponse:
+      type: object
+      required: [requestId, status, workflowId]
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+        workflowId:
+          type: string
+        verificationReference:
+          type: string
+        result:
+          type: object
+          additionalProperties: false
+        history:
+          type: object
+          additionalProperties: false
