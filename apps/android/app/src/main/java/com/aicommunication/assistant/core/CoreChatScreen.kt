@@ -32,10 +32,21 @@ fun CoreChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     var fixtureUrl by remember { mutableStateOf("http://127.0.0.1:9/synthetic") }
+    var objective by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var requestId by remember { mutableStateOf("") }
+    var approvalId by remember { mutableStateOf("") }
+    var actionHash by remember { mutableStateOf("") }
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    fun apply(result: OwnerApiResult<CoreTurnPayload>) {
+        val payload = (result as? OwnerApiResult.Success)?.value
+        approvalId = payload?.pendingApproval?.approvalId.orEmpty()
+        actionHash = payload?.pendingApproval?.actionHash.orEmpty()
+        if (payload?.requestId != null) requestId = payload.requestId
+        status = render(result)
+    }
+    val waiting = approvalId.isNotEmpty() && status.contains("Waiting")
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp).testTag("core_chat"),
@@ -49,6 +60,31 @@ fun CoreChatScreen(
             modifier = Modifier.fillMaxWidth().testTag("core_fixture_url"),
             label = { Text(stringResource(R.string.core_chat_url_label)) }
         )
+        OutlinedTextField(
+            value = objective,
+            onValueChange = { objective = it },
+            modifier = Modifier.fillMaxWidth().testTag("core_objective"),
+            label = { Text(stringResource(R.string.core_objective_label)) }
+        )
+        AicaaFilledButton(
+            onClick = {
+                busy = true
+                scope.launch {
+                    val sent = repository.sendObjective(
+                        "android-objective-${objective.hashCode()}",
+                        fixtureUrl,
+                        "synthetic-ai-browse",
+                        objective.ifBlank { null }
+                    )
+                    apply(sent)
+                    busy = false
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().testTag("core_objective_button")
+        ) {
+            Text(stringResource(R.string.core_objective_send))
+        }
         AicaaFilledButton(
             onClick = {
                 busy = true
@@ -57,8 +93,7 @@ fun CoreChatScreen(
                         "android-run-${fixtureUrl.hashCode()}",
                         fixtureUrl
                     )
-                    status = render(sent)
-                    requestId = payloadId(sent)
+                    apply(sent)
                     busy = false
                 }
             },
@@ -90,7 +125,9 @@ fun CoreChatScreen(
             onClick = {
                 busy = true
                 scope.launch {
-                    history = render(repository.readState(requestId))
+                    val state = repository.readState(requestId)
+                    history = render(state)
+                    apply(state)
                     busy = false
                 }
             },
@@ -98,6 +135,39 @@ fun CoreChatScreen(
             modifier = Modifier.fillMaxWidth().testTag("core_history_button")
         ) {
             Text(stringResource(R.string.core_chat_history))
+        }
+        if (waiting && approvalId.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.core_waiting_approval),
+                modifier = Modifier.testTag("core_approval_card"),
+                color = AicaaColors.ink
+            )
+            AicaaFilledButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        apply(repository.confirm(approvalId, actionHash))
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("core_confirm_button")
+            ) {
+                Text(stringResource(R.string.core_confirm))
+            }
+            AicaaTextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        apply(repository.reject(approvalId, actionHash))
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("core_reject_button")
+            ) {
+                Text(stringResource(R.string.core_reject))
+            }
         }
         Text(text = status, modifier = Modifier.testTag("core_status"), color = AicaaColors.ink)
         Text(text = history, modifier = Modifier.testTag("core_history"), color = AicaaColors.ink)
@@ -108,18 +178,20 @@ fun CoreChatScreen(
 }
 
 private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
-    is OwnerApiResult.Success ->
+    is OwnerApiResult.Success -> {
+        val waiting = result.value.status == "awaiting_approval"
+        val uncertain = result.value.status == "outcome_uncertain" || result.value.status == "cancelled"
         listOfNotNull(
-            result.value.status?.let { "status $it" },
+            if (waiting) "Waiting for approval" else result.value.status?.let { "status $it" },
             result.value.outcomeKind?.let { "outcome $it" },
-            result.value.verificationReference?.let { "verification $it" }
+            result.value.verificationReference?.let { "verification $it" },
+            if (uncertain) "External action unknown" else null,
+            result.value.spend?.measurementClass?.let { "spend ${result.value.spend?.measurementClass}" }
         ).joinToString(". ").ifBlank { "recorded" }
+    }
     is OwnerApiResult.HttpError -> result.message
     OwnerApiResult.Unauthorized -> "unauthorized"
     OwnerApiResult.NotConfigured -> "not configured"
     OwnerApiResult.Connectivity -> "offline"
     is OwnerApiResult.Unexpected -> result.message
 }
-
-private fun payloadId(result: OwnerApiResult<CoreTurnPayload>): String =
-    (result as? OwnerApiResult.Success)?.value?.requestId.orEmpty()

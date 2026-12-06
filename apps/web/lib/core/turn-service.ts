@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
+import { findPendingApproval, summarizeCoreSpend } from '@aicaa/db';
 
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
@@ -22,6 +23,7 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
+import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
@@ -47,6 +49,8 @@ export interface TurnCommand {
   idempotencyKey: string;
   kind: TurnKind;
   targetUrl?: string;
+  capabilityId?: string;
+  objective?: string;
   parentRequestId?: string | null;
   from?: string;
   to?: string;
@@ -64,6 +68,13 @@ export interface TurnPresentation {
   isRetry: boolean;
   attempt: number | null;
   result: CoreReport | { verificationReference: string | null; outcomeKind: string | null } | null;
+  pendingApproval?: {
+    approvalId: string;
+    summary: string;
+    expiresAt: string;
+    actionHash: string;
+  } | null;
+  spend?: { committed: number; calculated: number; measurementClass: string } | null;
   history: {
     items: Array<{ id: string; status: string; workflowId: string; createdAt: string }>;
     nextCursor: CoreHistoryCursor | null;
@@ -125,7 +136,7 @@ async function present(
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
   const request = await getCoreRequest(db, organizationId, requestId);
   const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-  return {
+  const base = {
     requestId: request.id,
     status: request.status as CoreStatus,
     workflowId: request.workflowId,
@@ -138,6 +149,28 @@ async function present(
     attempt: execution?.attempt ?? null,
     result,
     history: await historyFor(db, organizationId),
+  };
+  if (request.status !== 'awaiting_approval' && request.workflowId !== 'synthetic-ai-browse') {
+    return base;
+  }
+  const pending =
+    request.status === 'awaiting_approval'
+      ? await findPendingApproval(db, organizationId, requestId)
+      : null;
+  const spend = execution ? await summarizeCoreSpend(db, organizationId, execution.id) : null;
+  return {
+    ...base,
+    ...(pending
+      ? {
+          pendingApproval: {
+            approvalId: pending.id,
+            summary: pending.summary,
+            expiresAt: pending.expiresAt.toISOString(),
+            actionHash: pending.actionHash,
+          },
+        }
+      : {}),
+    ...(spend ? { spend } : {}),
   };
 }
 
@@ -153,6 +186,14 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
+  planner?: (prompt: string) => Promise<unknown> | unknown;
+  sessionFor?: (targetUrl: string) => import('./ai-browser-adapter').BrowserSession;
+  prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
+  modelProvider?: string;
+  modelId?: string;
+  approvalTtlMs?: number;
+  now?: () => Date;
+  liveEndpoint?: string | null;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -323,6 +364,30 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  if (
+    command.capabilityId === 'synthetic-ai-browse' ||
+    (command.objective !== undefined && command.capabilityId === undefined) ||
+    (command.capabilityId !== undefined && command.capabilityId !== capabilityIdFor(command.kind))
+  ) {
+    return runObjectiveTurn(
+      command,
+      {
+        db,
+        planner: options?.planner,
+        sessionFor: options?.sessionFor,
+        prices: options?.prices,
+        modelProvider: options?.modelProvider,
+        modelId: options?.modelId,
+        approvalTtlMs: options?.approvalTtlMs,
+        now: options?.now,
+        registry: options?.registry,
+        liveEndpoint: options?.liveEndpoint,
+      },
+      (requestId, created, result) =>
+        present(db, command.organizationId, requestId, created, result),
+      correlationId,
+    );
+  }
   const selected = selectCapability(
     options?.registry ?? CORE_CAPABILITY_REGISTRY,
     capabilityIdFor(command.kind),
@@ -412,9 +477,9 @@ export async function performTurn(
       if (decision.coreStatus === 'completed' && command.parentRequestId) {
         try {
           const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-          if (parent.status === 'pending' || parent.status === 'running') {
-            await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled');
-          }
+          await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled', {
+            onlyIfCurrentStatusIn: ['pending', 'running', 'awaiting_approval'],
+          });
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
             throw error;
@@ -481,19 +546,6 @@ export async function performTurn(
     executionId = execution.id;
 
     const durationMs = runDecision.run.durationMs;
-    const finished = await finishCoreExecution(db, {
-      organizationId: command.organizationId,
-      executionId: execution.id,
-      status: runDecision.coreStatus,
-      completedAt: new Date(),
-      durationMs,
-      outcomeKind: runDecision.outcomeKind,
-      verificationReference: runDecision.verificationReference,
-      errorClass: runDecision.errorClass,
-      stepCount: runDecision.run.steps,
-      attempt: runDecision.run.attempt,
-      isRetry: runDecision.run.isRetry,
-    });
     const usage = buildUsageRows({
       requestId: created.record.id,
       capabilityId: selected.capability.id,
@@ -503,26 +555,45 @@ export async function performTurn(
       durationMs,
       steps: runDecision.run.steps,
     });
-    await createCoreUsageRecords(
-      db,
-      usage.map((row) => ({
-        executionId: finished.id,
-        organizationId: row.organizationId,
-        kind: row.kind,
-        quantity: row.quantity,
-        unit: row.unit,
-        costAmount: row.costAmount,
-        currency: row.currency,
-        pricingVersion: row.pricingVersion,
-        measurementClass: row.measurementClass,
-      })),
-    );
-    await markCoreRequestStatus(
-      db,
-      command.organizationId,
-      created.record.id,
-      runDecision.coreStatus,
-    );
+    const marked = await db.$transaction(async (tx) => {
+      const finished = await finishCoreExecution(tx, {
+        organizationId: command.organizationId,
+        executionId: execution.id,
+        status: runDecision.coreStatus,
+        completedAt: new Date(),
+        durationMs,
+        outcomeKind: runDecision.outcomeKind,
+        verificationReference: runDecision.verificationReference,
+        errorClass: runDecision.errorClass,
+        stepCount: runDecision.run.steps,
+        attempt: runDecision.run.attempt,
+        isRetry: runDecision.run.isRetry,
+      });
+      await createCoreUsageRecords(
+        tx,
+        usage.map((row) => ({
+          executionId: finished.id,
+          organizationId: row.organizationId,
+          kind: row.kind,
+          quantity: row.quantity,
+          unit: row.unit,
+          costAmount: row.costAmount,
+          currency: row.currency,
+          pricingVersion: row.pricingVersion,
+          measurementClass: row.measurementClass,
+        })),
+      );
+      return markCoreRequestStatus(
+        tx,
+        command.organizationId,
+        created.record.id,
+        runDecision.coreStatus,
+        {
+          onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+        },
+      );
+    });
+    const cancelWon = marked.status === 'cancelled' && runDecision.coreStatus !== 'cancelled';
     await createCoreAuditEvent(db, {
       organizationId: command.organizationId,
       actorKind: 'system',
@@ -533,14 +604,16 @@ export async function performTurn(
           : 'execution_finished',
       outcome: runDecision.coreStatus,
       requestId: created.record.id,
-      executionId: finished.id,
+      executionId: execution.id,
       correlationId,
       note: withContext(
-        runDecision.executorInvoked
-          ? runDecision.outcomeKind === 'injection_suspected'
-            ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
-            : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
-          : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
+        cancelWon
+          ? 'Cancel requested; execution finished; external effects may have occurred.'
+          : runDecision.executorInvoked
+            ? runDecision.outcomeKind === 'injection_suspected'
+              ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
+              : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
+            : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
         runDecision,
       ),
     });
@@ -626,6 +699,58 @@ export class CoreDisabledError extends Error {
     super('Core is off.');
     this.name = 'CoreDisabledError';
   }
+}
+
+export async function confirmTurn(
+  actor: { organizationId: string; actorId: string },
+  body: { approvalId: string; actionHash: string },
+  options?: TurnPorts,
+): Promise<TurnPresentation | { conflict: true }> {
+  const db = options?.db ?? (await getDb());
+  const result = await confirmAndContinue({
+    db,
+    organizationId: actor.organizationId,
+    actorId: actor.actorId,
+    approvalId: body.approvalId,
+    actionHash: body.actionHash,
+    ports: {
+      db,
+      planner: options?.planner,
+      sessionFor: options?.sessionFor,
+      prices: options?.prices,
+      modelProvider: options?.modelProvider,
+      modelId: options?.modelId,
+      registry: options?.registry,
+      now: options?.now,
+    },
+    now: options?.now,
+  });
+  if (result.outcome === 'conflict') return { conflict: true };
+  return present(db, actor.organizationId, result.requestId, false, {
+    verificationReference: null,
+    outcomeKind: result.outcomeKind,
+  });
+}
+
+export async function rejectTurn(
+  actor: { organizationId: string; actorId: string },
+  body: { approvalId: string; actionHash: string },
+  options?: TurnPorts,
+): Promise<TurnPresentation | { conflict: true }> {
+  const db = options?.db ?? (await getDb());
+  const result = await rejectAndStop({
+    db,
+    organizationId: actor.organizationId,
+    actorId: actor.actorId,
+    approvalId: body.approvalId,
+    actionHash: body.actionHash,
+    now: options?.now,
+  });
+  if (result.outcome === 'conflict') return { conflict: true };
+  return present(db, actor.organizationId, result.requestId, false, {
+    verificationReference: null,
+    outcomeKind: 'approval_rejected',
+  });
 }
 
 export class CoreCoordinationError extends Error {

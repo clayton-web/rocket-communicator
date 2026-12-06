@@ -24,18 +24,30 @@ export interface CoreReport {
   executionsByStatus: Record<CoreStatus, number>;
   outcomes: Record<string, number>;
   errors: Record<string, number>;
-  tokens: 'n/a';
-  tokenDetail: 'n/a (deterministic)';
+  tokens: string;
+  tokenDetail: string;
   cost: 'n/a' | { amount: number; label: 'calculated' };
+  /** Calculated cost divided by verified_read_back rows. Null when either side is missing. */
+  costPerVerifiedSuccess: number | null;
   elapsedMs: number;
   measurementClasses: MeasurementClass[];
   missingDataCount: number;
+  /**
+   * Authoritative context is reconstructable from references.
+   * Ephemeral observations are discarded. The full historical model input is not.
+   */
+  context: {
+    reconstructable: 'authoritative-references-only';
+    historicalModelInput: 'not-reconstructable';
+    ephemeralObservations: 'discarded';
+  };
 }
 
 function emptyStatuses(): Record<CoreStatus, number> {
   return {
     pending: 0,
     running: 0,
+    awaiting_approval: 0,
     completed: 0,
     failed: 0,
     cancelled: 0,
@@ -66,9 +78,13 @@ export function buildCoreReport(input: {
   const outcomeKeys: string[] = [];
   const errorKeys: string[] = [];
   let elapsedMs = 0;
+  let verified = 0;
   for (const row of input.executions) {
     if (CORE_STATUSES.includes(row.status)) {
       executionsByStatus[row.status] += 1;
+    }
+    if (row.outcomeKind === 'verified_read_back') {
+      verified += 1;
     }
     if (row.outcomeKind) {
       outcomeKeys.push(row.outcomeKind);
@@ -83,6 +99,7 @@ export function buildCoreReport(input: {
   let missingDataCount = 0;
   let calculated = 0;
   let sawCalculated = false;
+  let providerTokens: number | null = null;
   for (const row of input.usage) {
     classes.add(row.measurementClass);
     if (
@@ -95,6 +112,13 @@ export function buildCoreReport(input: {
       sawCalculated = true;
       calculated += row.costAmount;
     }
+    if (
+      (row.kind === 'input_tokens' || row.kind === 'output_tokens') &&
+      row.measurementClass === 'provider_reported' &&
+      row.quantity !== null
+    ) {
+      providerTokens = (providerTokens ?? 0) + row.quantity;
+    }
   }
 
   const measurementClasses = [...classes].sort();
@@ -105,11 +129,17 @@ export function buildCoreReport(input: {
     executionsByStatus,
     outcomes: sortedCounts(outcomeKeys),
     errors: sortedCounts(errorKeys),
-    tokens: 'n/a',
-    tokenDetail: 'n/a (deterministic)',
+    tokens: providerTokens === null ? 'n/a' : String(providerTokens),
+    tokenDetail: providerTokens === null ? 'n/a (deterministic)' : 'provider_reported',
     cost: sawCalculated ? { amount: calculated, label: 'calculated' } : 'n/a',
+    costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,
     elapsedMs,
     measurementClasses,
     missingDataCount,
+    context: {
+      reconstructable: 'authoritative-references-only',
+      historicalModelInput: 'not-reconstructable',
+      ephemeralObservations: 'discarded',
+    },
   };
 }

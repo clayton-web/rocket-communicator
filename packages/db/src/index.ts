@@ -506,4 +506,26 @@ export {
   type CreateCoreRequestInput,
   type CreateCoreUsageInput,
   type FinishCoreExecutionInput,
+  canTransitionCoreStatus,
+  type CoreDb,
+  type CoreMethod,
 } from './core/core-repository.js';
+
+export {
+  consumeCoreApproval,
+  createCoreApproval,
+  findPendingApproval,
+  getCoreApproval,
+  invalidateCoreApproval,
+  listCoreStepNotes,
+  rejectCoreApproval,
+  releaseCoreSpend,
+  reserveCoreSpend,
+  settleCoreSpend,
+  summarizeCoreSpend,
+  type ConsumeCoreApprovalInput,
+  type CreateCoreApprovalInput,
+  type ReserveCoreSpendInput,
+  type ReserveCoreSpendResult,
+  type SettleCoreSpendInput,
+} from './core/agent1-repository.js';

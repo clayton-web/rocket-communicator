@@ -35,10 +35,12 @@ describe('only Core repositories touch core tables', () => {
         text.includes('.coreExecution') ||
         text.includes('.coreUsageRecord') ||
         text.includes('.coreAuditEvent') ||
+        text.includes('.coreApproval') ||
         text.includes('"core_request"') ||
         text.includes('"core_execution"') ||
         text.includes('"core_usage_record"') ||
-        text.includes('"core_audit_event"')
+        text.includes('"core_audit_event"') ||
+        text.includes('"core_approval"')
       ) {
         offenders.push(relative);
       }

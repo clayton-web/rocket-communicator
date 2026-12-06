@@ -10,6 +10,8 @@
 | **parentRequestId** | **kotlin.String** |  |  [optional] |
 | **from** | **kotlin.String** | Inclusive report window start, as an ISO-8601 instant. |  [optional] |
 | **to** | **kotlin.String** | Exclusive report window end, as an ISO-8601 instant. |  [optional] |
+| **capabilityId** | **kotlin.String** | Optional registered capability id. Deterministic selection uses this before any model call. |  [optional] |
+| **objective** | **kotlin.String** | Derived objective text. Not stored raw; the server keeps a digest. |  [optional] |
 
 
 

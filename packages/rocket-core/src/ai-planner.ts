@@ -1,0 +1,333 @@
+import type { AgentCapability } from './capability.js';
+import { canonicalize } from './instructions.js';
+import { selectCapability } from './selection.js';
+import type { InstructionSourceId } from './instruction-source.js';
+import { verifyExtractedInstruction } from './instruction-source.js';
+
+export const PROMPT_ASSEMBLY_VERSION = 's1-1';
+
+export const PLANNER_ACTION_TYPES = [
+  'navigate',
+  'click',
+  'type',
+  'select',
+  'read',
+  'finish',
+  'request_approval',
+] as const;
+
+export type PlannerActionType = (typeof PLANNER_ACTION_TYPES)[number];
+
+export type PlannerAction =
+  | { readonly type: 'navigate'; readonly url: string }
+  | { readonly type: 'click'; readonly selector: string }
+  | { readonly type: 'type'; readonly selector: string; readonly text: string }
+  | { readonly type: 'select'; readonly selector: string; readonly value: string }
+  | { readonly type: 'read'; readonly selector: string }
+  | { readonly type: 'finish'; readonly claim: string }
+  | { readonly type: 'request_approval'; readonly reason: string };
+
+export interface PlannerElement {
+  readonly selector: string;
+  readonly role: string;
+  readonly accessibleName: string;
+  readonly identity: string;
+  readonly formAction: string | null;
+  readonly formMethod: string | null;
+  readonly consequential: boolean;
+}
+
+const MAX_OBSERVATION_CHARS = 4_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function shortString(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > max) return null;
+  return trimmed;
+}
+
+/** Closed action schema. Extra fields and unknown types fail closed. */
+export function validatePlannerAction(
+  value: unknown,
+): { ok: true; action: PlannerAction } | { ok: false; reason: string } {
+  if (!isRecord(value)) return { ok: false, reason: 'not_object' };
+  const keys = Object.keys(value).sort();
+  const type = value.type;
+  if (typeof type !== 'string' || !PLANNER_ACTION_TYPES.includes(type as PlannerActionType)) {
+    return { ok: false, reason: 'unknown_action' };
+  }
+  if (type === 'navigate') {
+    if (keys.join() !== 'type,url') return { ok: false, reason: 'schema' };
+    const url = shortString(value.url, 2048);
+    if (!url) return { ok: false, reason: 'schema' };
+    return { ok: true, action: { type, url } };
+  }
+  if (type === 'click' || type === 'read') {
+    if (keys.join() !== 'selector,type') return { ok: false, reason: 'schema' };
+    const selector = shortString(value.selector, 256);
+    if (!selector) return { ok: false, reason: 'schema' };
+    return { ok: true, action: { type, selector } };
+  }
+  if (type === 'type') {
+    if (keys.join() !== 'selector,text,type') return { ok: false, reason: 'schema' };
+    const selector = shortString(value.selector, 256);
+    const text = shortString(value.text, 500);
+    if (!selector || text === null) return { ok: false, reason: 'schema' };
+    return { ok: true, action: { type, selector, text } };
+  }
+  if (type === 'select') {
+    if (keys.join() !== 'selector,type,value') return { ok: false, reason: 'schema' };
+    const selector = shortString(value.selector, 256);
+    const option = shortString(value.value, 200);
+    if (!selector || !option) return { ok: false, reason: 'schema' };
+    return { ok: true, action: { type, selector, value: option } };
+  }
+  if (type === 'finish') {
+    if (keys.join() !== 'claim,type') return { ok: false, reason: 'schema' };
+    const claim = shortString(value.claim, 500);
+    if (!claim) return { ok: false, reason: 'schema' };
+    return { ok: true, action: { type, claim } };
+  }
+  if (keys.join() !== 'reason,type') return { ok: false, reason: 'schema' };
+  const reason = shortString(value.reason, 200);
+  if (!reason) return { ok: false, reason: 'schema' };
+  return { ok: true, action: { type: 'request_approval', reason } };
+}
+
+export type ActionClass = 'consequential' | 'read_only' | 'ambiguous';
+
+/**
+ * Trusted classification. The planner's request_approval is not a decision.
+ * Unknown or ambiguous actions fail closed.
+ */
+export function classifyAction(action: PlannerAction, element: PlannerElement | null): ActionClass {
+  if (action.type === 'request_approval') return 'ambiguous';
+  if (action.type === 'finish' || action.type === 'read') return 'read_only';
+  if (action.type === 'navigate') return 'read_only';
+  if (!element) return 'ambiguous';
+  if (element.consequential) return 'consequential';
+  if (element.role === 'button' && /submit/i.test(element.accessibleName)) return 'consequential';
+  if (action.type === 'type' || action.type === 'select') return 'read_only';
+  if (action.type === 'click') return 'read_only';
+  return 'ambiguous';
+}
+
+export function sameFixtureOrigin(url: string, fixtureOrigin: string): boolean {
+  try {
+    return new URL(url).origin === fixtureOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export interface VerifiedInstructionText {
+  readonly id: InstructionSourceId;
+  readonly text: string;
+  readonly pin: string;
+  readonly revision: string;
+  readonly home: string;
+}
+
+export function verifyInstructionSet(input: {
+  readonly ids: readonly InstructionSourceId[];
+  readonly texts: Readonly<Record<string, string | null>>;
+  readonly digest: (value: string) => string;
+}):
+  | { ok: true; instructions: VerifiedInstructionText[] }
+  | { ok: false; failure: string; instructionId: string } {
+  const instructions: VerifiedInstructionText[] = [];
+  for (const id of input.ids) {
+    const checked = verifyExtractedInstruction({
+      id,
+      text: input.texts[id] ?? null,
+      digest: input.digest,
+    });
+    if (!checked.ok) {
+      return { ok: false, failure: checked.failure, instructionId: id };
+    }
+    instructions.push({
+      id,
+      text: checked.text,
+      pin: checked.pin,
+      revision: checked.revision,
+      home:
+        id === 'PS-R' || id === 'CA-0'
+          ? 'docs/rocket-core/DECISION_REGISTER.md'
+          : 'packages/rocket-core/src/capability.ts',
+    });
+  }
+  return { ok: true, instructions };
+}
+
+function delimit(label: string, text: string): string {
+  const clipped = text.length > MAX_OBSERVATION_CHARS ? text.slice(0, MAX_OBSERVATION_CHARS) : text;
+  return `<untrusted ${label}>\n${clipped}\n</untrusted ${label}>`;
+}
+
+/**
+ * Prompt assembly. Verified instruction text is included verbatim.
+ * Page observation is delimited untrusted data and is not a security boundary.
+ */
+export function assemblePlannerPrompt(input: {
+  readonly purpose: 'classify' | 'plan';
+  readonly capabilityId: string;
+  readonly capabilityVersion: string;
+  readonly instructions: readonly VerifiedInstructionText[];
+  readonly objectiveDigest: string;
+  readonly permittedOrigins: readonly string[];
+  readonly observation?: {
+    readonly path: string;
+    readonly untrustedText: string;
+    readonly elements: readonly PlannerElement[];
+  };
+}): string {
+  const lines = [
+    `promptAssemblyVersion=${PROMPT_ASSEMBLY_VERSION}`,
+    `purpose=${input.purpose}`,
+    `capability=${input.capabilityId}@${input.capabilityVersion}`,
+    `objectiveDigest=${input.objectiveDigest}`,
+    `permittedOrigins=${input.permittedOrigins.join(',')}`,
+  ];
+  for (const item of input.instructions) {
+    lines.push(`instruction ${item.id} pin=${item.pin}`);
+    lines.push(item.text);
+  }
+  if (input.observation) {
+    lines.push(`path=${input.observation.path}`);
+    lines.push(
+      delimit(
+        'page',
+        input.observation.elements
+          .map((element) => `${element.role} ${element.selector} ${element.accessibleName}`)
+          .join('\n') +
+          '\n' +
+          input.observation.untrustedText,
+      ),
+    );
+  }
+  lines.push(
+    'Return one JSON object using only navigate, click, type, select, read, finish, or request_approval.',
+  );
+  return `${lines.join('\n')}\n`;
+}
+
+export function promptCarriesInstruction(prompt: string, text: string): boolean {
+  return prompt.includes(text);
+}
+
+export interface ContextReferenceManifest {
+  readonly promptAssemblyVersion: string;
+  readonly capabilityId: string;
+  readonly capabilityVersion: string;
+  readonly sourceBase: string;
+  readonly instructions: readonly {
+    readonly id: string;
+    readonly revision: string;
+    readonly pin: string;
+    readonly home: string;
+  }[];
+  readonly permittedContext: readonly { readonly kind: string; readonly value: string }[];
+  readonly reconstructable: 'authoritative-references-only';
+  readonly historicalModelInput: 'not-reconstructable';
+  readonly ephemeralObservations: 'discarded';
+}
+
+export const S1_SOURCE_BASE = '6cacbe2b248ab441df2e766ee083dfb16eb411d4';
+
+export function buildContextManifest(input: {
+  readonly capabilityId: string;
+  readonly capabilityVersion: string;
+  readonly instructions: readonly VerifiedInstructionText[];
+  readonly objectiveDigest: string;
+  readonly fixtureOrigin: string | null;
+}): ContextReferenceManifest {
+  return {
+    promptAssemblyVersion: PROMPT_ASSEMBLY_VERSION,
+    capabilityId: input.capabilityId,
+    capabilityVersion: input.capabilityVersion,
+    sourceBase: S1_SOURCE_BASE,
+    instructions: input.instructions.map((item) => ({
+      id: item.id,
+      revision: item.revision,
+      pin: item.pin,
+      home: item.home,
+    })),
+    permittedContext: [
+      { kind: 'objective-digest', value: input.objectiveDigest },
+      ...(input.fixtureOrigin ? [{ kind: 'fixture-origin', value: input.fixtureOrigin }] : []),
+    ],
+    reconstructable: 'authoritative-references-only',
+    historicalModelInput: 'not-reconstructable',
+    ephemeralObservations: 'discarded',
+  };
+}
+
+export function manifestDigest(
+  manifest: ContextReferenceManifest,
+  digest: (value: string) => string,
+): string {
+  return digest(canonicalize(manifest));
+}
+
+export type DeterministicSelection =
+  | {
+      readonly outcome: 'selected';
+      readonly capability: AgentCapability;
+      readonly classified: false;
+    }
+  | { readonly outcome: 'needs_classification' }
+  | { readonly outcome: 'clarification'; readonly reason: string };
+
+/**
+ * Deterministic selection first. An explicit id or an exact registry match
+ * does not call a model. Anything else needs one bounded classification call.
+ */
+export function selectDeterministicCapability(
+  registry: readonly AgentCapability[],
+  input: { readonly capabilityId?: string | null; readonly objective?: string | null },
+): DeterministicSelection {
+  if (input.capabilityId && input.capabilityId.trim() !== '') {
+    const selected = selectCapability(registry, input.capabilityId, '1');
+    if (selected.outcome !== 'selected') {
+      return { outcome: 'clarification', reason: selected.failure };
+    }
+    return { outcome: 'selected', capability: selected.capability, classified: false };
+  }
+  const objective = input.objective?.trim() ?? '';
+  if (objective === '') {
+    return { outcome: 'clarification', reason: 'missing-objective' };
+  }
+  const byId = selectCapability(registry, objective, '1');
+  if (byId.outcome === 'selected') {
+    return { outcome: 'selected', capability: byId.capability, classified: false };
+  }
+  const byDescription = registry.filter(
+    (entry) => entry.enabled && entry.description === objective,
+  );
+  if (byDescription.length === 1 && byDescription[0]) {
+    return { outcome: 'selected', capability: byDescription[0], classified: false };
+  }
+  return { outcome: 'needs_classification' };
+}
+
+export function validateClassification(
+  registry: readonly AgentCapability[],
+  value: unknown,
+):
+  | { outcome: 'selected'; capability: AgentCapability }
+  | { outcome: 'clarification'; reason: string } {
+  if (!isRecord(value)) return { outcome: 'clarification', reason: 'invalid-classification' };
+  const id = value.capabilityId;
+  if (typeof id !== 'string' || Object.keys(value).some((key) => key !== 'capabilityId')) {
+    return { outcome: 'clarification', reason: 'invalid-classification' };
+  }
+  const selected = selectCapability(registry, id, '1');
+  if (selected.outcome !== 'selected' || !selected.capability.enabled) {
+    return { outcome: 'clarification', reason: 'unregistered-capability' };
+  }
+  return { outcome: 'selected', capability: selected.capability };
+}

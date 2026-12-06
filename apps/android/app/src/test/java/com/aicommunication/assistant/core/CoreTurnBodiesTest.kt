@@ -17,6 +17,31 @@ class CoreTurnBodiesTest {
     }
 
     @Test
+    fun objectiveBody_carriesCapabilityAndObjectiveWithoutAnInstructionField() {
+        val body = CoreTurnBodies.runObjective(
+            "tap-key-0002",
+            "http://127.0.0.1:9/ok",
+            "synthetic-ai-browse",
+            "Read the fixture"
+        )
+        assertEquals(
+            "{\"idempotencyKey\":\"tap-key-0002\",\"kind\":\"run\"," +
+                "\"targetUrl\":\"http://127.0.0.1:9/ok\"," +
+                "\"capabilityId\":\"synthetic-ai-browse\"," +
+                "\"objective\":\"Read the fixture\"}",
+            body
+        )
+        assertFalse(body.contains("\"instruction\""))
+    }
+
+    @Test
+    fun confirmAndReject_bindApprovalIdAndActionHash() {
+        val body = CoreTurnBodies.confirm("cap_1", "abc")
+        assertEquals("{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}", body)
+        assertEquals(body, CoreTurnBodies.reject("cap_1", "abc"))
+    }
+
+    @Test
     fun repeatedRun_isTheSameBody() {
         val first = CoreTurnBodies.run("tap-key-0001", "http://127.0.0.1:9/ok")
         val second = CoreTurnBodies.run("tap-key-0001", "http://127.0.0.1:9/ok")

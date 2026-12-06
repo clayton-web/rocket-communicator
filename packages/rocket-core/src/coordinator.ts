@@ -10,6 +10,7 @@ import {
   canonicalize,
   requiredInstructionIds,
   retrieveInstructions,
+  usesBrowser,
   type InstructionRecord,
 } from './instructions.js';
 import { checkDelegationPolicy } from './policy.js';
@@ -177,7 +178,7 @@ export async function coordinate(
   const retrieval = retrieveInstructions({
     capabilityId: capability.id,
     capabilityVersion: capability.version,
-    browser: capability.tools.includes('browser-deterministic'),
+    browser: usesBrowser(capability.tools),
     catalog,
     knownCapabilityIds,
     requiredIds: requiredInstructionIds(capability),

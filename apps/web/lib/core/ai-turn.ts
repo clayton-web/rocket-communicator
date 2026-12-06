@@ -1,0 +1,1094 @@
+import { randomBytes } from 'node:crypto';
+
+import type { CoreStatus, DbClient } from '@aicaa/db';
+import {
+  consumeCoreApproval,
+  createCoreApproval,
+  createCoreAuditEvent,
+  createCoreExecution,
+  createCoreRequest,
+  createCoreUsageRecords,
+  finishCoreExecution,
+  getCoreApproval,
+  getCoreRequest,
+  invalidateCoreApproval,
+  listCoreStepNotes,
+  markCoreRequestStatus,
+  rejectCoreApproval,
+  reserveCoreSpend,
+  settleCoreSpend,
+} from '@aicaa/db';
+
+import {
+  replayReadOnlySteps,
+  runBrowserLoop,
+  type BrowserSession,
+  type StepRecord,
+} from './ai-browser-adapter';
+import { createS1Planner } from './ai-planner-transport';
+import { sha256Hex } from './digest';
+import { loadInstructionText } from './instruction-loader';
+import {
+  AI_BROWSER_BUDGET,
+  CORE_CAPABILITY_REGISTRY,
+  DEFAULT_APPROVAL_TTL_MS,
+  actionHash,
+  approvalSummary,
+  assemblePlannerPrompt,
+  buildContextManifest,
+  buildUsageRows,
+  calculatedCostUsd,
+  conservativeReservationUsd,
+  deriveRunVisibility,
+  judgeVerification,
+  manifestDigest,
+  parseStepAuditNote,
+  permissionsHash,
+  reconstructionDecision,
+  requiredInstructionIds,
+  retrieveInstructions,
+  selectDeterministicCapability,
+  usesBrowser,
+  validateClassification,
+  verifyInstructionSet,
+  type AgentCapability,
+  type CoreReport,
+  type MaterialEffect,
+  type ModelPrice,
+  type PlannerElement,
+} from './rules';
+
+const MAX_OUTPUT_TOKENS = 256;
+
+export interface ObjectiveTurnCommand {
+  organizationId: string;
+  actorId: string;
+  idempotencyKey: string;
+  kind: 'run' | 'report' | 'cancel';
+  targetUrl?: string;
+  capabilityId?: string;
+  objective?: string;
+  parentRequestId?: string | null;
+}
+
+export interface ObjectiveTurnPorts {
+  db: DbClient;
+  planner?: (prompt: string) => Promise<unknown> | unknown;
+  sessionFor?: (targetUrl: string) => BrowserSession;
+  prices?: Readonly<Record<string, ModelPrice>>;
+  modelProvider?: string;
+  modelId?: string;
+  approvalTtlMs?: number;
+  now?: () => Date;
+  registry?: readonly AgentCapability[];
+  liveEndpoint?: string | null;
+}
+
+type Present = (
+  requestId: string,
+  created: boolean,
+  result: { verificationReference: string | null; outcomeKind: string | null } | CoreReport | null,
+) => Promise<{
+  requestId: string;
+  status: CoreStatus;
+  pendingApproval?: {
+    approvalId: string;
+    summary: string;
+    expiresAt: string;
+    actionHash: string;
+  } | null;
+}>;
+
+function leaseId(): string {
+  return `lease_${randomBytes(8).toString('hex')}`;
+}
+
+async function writeSteps(
+  db: DbClient,
+  input: {
+    organizationId: string;
+    actorId: string;
+    requestId: string;
+    executionId: string;
+    steps: readonly StepRecord[];
+    correlationId: string | null;
+  },
+): Promise<void> {
+  for (const step of input.steps) {
+    await createCoreAuditEvent(db, {
+      organizationId: input.organizationId,
+      actorKind: 'system',
+      ownerId: input.actorId,
+      action: 'step_recorded',
+      outcome: 'recorded',
+      requestId: input.requestId,
+      executionId: input.executionId,
+      correlationId: input.correlationId,
+      note: `step=${step.stepIndex} action=${step.actionType} path=${step.path} selector=${step.selector || '-'} payload=${step.payloadHash}`,
+    });
+  }
+}
+
+export async function runObjectiveTurn(
+  command: ObjectiveTurnCommand,
+  ports: ObjectiveTurnPorts,
+  present: Present,
+  correlationId: string | null,
+): Promise<Awaited<ReturnType<Present>>> {
+  const db = ports.db;
+  const registry = ports.registry ?? CORE_CAPABILITY_REGISTRY;
+  const now = ports.now ?? (() => new Date());
+  const selection = selectDeterministicCapability(registry, {
+    capabilityId: command.capabilityId ?? null,
+    objective: command.objective ?? null,
+  });
+  if (selection.outcome === 'clarification') {
+    return refuse(db, command, selection.reason, present, correlationId);
+  }
+
+  let capability: AgentCapability | null =
+    selection.outcome === 'selected' ? selection.capability : null;
+  const needsClassification = selection.outcome === 'needs_classification';
+  const workflowId = capability?.id ?? 'synthetic-ai-browse';
+  const workflowVersion = capability?.version ?? '1';
+  const objectiveDigest = sha256Hex(command.objective ?? command.capabilityId ?? '');
+  const created = await createCoreRequest(db, {
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    source: 'owner',
+    derivedDescription: `${workflowId} v${workflowVersion}; objective ${objectiveDigest}`,
+    workflowId,
+    workflowVersion,
+    idempotencyKey: command.idempotencyKey,
+    parentId: command.parentRequestId ?? null,
+    correlationId,
+  });
+  if (!created.created) {
+    return present(created.record.id, false, null);
+  }
+
+  await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
+  const startedAt = now();
+  let executionId: string | null = null;
+  try {
+    const texts = instructionTexts(
+      capability ?? registry.find((entry) => entry.id === 'synthetic-ai-browse')!,
+    );
+    const verified = verifyInstructionSet({
+      ids: texts.ids,
+      texts: texts.texts,
+      digest: sha256Hex,
+    });
+    if (!verified.ok) {
+      const execution = await createCoreExecution(db, {
+        requestId: created.record.id,
+        organizationId: command.organizationId,
+        method: 'browser-ai',
+        engine: 'none',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt,
+      });
+      executionId = execution.id;
+      await finishFailed(db, command, execution.id, startedAt, verified.failure, now());
+      await markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed', {
+        onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: verified.failure,
+      });
+    }
+
+    const chosen = capability ?? SYNTHETIC_FALLBACK(registry);
+    const manifest = buildContextManifest({
+      capabilityId: chosen.id,
+      capabilityVersion: chosen.version,
+      instructions: verified.instructions,
+      objectiveDigest,
+      fixtureOrigin: command.targetUrl ? new URL(command.targetUrl).origin : null,
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+      modelProvider: ports.modelProvider ?? 'mock',
+      modelId: ports.modelId ?? 'mock-planner',
+      contextDigest: manifestDigest(manifest, sha256Hex),
+      contextRefs: manifest,
+    });
+    executionId = execution.id;
+
+    let sequence = 1;
+    if (needsClassification) {
+      const prompt = assemblePlannerPrompt({
+        purpose: 'classify',
+        capabilityId: chosen.id,
+        capabilityVersion: chosen.version,
+        instructions: verified.instructions,
+        objectiveDigest,
+        permittedOrigins: [...chosen.permittedOrigins],
+      });
+      const reserved = await reserveCall(
+        db,
+        command,
+        created.record.id,
+        execution.id,
+        sequence,
+        'classification',
+        prompt,
+        ports,
+        now,
+      );
+      if (reserved !== 'ok') {
+        await finishFailed(db, command, execution.id, startedAt, 'budget_breach', now());
+        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'budget_breach',
+        });
+      }
+      if (!ports.planner) {
+        await settleCoreSpend(db, {
+          organizationId: command.organizationId,
+          executionId: execution.id,
+          callSequence: sequence,
+          usage: null,
+        });
+        await finishFailed(db, command, execution.id, startedAt, 'planner_unconfigured', now());
+        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'planner_unconfigured',
+        });
+      }
+      let raw: unknown;
+      try {
+        raw = await ports.planner(prompt);
+      } catch {
+        await settleCoreSpend(db, {
+          organizationId: command.organizationId,
+          executionId: execution.id,
+          callSequence: sequence,
+          usage: null,
+        });
+        await finishUncertain(db, command, execution.id, startedAt, now());
+        await markIfRunning(db, command.organizationId, created.record.id, 'outcome_uncertain');
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'outcome_uncertain',
+        });
+      }
+      await settleCoreSpend(db, {
+        organizationId: command.organizationId,
+        executionId: execution.id,
+        callSequence: sequence,
+        usage: usageFor(ports, prompt),
+      });
+      sequence += 1;
+      const classified = validateClassification(registry, raw);
+      if (classified.outcome !== 'selected') {
+        await finishFailed(db, command, execution.id, startedAt, 'clarification', now());
+        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'clarification',
+        });
+      }
+      capability = classified.capability;
+    }
+
+    const active = capability ?? chosen;
+    if (active.kind !== 'ai') {
+      await finishFailed(db, command, execution.id, startedAt, 'unsupported-capability', now());
+      await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'unsupported-capability',
+      });
+    }
+    if (!command.targetUrl || !ports.sessionFor || !ports.planner) {
+      await finishFailed(db, command, execution.id, startedAt, 'planner_unconfigured', now());
+      await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'planner_unconfigured',
+      });
+    }
+
+    const origin = new URL(command.targetUrl).origin;
+    const session = ports.sessionFor(command.targetUrl);
+    const perms = permissionsHash(
+      {
+        capabilityId: active.id,
+        capabilityVersion: active.version,
+        permittedOrigins: active.permittedOrigins,
+        actorId: command.actorId,
+        organizationId: command.organizationId,
+      },
+      sha256Hex,
+    );
+    const planner = createS1Planner({
+      liveEndpoint: ports.liveEndpoint ?? null,
+      script: ports.planner,
+    });
+    let callSequence = sequence;
+    const loop = await runBrowserLoop({
+      session,
+      budget: active.budget.maxSteps > 0 ? active.budget : AI_BROWSER_BUDGET,
+      startedMs: startedAt.getTime(),
+      now: () => now().getTime(),
+      permissionsHash: perms,
+      payloadHash: sha256Hex,
+      preparePrompt: (observation) =>
+        assemblePlannerPrompt({
+          purpose: 'plan',
+          capabilityId: active.id,
+          capabilityVersion: active.version,
+          instructions: verified.instructions,
+          objectiveDigest,
+          permittedOrigins: [...active.permittedOrigins],
+          observation: {
+            path: observation.path,
+            untrustedText: observation.untrustedText,
+            elements: observation.elements,
+          },
+        }),
+      reserve: async (promptChars) => {
+        const current = callSequence;
+        const price = priceFor(ports);
+        const reservation = conservativeReservationUsd({
+          promptChars,
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          price,
+        });
+        const reserved = await reserveCoreSpend(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          callSequence: current,
+          callClass: 'planning',
+          reservationUsd: reservation,
+          pricingVersion: price ? 's1-mock' : null,
+          now: now(),
+        });
+        if (reserved.outcome === 'refused') return 'refused';
+        if (reserved.outcome === 'existing') return 'existing';
+        return 'ok';
+      },
+      plan: async (prompt) => {
+        const current = callSequence;
+        callSequence += 1;
+        try {
+          return await planner(prompt);
+        } catch (error) {
+          await settleCoreSpend(db, {
+            organizationId: command.organizationId,
+            executionId: execution.id,
+            callSequence: current,
+            usage: null,
+          });
+          throw error;
+        }
+      },
+      settle: async (usage) => {
+        const settledSequence = callSequence - 1;
+        const price = priceFor(ports);
+        await settleCoreSpend(db, {
+          organizationId: command.organizationId,
+          executionId: execution.id,
+          callSequence: settledSequence,
+          usage:
+            usage && price
+              ? {
+                  inputTokens: usage.inputTokens,
+                  outputTokens: usage.outputTokens,
+                  calculatedUsd: calculatedCostUsd({
+                    inputTokens: usage.inputTokens,
+                    outputTokens: usage.outputTokens,
+                    price,
+                  }),
+                  pricingVersion: 's1-mock',
+                }
+              : null,
+        });
+      },
+      isCancelled: async () => {
+        const request = await getCoreRequest(db, command.organizationId, created.record.id);
+        return request.status === 'cancelled';
+      },
+    });
+    await session.close();
+    await writeSteps(db, {
+      organizationId: command.organizationId,
+      actorId: command.actorId,
+      requestId: created.record.id,
+      executionId: execution.id,
+      steps: loop.stepsLog,
+      correlationId,
+    });
+
+    if (loop.kind === 'pause') {
+      const hash = actionHash(
+        {
+          organizationId: command.organizationId,
+          actorId: command.actorId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          stepIndex: loop.steps,
+          capabilityId: active.id,
+          capabilityVersion: active.version,
+          effect: loop.effect,
+          permissionsHash: perms,
+        },
+        sha256Hex,
+      );
+      const approval = await createCoreApproval(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        stepIndex: loop.steps,
+        actorId: command.actorId,
+        actionHash: hash,
+        permissionsHash: perms,
+        actionType: loop.effect.actionType,
+        targetOrigin: loop.effect.origin,
+        targetPath: loop.effect.path,
+        selector: loop.effect.selector,
+        elementIdentity: loop.effect.elementIdentity,
+        accessibleName: loop.effect.accessibleName,
+        formAction: loop.effect.formAction,
+        formMethod: loop.effect.formMethod,
+        payloadHash: loop.effect.payloadHash,
+        summary: approvalSummary(loop.effect),
+        expiresAt: new Date(now().getTime() + (ports.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS)),
+      });
+      await finishCoreExecution(db, {
+        organizationId: command.organizationId,
+        executionId: execution.id,
+        status: 'awaiting_approval',
+        completedAt: now(),
+        durationMs: loop.durationMs,
+        outcomeKind: 'awaiting_approval',
+        verificationReference: null,
+        errorClass: null,
+        stepCount: loop.steps,
+        attempt: 1,
+        isRetry: false,
+      });
+      await markCoreRequestStatus(
+        db,
+        command.organizationId,
+        created.record.id,
+        'awaiting_approval',
+        {
+          onlyIfCurrentStatusIn: ['running'],
+        },
+      );
+      const presented = await present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'awaiting_approval',
+      });
+      return {
+        ...presented,
+        pendingApproval: {
+          approvalId: approval.id,
+          summary: approval.summary,
+          expiresAt: approval.expiresAt.toISOString(),
+          actionHash: approval.actionHash,
+        },
+      };
+    }
+
+    if (loop.kind === 'stop') {
+      const status: CoreStatus =
+        loop.outcomeKind === 'cancelled' || loop.errorClass === 'cancelled'
+          ? 'cancelled'
+          : loop.outcomeKind === 'outcome_uncertain'
+            ? 'outcome_uncertain'
+            : 'failed';
+      await finishCoreExecution(db, {
+        organizationId: command.organizationId,
+        executionId: execution.id,
+        status,
+        completedAt: now(),
+        durationMs: loop.durationMs,
+        outcomeKind: loop.outcomeKind,
+        verificationReference: null,
+        errorClass: loop.errorClass,
+        stepCount: loop.steps,
+        attempt: 1,
+        isRetry: false,
+      });
+      await recordUsage(db, command, execution.id, loop.durationMs, loop.steps);
+      await markIfRunning(db, command.organizationId, created.record.id, status);
+      await createCoreAuditEvent(db, {
+        organizationId: command.organizationId,
+        actorKind: 'system',
+        ownerId: command.actorId,
+        action:
+          loop.outcomeKind === 'injection_suspected' ? 'injection_suspected' : 'execution_finished',
+        outcome: status,
+        requestId: created.record.id,
+        executionId: execution.id,
+        correlationId,
+        note:
+          loop.externalAction === 'unknown'
+            ? `Execution stopped with ${loop.outcomeKind}. External action unknown.`
+            : `Execution stopped with ${loop.outcomeKind}.`,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: loop.outcomeKind,
+      });
+    }
+
+    const verificationText = await readVerification(ports, command.targetUrl);
+    const readBackDigest = verificationText ? sha256Hex(verificationText) : null;
+    const judgment = judgeVerification(
+      {
+        stopped: false,
+        outcomeKind: null,
+        claimDigest: loop.claim,
+        errorClass: null,
+        steps: loop.steps,
+        attempt: 1,
+        isRetry: false,
+        durationMs: loop.durationMs,
+        stopReason: null,
+      },
+      readBackDigest
+        ? {
+            readBackDigest,
+            verificationReference: readBackDigest,
+            steps: 1,
+            durationMs: 0,
+            outcomeKind: null,
+            errorClass: null,
+            stopReason: null,
+          }
+        : null,
+    );
+    await finishCoreExecution(db, {
+      organizationId: command.organizationId,
+      executionId: execution.id,
+      status: judgment.coreStatus,
+      completedAt: now(),
+      durationMs: judgment.durationMs,
+      outcomeKind: judgment.outcomeKind,
+      verificationReference: judgment.verificationReference,
+      errorClass: judgment.errorClass,
+      stepCount: judgment.steps,
+      attempt: 1,
+      isRetry: false,
+    });
+    await recordUsage(db, command, execution.id, judgment.durationMs, judgment.steps);
+    await markIfRunning(db, command.organizationId, created.record.id, judgment.coreStatus);
+    return present(created.record.id, true, {
+      verificationReference: judgment.verificationReference,
+      outcomeKind: judgment.outcomeKind,
+    });
+  } catch (error) {
+    await settleObjectiveFailure(db, command, created.record.id, executionId, correlationId);
+    throw error;
+  }
+}
+
+function SYNTHETIC_FALLBACK(registry: readonly AgentCapability[]): AgentCapability {
+  const found = registry.find((entry) => entry.id === 'synthetic-ai-browse');
+  if (!found) {
+    throw new Error('synthetic-ai-browse is not registered.');
+  }
+  return found;
+}
+
+function instructionTexts(capability: AgentCapability): {
+  ids: Array<'PS-R' | 'CA-0' | 'synthetic-ai-browse' | 'synthetic-page-read' | 'report' | 'cancel'>;
+  texts: Record<string, string | null>;
+} {
+  const ids = requiredInstructionIds(capability).filter(
+    (
+      id,
+    ): id is
+      'PS-R' | 'CA-0' | 'synthetic-ai-browse' | 'synthetic-page-read' | 'report' | 'cancel' =>
+      id === 'PS-R' ||
+      id === 'CA-0' ||
+      id === 'synthetic-ai-browse' ||
+      id === 'synthetic-page-read' ||
+      id === 'report' ||
+      id === 'cancel',
+  );
+  if (usesBrowser(capability.tools) && !ids.includes('PS-R')) ids.push('PS-R');
+  const texts: Record<string, string | null> = {};
+  for (const id of ids) texts[id] = loadInstructionText(id);
+  return { ids, texts };
+}
+
+function priceFor(ports: ObjectiveTurnPorts): ModelPrice | null {
+  const modelId = ports.modelId ?? 'mock-planner';
+  return ports.prices?.[modelId] ?? null;
+}
+
+function usageFor(ports: ObjectiveTurnPorts, prompt: string) {
+  const price = priceFor(ports);
+  if (!price) return null;
+  return {
+    inputTokens: Math.max(1, Math.ceil(prompt.length / 4)),
+    outputTokens: 4,
+    calculatedUsd: calculatedCostUsd({
+      inputTokens: Math.max(1, Math.ceil(prompt.length / 4)),
+      outputTokens: 4,
+      price,
+    }),
+    pricingVersion: 's1-mock',
+  };
+}
+
+async function reserveCall(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  requestId: string,
+  executionId: string,
+  sequence: number,
+  callClass: string,
+  prompt: string,
+  ports: ObjectiveTurnPorts,
+  now: () => Date,
+): Promise<'ok' | 'refused'> {
+  const price = priceFor(ports);
+  const reservation = conservativeReservationUsd({
+    promptChars: prompt.length,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    price,
+  });
+  const reserved = await reserveCoreSpend(db, {
+    organizationId: command.organizationId,
+    requestId,
+    executionId,
+    callSequence: sequence,
+    callClass,
+    reservationUsd: reservation,
+    pricingVersion: price ? 's1-mock' : null,
+    now: now(),
+  });
+  return reserved.outcome === 'reserved' ? 'ok' : 'refused';
+}
+
+async function readVerification(
+  ports: ObjectiveTurnPorts,
+  targetUrl: string,
+): Promise<string | null> {
+  if (!ports.sessionFor) return null;
+  const session = ports.sessionFor(targetUrl);
+  try {
+    const observation = await session.observe();
+    return observation.verificationText;
+  } finally {
+    await session.close();
+  }
+}
+
+async function finishFailed(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  executionId: string,
+  startedAt: Date,
+  outcome: string,
+  completedAt: Date,
+) {
+  await finishCoreExecution(db, {
+    organizationId: command.organizationId,
+    executionId,
+    status: 'failed',
+    completedAt,
+    durationMs: completedAt.getTime() - startedAt.getTime(),
+    outcomeKind: outcome,
+    verificationReference: null,
+    errorClass: outcome,
+    stepCount: 0,
+    attempt: 1,
+    isRetry: false,
+  });
+}
+
+async function finishUncertain(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  executionId: string,
+  startedAt: Date,
+  completedAt: Date,
+) {
+  await finishCoreExecution(db, {
+    organizationId: command.organizationId,
+    executionId,
+    status: 'outcome_uncertain',
+    completedAt,
+    durationMs: completedAt.getTime() - startedAt.getTime(),
+    outcomeKind: 'outcome_uncertain',
+    verificationReference: null,
+    errorClass: 'provider_uncertain',
+    stepCount: 0,
+    attempt: 1,
+    isRetry: false,
+  });
+}
+
+async function markIfRunning(
+  db: DbClient,
+  organizationId: string,
+  requestId: string,
+  status: CoreStatus,
+) {
+  await markCoreRequestStatus(db, organizationId, requestId, status, {
+    onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+  });
+}
+
+async function recordUsage(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  executionId: string,
+  durationMs: number,
+  steps: number,
+) {
+  const rows = buildUsageRows({
+    requestId: command.idempotencyKey,
+    capabilityId: command.capabilityId ?? 'synthetic-ai-browse',
+    capabilityVersion: '1',
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    durationMs,
+    steps,
+  });
+  await createCoreUsageRecords(
+    db,
+    rows.map((row) => ({
+      executionId,
+      organizationId: row.organizationId,
+      kind: row.kind,
+      quantity: row.quantity,
+      unit: row.unit,
+      costAmount: row.costAmount,
+      currency: row.currency,
+      pricingVersion: row.pricingVersion,
+      measurementClass: row.measurementClass,
+    })),
+  );
+}
+
+async function settleObjectiveFailure(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  requestId: string,
+  executionId: string | null,
+  correlationId: string | null,
+) {
+  try {
+    const settled = await markCoreRequestStatus(
+      db,
+      command.organizationId,
+      requestId,
+      'outcome_uncertain',
+      { onlyIfCurrentStatus: 'running' },
+    );
+    if (executionId) {
+      await finishCoreExecution(db, {
+        organizationId: command.organizationId,
+        executionId,
+        status: 'outcome_uncertain',
+        completedAt: new Date(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'interrupted',
+        stepCount: 0,
+        attempt: 1,
+        isRetry: false,
+      });
+    }
+    if (settled.status !== 'outcome_uncertain') return;
+    await createCoreAuditEvent(db, {
+      organizationId: command.organizationId,
+      actorKind: 'system',
+      ownerId: command.actorId,
+      action: 'execution_interrupted',
+      outcome: 'outcome_uncertain',
+      requestId,
+      executionId,
+      correlationId,
+      note: executionId
+        ? 'The run ended with an unexpected error before its outcome was recorded. The outcome is uncertain. External action unknown.'
+        : 'The run ended with an unexpected error before its outcome was recorded. The outcome is uncertain.',
+    });
+  } catch {
+    // Recovery failure leaves the running row visible to the derived unresolved read.
+  }
+}
+
+async function refuse(
+  db: DbClient,
+  command: ObjectiveTurnCommand,
+  failure: string,
+  present: Present,
+  correlationId: string | null,
+) {
+  const created = await createCoreRequest(db, {
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    source: 'owner',
+    derivedDescription: `selection ${failure}; objective ${sha256Hex(command.objective ?? '')}`,
+    workflowId: command.capabilityId ?? 'unresolved',
+    workflowVersion: '1',
+    idempotencyKey: command.idempotencyKey,
+    parentId: command.parentRequestId ?? null,
+    correlationId,
+  });
+  if (!created.created) return present(created.record.id, false, null);
+  await markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed');
+  await createCoreAuditEvent(db, {
+    organizationId: command.organizationId,
+    actorKind: 'system',
+    ownerId: command.actorId,
+    action: 'execution_finished',
+    outcome: 'failed',
+    requestId: created.record.id,
+    executionId: null,
+    correlationId,
+    note: `Selection refused before a model call: ${failure}.`,
+  });
+  return present(created.record.id, true, { verificationReference: null, outcomeKind: failure });
+}
+
+export async function confirmAndContinue(input: {
+  db: DbClient;
+  organizationId: string;
+  actorId: string;
+  approvalId: string;
+  actionHash: string;
+  ports: ObjectiveTurnPorts;
+  now?: () => Date;
+}): Promise<
+  { outcome: 'conflict' } | { outcome: 'continued'; requestId: string; outcomeKind: string }
+> {
+  const now = input.now ?? (() => new Date());
+  const consumed = await consumeCoreApproval(input.db, {
+    organizationId: input.organizationId,
+    approvalId: input.approvalId,
+    actorId: input.actorId,
+    actionHash: input.actionHash,
+    now: now(),
+    leaseId: leaseId(),
+  });
+  if (consumed.outcome !== 'consumed') return { outcome: 'conflict' };
+  let approval: Awaited<ReturnType<typeof getCoreApproval>>;
+  try {
+    approval = await getCoreApproval(input.db, input.organizationId, input.approvalId);
+  } catch {
+    return {
+      outcome: 'continued',
+      requestId: consumed.requestId,
+      outcomeKind: 'outcome_uncertain',
+    };
+  }
+  if (!input.ports.sessionFor) {
+    await invalidateCoreApproval(input.db, {
+      organizationId: input.organizationId,
+      approvalId: input.approvalId,
+      now: now(),
+    });
+    return {
+      outcome: 'continued',
+      requestId: consumed.requestId,
+      outcomeKind: 'outcome_uncertain',
+    };
+  }
+  const effect: MaterialEffect = {
+    actionType: approval.actionType,
+    origin: approval.targetOrigin,
+    path: approval.targetPath,
+    selector: approval.selector ?? '',
+    elementIdentity: approval.elementIdentity ?? '',
+    accessibleName: approval.accessibleName ?? '',
+    formAction: approval.formAction,
+    formMethod: approval.formMethod,
+    payloadHash: approval.payloadHash,
+  };
+  const request = await getCoreRequest(input.db, input.organizationId, consumed.requestId);
+  if (request.status === 'cancelled') {
+    return { outcome: 'continued', requestId: consumed.requestId, outcomeKind: 'cancelled' };
+  }
+  const notes = await listCoreStepNotes(input.db, input.organizationId, consumed.executionId);
+  const steps = notes
+    .map((row) => parseStepAuditNote(row.note))
+    .filter((step): step is NonNullable<typeof step> => step !== null);
+  const session = input.ports.sessionFor(`${effect.origin}${effect.path}`);
+  try {
+    const replayComplete = await replayReadOnlySteps({
+      session,
+      steps,
+      consequentialSelector: effect.selector,
+    });
+    const observation = await session.observe();
+    const liveElement = observation.elements.find(
+      (item: PlannerElement) => item.selector === effect.selector,
+    );
+    const live: MaterialEffect | null = liveElement
+      ? {
+          ...effect,
+          elementIdentity: liveElement.identity,
+          accessibleName: liveElement.accessibleName,
+          formAction: liveElement.formAction,
+          formMethod: liveElement.formMethod,
+          path: observation.path,
+          origin: session.origin,
+        }
+      : null;
+    const decision = reconstructionDecision({ replayComplete, live, approved: effect });
+    const currentPerms = approval.permissionsHash;
+    const capability = (input.ports.registry ?? CORE_CAPABILITY_REGISTRY).find(
+      (entry) => entry.id === request.workflowId,
+    );
+    const recomputed = capability
+      ? permissionsHash(
+          {
+            capabilityId: capability.id,
+            capabilityVersion: capability.version,
+            permittedOrigins: capability.permittedOrigins,
+            actorId: input.actorId,
+            organizationId: input.organizationId,
+          },
+          sha256Hex,
+        )
+      : null;
+    const expired = approval.expiresAt.getTime() <= now().getTime();
+    const cancelled =
+      (await getCoreRequest(input.db, input.organizationId, consumed.requestId)).status ===
+      'cancelled';
+    if (
+      decision !== 'proceed' ||
+      expired ||
+      cancelled ||
+      recomputed !== currentPerms ||
+      !live ||
+      live.payloadHash !== effect.payloadHash
+    ) {
+      if (decision === 'invalidate' || (live && live.accessibleName !== effect.accessibleName)) {
+        await invalidateCoreApproval(input.db, {
+          organizationId: input.organizationId,
+          approvalId: input.approvalId,
+          now: now(),
+        });
+      }
+      await finishCoreExecution(input.db, {
+        organizationId: input.organizationId,
+        executionId: consumed.executionId,
+        status: 'outcome_uncertain',
+        completedAt: now(),
+        durationMs: 0,
+        outcomeKind: decision === 'invalidate' ? 'approval_invalidated' : 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: decision === 'invalidate' ? 'approval_invalidated' : 'reconstruction_uncertain',
+        stepCount: approval.stepIndex,
+        attempt: 1,
+        isRetry: false,
+      });
+      await markCoreRequestStatus(
+        input.db,
+        input.organizationId,
+        consumed.requestId,
+        'outcome_uncertain',
+        {
+          onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+        },
+      );
+      return {
+        outcome: 'continued',
+        requestId: consumed.requestId,
+        outcomeKind: decision === 'invalidate' ? 'approval_invalidated' : 'outcome_uncertain',
+      };
+    }
+    await session.act({ type: 'click', selector: effect.selector });
+    const verification = (await session.observe()).verificationText;
+    const digest = verification ? sha256Hex(verification) : null;
+    await finishCoreExecution(input.db, {
+      organizationId: input.organizationId,
+      executionId: consumed.executionId,
+      status: digest ? 'completed' : 'failed',
+      completedAt: now(),
+      durationMs: 0,
+      outcomeKind: digest ? 'verified_read_back' : 'verification_missing',
+      verificationReference: digest,
+      errorClass: digest ? null : 'verification_missing',
+      stepCount: approval.stepIndex,
+      attempt: 1,
+      isRetry: false,
+    });
+    await markCoreRequestStatus(
+      input.db,
+      input.organizationId,
+      consumed.requestId,
+      digest ? 'completed' : 'failed',
+      { onlyIfCurrentStatusIn: ['running', 'awaiting_approval'] },
+    );
+    return {
+      outcome: 'continued',
+      requestId: consumed.requestId,
+      outcomeKind: digest ? 'verified_read_back' : 'verification_missing',
+    };
+  } catch {
+    await finishCoreExecution(input.db, {
+      organizationId: input.organizationId,
+      executionId: consumed.executionId,
+      status: 'outcome_uncertain',
+      completedAt: now(),
+      durationMs: 0,
+      outcomeKind: 'outcome_uncertain',
+      verificationReference: null,
+      errorClass: 'interrupted_after_approval',
+      stepCount: approval.stepIndex,
+      attempt: 1,
+      isRetry: false,
+    });
+    await markCoreRequestStatus(
+      input.db,
+      input.organizationId,
+      consumed.requestId,
+      'outcome_uncertain',
+      {
+        onlyIfCurrentStatusIn: ['running'],
+      },
+    );
+    return {
+      outcome: 'continued',
+      requestId: consumed.requestId,
+      outcomeKind: 'outcome_uncertain',
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+export async function rejectAndStop(input: {
+  db: DbClient;
+  organizationId: string;
+  actorId: string;
+  approvalId: string;
+  actionHash: string;
+  now?: () => Date;
+}): Promise<{ outcome: 'conflict' } | { outcome: 'rejected'; requestId: string }> {
+  const result = await rejectCoreApproval(input.db, {
+    organizationId: input.organizationId,
+    approvalId: input.approvalId,
+    actorId: input.actorId,
+    actionHash: input.actionHash,
+    now: (input.now ?? (() => new Date()))(),
+  });
+  if (result.outcome !== 'rejected') return { outcome: 'conflict' };
+  return { outcome: 'rejected', requestId: result.requestId };
+}

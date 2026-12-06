@@ -30,6 +30,8 @@ import java.io.Serializable
  * @param parentRequestId 
  * @param from Inclusive report window start, as an ISO-8601 instant.
  * @param to Exclusive report window end, as an ISO-8601 instant.
+ * @param capabilityId Optional registered capability id. Deterministic selection uses this before any model call.
+ * @param objective Derived objective text. Not stored raw; the server keeps a digest.
  */
 
 
@@ -54,7 +56,15 @@ data class CoreTurnRequest (
 
     /* Exclusive report window end, as an ISO-8601 instant. */
     @Json(name = "to")
-    val to: kotlin.String? = null
+    val to: kotlin.String? = null,
+
+    /* Optional registered capability id. Deterministic selection uses this before any model call. */
+    @Json(name = "capabilityId")
+    val capabilityId: kotlin.String? = null,
+
+    /* Derived objective text. Not stored raw; the server keeps a digest. */
+    @Json(name = "objective")
+    val objective: kotlin.String? = null
 
 ) : Serializable {
     companion object {

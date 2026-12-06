@@ -229,4 +229,11 @@
     <string name="core_chat_report">Report</string>
     <string name="core_chat_history">History</string>
     <string name="core_chat_back">Back</string>
+    <string name="core_objective_label">Objective</string>
+    <string name="core_objective_send">Run objective</string>
+    <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
+    <string name="core_confirm">Confirm</string>
+    <string name="core_reject">Reject</string>
+    <string name="core_external_unknown">External action unknown.</string>
+    <string name="core_uncertain">Outcome uncertain. External action unknown.</string>
 </resources>

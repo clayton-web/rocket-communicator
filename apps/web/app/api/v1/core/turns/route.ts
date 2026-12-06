@@ -17,6 +17,8 @@ export async function POST(request: Request) {
     parentRequestId?: unknown;
     from?: unknown;
     to?: unknown;
+    capabilityId?: unknown;
+    objective?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -54,6 +56,14 @@ export async function POST(request: Request) {
       parentRequestId: typeof body.parentRequestId === 'string' ? body.parentRequestId : null,
       from: typeof body.from === 'string' ? body.from : undefined,
       to: typeof body.to === 'string' ? body.to : undefined,
+      capabilityId:
+        typeof body.capabilityId === 'string' && body.capabilityId.length <= 128
+          ? body.capabilityId
+          : undefined,
+      objective:
+        typeof body.objective === 'string' && body.objective.length <= 500
+          ? body.objective
+          : undefined,
     });
     return Response.json(result, { status: result.created ? 201 : 200 });
   } catch (error) {

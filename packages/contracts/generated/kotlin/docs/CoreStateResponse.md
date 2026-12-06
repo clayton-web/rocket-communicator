@@ -10,6 +10,8 @@
 | **verificationReference** | **kotlin.String** |  |  [optional] |
 | **result** | [**kotlin.Any**](.md) |  |  [optional] |
 | **history** | [**kotlin.Any**](.md) |  |  [optional] |
+| **pendingApproval** | [**CorePendingApproval**](CorePendingApproval.md) |  |  [optional] |
+| **spend** | [**CoreSpend**](CoreSpend.md) |  |  [optional] |
 
 
 

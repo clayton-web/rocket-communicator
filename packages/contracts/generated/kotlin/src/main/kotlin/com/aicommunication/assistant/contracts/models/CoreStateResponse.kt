@@ -15,6 +15,8 @@
 
 package com.aicommunication.assistant.contracts.models
 
+import com.aicommunication.assistant.contracts.models.CorePendingApproval
+import com.aicommunication.assistant.contracts.models.CoreSpend
 
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -29,6 +31,8 @@ import java.io.Serializable
  * @param verificationReference 
  * @param result 
  * @param history 
+ * @param pendingApproval 
+ * @param spend 
  */
 
 
@@ -50,7 +54,13 @@ data class CoreStateResponse (
     val result: kotlin.Any? = null,
 
     @Json(name = "history")
-    val history: kotlin.Any? = null
+    val history: kotlin.Any? = null,
+
+    @Json(name = "pendingApproval")
+    val pendingApproval: CorePendingApproval? = null,
+
+    @Json(name = "spend")
+    val spend: CoreSpend? = null
 
 ) : Serializable {
     companion object {

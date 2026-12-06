@@ -75,11 +75,20 @@ function readProviderErrorBody(text: string): {
   }
 }
 
+export interface OpenAiCompatibleUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
 export interface OpenAiCompatibleJsonCompletion {
   /** Parsed JSON object from message content (after fence strip / JSON parse). */
   parsed: unknown;
   /** Model id from response payload when present, otherwise configured model. */
   modelVersion: string;
+  /** Same model id, named for callers that record provider and model. */
+  model: string;
+  /** Provider-reported token counts. Null fields mean the response omitted usage. */
+  usage: OpenAiCompatibleUsage;
 }
 
 /**
@@ -204,6 +213,7 @@ export async function completeOpenAiCompatibleJsonObject(params: {
         message?: { content?: string | null; refusal?: string | null };
       }>;
       model?: string;
+      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
     };
 
     const choice = payload.choices?.[0];
@@ -279,9 +289,16 @@ export async function completeOpenAiCompatibleJsonObject(params: {
     }
 
     const parsed = parseModelJsonText(content);
+    const model = typeof payload.model === 'string' ? payload.model : config.model;
+    const inputTokens =
+      typeof payload.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : null;
+    const outputTokens =
+      typeof payload.usage?.completion_tokens === 'number' ? payload.usage.completion_tokens : null;
     return {
       parsed,
-      modelVersion: typeof payload.model === 'string' ? payload.model : config.model,
+      modelVersion: model,
+      model,
+      usage: { inputTokens, outputTokens },
     };
   } catch (error) {
     if (error instanceof AiProviderError) {

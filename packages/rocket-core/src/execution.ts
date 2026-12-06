@@ -1,6 +1,7 @@
 export const CORE_STATUSES = [
   'pending',
   'running',
+  'awaiting_approval',
   'completed',
   'failed',
   'cancelled',
@@ -10,8 +11,9 @@ export const CORE_STATUSES = [
 export type CoreStatus = (typeof CORE_STATUSES)[number];
 
 const TRANSITIONS: Record<CoreStatus, readonly CoreStatus[]> = {
-  pending: ['running', 'cancelled', 'failed'],
-  running: ['completed', 'failed', 'cancelled', 'outcome_uncertain'],
+  pending: ['running', 'cancelled', 'failed', 'completed'],
+  running: ['awaiting_approval', 'completed', 'failed', 'cancelled', 'outcome_uncertain'],
+  awaiting_approval: ['running', 'cancelled', 'failed', 'outcome_uncertain'],
   completed: [],
   failed: [],
   cancelled: [],
@@ -38,6 +40,21 @@ export const MS_A_BUDGET: ExecutionBudget = {
   maxReadOnlyRetries: 2,
   maxEstimatedCostUsd: 0.05,
 };
+
+/**
+ * OD-3 limits for the synthetic AI browser capability.
+ * The dollar caps are enforced again as spend commitments before each provider call.
+ */
+export const AI_BROWSER_BUDGET: ExecutionBudget = {
+  maxSteps: 25,
+  maxAiTokens: 200_000,
+  maxDurationMs: 120_000,
+  maxReadOnlyRetries: 2,
+  maxEstimatedCostUsd: 0.5,
+};
+
+/** Elapsed time past the duration budget plus this grace is unresolved, not terminated. */
+export const UNRESOLVED_GRACE_MS = 30_000;
 
 export interface BudgetUsage {
   steps: number;

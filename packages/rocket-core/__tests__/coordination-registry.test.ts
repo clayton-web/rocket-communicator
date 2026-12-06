@@ -9,15 +9,17 @@ import {
 import { selectCapability } from '../src/selection.js';
 
 describe('coordination registry', () => {
-  it('registers synthetic-page-read, report, and cancel and no ai entry', () => {
+  it('registers the deterministic capabilities and synthetic-ai-browse', () => {
     expect(CAPABILITY_KINDS).toEqual(['deterministic', 'ai']);
     expect(CORE_CAPABILITY_REGISTRY.map((entry) => entry.id)).toEqual([
       'synthetic-page-read',
       'report',
       'cancel',
+      'synthetic-ai-browse',
     ]);
-    expect(CORE_CAPABILITY_REGISTRY.every((entry) => entry.kind === 'deterministic')).toBe(true);
-    expect(CORE_CAPABILITY_REGISTRY.some((entry) => entry.kind === 'ai')).toBe(false);
+    expect(
+      CORE_CAPABILITY_REGISTRY.filter((entry) => entry.kind === 'ai').map((entry) => entry.id),
+    ).toEqual(['synthetic-ai-browse']);
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.budget).toEqual(MS_A_BUDGET);
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.budget.maxAiTokens).toBe(0);
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins).toEqual([
@@ -55,7 +57,7 @@ describe('coordination registry', () => {
     ).toEqual({ outcome: 'refused', failure: 'duplicate' });
   });
 
-  it('accepts kind ai on a capability without adding one to the registry', () => {
+  it('fails closed for an ai id that is not registered', () => {
     const ai: AgentCapability = {
       ...SYNTHETIC_PAGE_READ_CAPABILITY,
       id: 'future-ai',
@@ -66,6 +68,9 @@ describe('coordination registry', () => {
       outcome: 'selected',
       capability: ai,
     });
-    expect(CORE_CAPABILITY_REGISTRY.map((entry) => entry.kind)).not.toContain('ai');
+    expect(selectCapability(CORE_CAPABILITY_REGISTRY, 'future-ai', '1')).toEqual({
+      outcome: 'refused',
+      failure: 'unknown',
+    });
   });
 });
