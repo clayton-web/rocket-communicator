@@ -119,16 +119,16 @@ describe('Core routes', () => {
     };
     const result = await performTurn(command, {
       db: db.prisma,
-      run: async () => {
+      execute: async () => {
         calls += 1;
         const current = await db.prisma.coreRequest.findFirst({
           where: { organizationId: owner.organizationId, idempotencyKey: 'run-once-0001' },
         });
         expect(current?.status).toBe('running');
         return {
-          status: 'completed' as const,
-          outcomeKind: 'verified_read_back',
-          verificationReference: 'abc',
+          stopped: false,
+          outcomeKind: null,
+          claimDigest: 'abc',
           errorClass: null,
           steps: 2,
           attempt: 1,
@@ -137,6 +137,15 @@ describe('Core routes', () => {
           stopReason: null,
         };
       },
+      verify: async () => ({
+        readBackDigest: 'abc',
+        verificationReference: 'abc',
+        steps: 1,
+        durationMs: 0,
+        outcomeKind: null,
+        errorClass: null,
+        stopReason: null,
+      }),
     });
     expect(calls).toBe(1);
     expect(result.status).toBe('completed');
@@ -152,7 +161,7 @@ describe('Core routes', () => {
       },
       {
         db: db.prisma,
-        run: async () => {
+        execute: async () => {
           calls += 1;
           throw new Error('must not run again');
         },

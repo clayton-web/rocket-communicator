@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
@@ -23,10 +21,22 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
+import { sha256Hex } from './digest';
+import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
-import type { ExecutionRecord } from './playwright-adapter';
-import { buildCoreReport, MS_A_BUDGET, type CoreReport } from './rules';
-import { SYNTHETIC_PAGE_READ } from './workflows';
+import {
+  buildCoreReport,
+  buildUsageRows,
+  coordinate,
+  type AgentCapability,
+  type CoreReport,
+  type CoordinatorResult,
+  type ExecutionBudget,
+  type ExecutorObservation,
+  type VerifierObservation,
+} from './rules';
+import { verifySyntheticPage } from './verifier';
+import { CORE_CAPABILITY_REGISTRY, selectCapability, SYNTHETIC_PAGE_READ } from './workflows';
 
 export type TurnKind = 'run' | 'report' | 'cancel';
 
@@ -59,25 +69,34 @@ export interface TurnPresentation {
   };
 }
 
-function fingerprint(command: TurnCommand): { workflowId: string; derivedDescription: string } {
+function capabilityIdFor(kind: TurnKind): string {
+  if (kind === 'run') return SYNTHETIC_PAGE_READ.id;
+  return kind;
+}
+
+function fingerprint(
+  command: TurnCommand,
+  capability: AgentCapability,
+): { workflowId: string; workflowVersion: string; derivedDescription: string } {
   if (command.kind === 'run') {
-    const digest = createHash('sha256')
-      .update(command.targetUrl ?? '', 'utf8')
-      .digest('hex');
+    const digest = sha256Hex(command.targetUrl ?? '');
     return {
-      workflowId: SYNTHETIC_PAGE_READ.id,
-      derivedDescription: `synthetic-page-read v1; target ${digest}`,
+      workflowId: capability.id,
+      workflowVersion: capability.version,
+      derivedDescription: `${capability.id} v${capability.version}; target ${digest}`,
     };
   }
   if (command.kind === 'report') {
     return {
-      workflowId: 'report',
-      derivedDescription: `report v1; from ${command.from}; to ${command.to}`,
+      workflowId: capability.id,
+      workflowVersion: capability.version,
+      derivedDescription: `${capability.id} v${capability.version}; from ${command.from}; to ${command.to}`,
     };
   }
   return {
-    workflowId: 'cancel',
-    derivedDescription: `cancel v1; parent ${command.parentRequestId ?? 'none'}`,
+    workflowId: capability.id,
+    workflowVersion: capability.version,
+    derivedDescription: `${capability.id} v${capability.version}; parent ${command.parentRequestId ?? 'none'}`,
   };
 }
 
@@ -121,58 +140,28 @@ async function present(
   };
 }
 
-function usageRows(executionId: string, organizationId: string, durationMs: number, steps: number) {
-  return [
-    {
-      executionId,
-      organizationId,
-      kind: 'browser_seconds',
-      quantity: durationMs / 1000,
-      unit: 's',
-      costAmount: null,
-      currency: null,
-      pricingVersion: null,
-      measurementClass: 'estimated' as const,
-    },
-    {
-      executionId,
-      organizationId,
-      kind: 'steps',
-      quantity: steps,
-      unit: 'count',
-      costAmount: null,
-      currency: null,
-      pricingVersion: null,
-      measurementClass: 'estimated' as const,
-    },
-    {
-      executionId,
-      organizationId,
-      kind: 'tokens',
-      quantity: null,
-      unit: 'token',
-      costAmount: null,
-      currency: null,
-      pricingVersion: null,
-      measurementClass: 'unavailable' as const,
-    },
-    {
-      executionId,
-      organizationId,
-      kind: 'cost',
-      quantity: null,
-      unit: 'usd',
-      costAmount: null,
-      currency: null,
-      pricingVersion: null,
-      measurementClass: 'unavailable' as const,
-    },
-  ];
+export interface TurnPorts {
+  db?: DbClient;
+  execute?: (
+    workflow: Parameters<typeof executeSyntheticPage>[0],
+    input: { targetUrl: string },
+    budget: ExecutionBudget,
+  ) => Promise<ExecutorObservation>;
+  verify?: (input: {
+    targetUrl: string;
+    budget: ExecutionBudget;
+  }) => Promise<VerifierObservation | null>;
+  registry?: readonly AgentCapability[];
+}
+
+function withContext(note: string, decision: CoordinatorResult): string {
+  if (!decision.contextDigest) return note;
+  return `${note} assembled-context ${decision.contextDigest}`;
 }
 
 export async function performTurn(
   command: TurnCommand,
-  options?: { db?: DbClient; run?: typeof SYNTHETIC_PAGE_READ.execute },
+  options?: TurnPorts,
 ): Promise<TurnPresentation> {
   if (!isCoreEnabled()) {
     throw new CoreDisabledError();
@@ -194,14 +183,22 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
-  const identity = fingerprint(command);
+  const selected = selectCapability(
+    options?.registry ?? CORE_CAPABILITY_REGISTRY,
+    capabilityIdFor(command.kind),
+    '1',
+  );
+  if (selected.outcome !== 'selected') {
+    throw new CoreCoordinationError(selected.failure);
+  }
+  const identity = fingerprint(command, selected.capability);
   const created = await createCoreRequest(db, {
     organizationId: command.organizationId,
     actorId: command.actorId,
     source: 'owner',
     derivedDescription: identity.derivedDescription,
     workflowId: identity.workflowId,
-    workflowVersion: '1',
+    workflowVersion: identity.workflowVersion,
     idempotencyKey: command.idempotencyKey,
     parentId: command.parentRequestId ?? null,
     correlationId,
@@ -225,49 +222,84 @@ export async function performTurn(
     return present(db, command.organizationId, created.record.id, false, result);
   }
 
-  if (command.kind === 'report') {
-    const report = await reportFor(db, command);
-    await markCoreRequestStatus(db, command.organizationId, created.record.id, 'completed');
-    await createCoreAuditEvent(db, {
-      organizationId: command.organizationId,
-      actorKind: 'system',
-      ownerId: command.actorId,
-      action: 'report_completed',
-      outcome: 'recorded',
-      requestId: created.record.id,
-      executionId: null,
-      correlationId,
-      note: 'Deterministic Core report. Tokens and cost are unavailable.',
-    });
-    return present(db, command.organizationId, created.record.id, true, report);
-  }
+  if (command.kind !== 'run') {
+    const decision = await coordinate(
+      {
+        capabilityId: selected.capability.id,
+        capabilityVersion: selected.capability.version,
+        targetUrl: command.targetUrl ?? null,
+        coreEnabled: true,
+        projected: {
+          steps: 0,
+          aiTokens: 0,
+          durationMs: 0,
+          retries: 0,
+          estimatedCostUsd: 0,
+        },
+        ...(options?.registry ? { registry: options.registry } : {}),
+      },
+      {
+        digest: sha256Hex,
+        execute: options?.execute ?? executeSyntheticPage,
+        verify: options?.verify ?? ((input) => verifySyntheticPage(input)),
+      },
+    );
 
-  if (command.kind === 'cancel') {
-    if (command.parentRequestId) {
-      try {
-        const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-        if (parent.status === 'pending' || parent.status === 'running') {
-          await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled');
-        }
-      } catch (error) {
-        if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
-          throw error;
+    if (command.kind === 'report') {
+      const completed = decision.coreStatus === 'completed';
+      const report = completed ? await reportFor(db, command) : null;
+      await markCoreRequestStatus(
+        db,
+        command.organizationId,
+        created.record.id,
+        decision.coreStatus,
+      );
+      await createCoreAuditEvent(db, {
+        organizationId: command.organizationId,
+        actorKind: 'system',
+        ownerId: command.actorId,
+        action: 'report_completed',
+        outcome: 'recorded',
+        requestId: created.record.id,
+        executionId: null,
+        correlationId,
+        note: withContext('Deterministic Core report. Tokens and cost are unavailable.', decision),
+      });
+      return present(db, command.organizationId, created.record.id, true, report);
+    }
+
+    if (command.kind === 'cancel') {
+      if (decision.coreStatus === 'completed' && command.parentRequestId) {
+        try {
+          const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
+          if (parent.status === 'pending' || parent.status === 'running') {
+            await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled');
+          }
+        } catch (error) {
+          if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
+            throw error;
+          }
         }
       }
+      await markCoreRequestStatus(
+        db,
+        command.organizationId,
+        created.record.id,
+        decision.coreStatus,
+      );
+      await createCoreAuditEvent(db, {
+        organizationId: command.organizationId,
+        actorKind: 'owner',
+        ownerId: command.actorId,
+        action: 'cancel_recorded',
+        outcome: 'recorded',
+        requestId: created.record.id,
+        executionId: null,
+        correlationId,
+        note: withContext('Cancel turn recorded. No browser was launched.', decision),
+      });
+      return present(db, command.organizationId, created.record.id, true, null);
     }
-    await markCoreRequestStatus(db, command.organizationId, created.record.id, 'completed');
-    await createCoreAuditEvent(db, {
-      organizationId: command.organizationId,
-      actorKind: 'owner',
-      ownerId: command.actorId,
-      action: 'cancel_recorded',
-      outcome: 'recorded',
-      requestId: created.record.id,
-      executionId: null,
-      correlationId,
-      note: 'Cancel turn recorded. No browser was launched.',
-    });
-    return present(db, command.organizationId, created.record.id, true, null);
   }
 
   await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
@@ -283,62 +315,95 @@ export async function performTurn(
     startedAt,
   });
 
-  let outcome: ExecutionRecord;
-  try {
-    const run = options?.run ?? SYNTHETIC_PAGE_READ.execute.bind(SYNTHETIC_PAGE_READ);
-    outcome = await run({ targetUrl: command.targetUrl ?? '' }, MS_A_BUDGET);
-  } catch (error) {
-    const errorClass = error instanceof Error ? error.name : 'execution_error';
-    outcome = {
-      status: 'failed',
-      outcomeKind: errorClass === 'LoopbackUrlError' ? 'external_target' : 'execution_error',
-      verificationReference: null,
-      errorClass: error instanceof Error && 'code' in error ? String(error.code) : errorClass,
-      steps: 0,
-      attempt: 1,
-      isRetry: false,
-      durationMs: Date.now() - startedAt.getTime(),
-      stopReason: errorClass,
-    };
-  }
+  const runDecision = await coordinate(
+    {
+      capabilityId: selected.capability.id,
+      capabilityVersion: selected.capability.version,
+      targetUrl: command.targetUrl ?? null,
+      coreEnabled: true,
+      projected: {
+        steps: 1,
+        aiTokens: 0,
+        durationMs: 0,
+        retries: 0,
+        estimatedCostUsd: 0,
+      },
+      ...(options?.registry ? { registry: options.registry } : {}),
+    },
+    {
+      digest: sha256Hex,
+      execute: options?.execute ?? executeSyntheticPage,
+      verify: options?.verify ?? ((input) => verifySyntheticPage(input)),
+    },
+  );
 
+  const durationMs =
+    runDecision.run.durationMs > 0 ? runDecision.run.durationMs : Date.now() - startedAt.getTime();
   const finished = await finishCoreExecution(db, {
     organizationId: command.organizationId,
     executionId: execution.id,
-    status: outcome.status,
+    status: runDecision.coreStatus,
     completedAt: new Date(),
-    durationMs: outcome.durationMs,
-    outcomeKind: outcome.outcomeKind,
-    verificationReference: outcome.verificationReference,
-    errorClass: outcome.errorClass,
-    stepCount: outcome.steps,
-    attempt: outcome.attempt,
-    isRetry: outcome.isRetry,
+    durationMs,
+    outcomeKind: runDecision.outcomeKind,
+    verificationReference: runDecision.verificationReference,
+    errorClass: runDecision.errorClass,
+    stepCount: runDecision.run.steps,
+    attempt: runDecision.run.attempt,
+    isRetry: runDecision.run.isRetry,
+  });
+  const usage = buildUsageRows({
+    requestId: created.record.id,
+    capabilityId: selected.capability.id,
+    capabilityVersion: selected.capability.version,
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    durationMs,
+    steps: runDecision.run.steps,
   });
   await createCoreUsageRecords(
     db,
-    usageRows(finished.id, command.organizationId, outcome.durationMs, outcome.steps),
+    usage.map((row) => ({
+      executionId: finished.id,
+      organizationId: row.organizationId,
+      kind: row.kind,
+      quantity: row.quantity,
+      unit: row.unit,
+      costAmount: row.costAmount,
+      currency: row.currency,
+      pricingVersion: row.pricingVersion,
+      measurementClass: row.measurementClass,
+    })),
   );
-  await markCoreRequestStatus(db, command.organizationId, created.record.id, outcome.status);
+  await markCoreRequestStatus(
+    db,
+    command.organizationId,
+    created.record.id,
+    runDecision.coreStatus,
+  );
   await createCoreAuditEvent(db, {
     organizationId: command.organizationId,
     actorKind: 'system',
     ownerId: command.actorId,
     action:
-      outcome.outcomeKind === 'injection_suspected' ? 'injection_suspected' : 'execution_finished',
-    outcome: outcome.status,
+      runDecision.outcomeKind === 'injection_suspected'
+        ? 'injection_suspected'
+        : 'execution_finished',
+    outcome: runDecision.coreStatus,
     requestId: created.record.id,
     executionId: finished.id,
     correlationId,
-    note:
-      outcome.outcomeKind === 'injection_suspected'
+    note: withContext(
+      runDecision.outcomeKind === 'injection_suspected'
         ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
-        : `Execution finished with ${outcome.outcomeKind ?? outcome.status}.`,
+        : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`,
+      runDecision,
+    ),
   });
 
   return present(db, command.organizationId, created.record.id, true, {
-    verificationReference: outcome.verificationReference,
-    outcomeKind: outcome.outcomeKind,
+    verificationReference: runDecision.verificationReference,
+    outcomeKind: runDecision.outcomeKind,
   });
 }
 
@@ -402,5 +467,15 @@ export class CoreDisabledError extends Error {
   constructor() {
     super('Core is off.');
     this.name = 'CoreDisabledError';
+  }
+}
+
+export class CoreCoordinationError extends Error {
+  readonly failure: string;
+
+  constructor(failure: string) {
+    super(failure);
+    this.name = 'CoreCoordinationError';
+    this.failure = failure;
   }
 }
