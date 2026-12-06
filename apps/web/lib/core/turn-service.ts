@@ -159,6 +159,101 @@ function withContext(note: string, decision: CoordinatorResult): string {
   return `${note} assembled-context ${decision.contextDigest}`;
 }
 
+async function recordSelectionRefusal(
+  db: DbClient,
+  runtime: Awaited<ReturnType<typeof coreRuntime>>,
+  command: TurnCommand,
+  failure: string,
+  correlationId: string | null,
+): Promise<TurnPresentation> {
+  const {
+    createCoreAuditEvent,
+    createCoreExecution,
+    createCoreRequest,
+    createCoreUsageRecords,
+    finishCoreExecution,
+    markCoreRequestStatus,
+  } = runtime;
+  const attemptedId = capabilityIdFor(command.kind);
+  const created = await createCoreRequest(db, {
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    source: 'owner',
+    derivedDescription: `${attemptedId} v1; selection ${failure}`,
+    workflowId: attemptedId,
+    workflowVersion: '1',
+    idempotencyKey: command.idempotencyKey,
+    parentId: command.parentRequestId ?? null,
+    correlationId,
+  });
+  if (!created.created) {
+    return present(db, command.organizationId, created.record.id, false, null);
+  }
+  const startedAt = new Date();
+  const execution = await createCoreExecution(db, {
+    requestId: created.record.id,
+    organizationId: command.organizationId,
+    method: 'browser-deterministic',
+    engine: 'none',
+    status: 'running',
+    attempt: 1,
+    isRetry: false,
+    startedAt,
+  });
+  const finished = await finishCoreExecution(db, {
+    organizationId: command.organizationId,
+    executionId: execution.id,
+    status: 'failed',
+    completedAt: startedAt,
+    durationMs: 0,
+    outcomeKind: failure,
+    verificationReference: null,
+    errorClass: failure,
+    stepCount: 0,
+    attempt: 1,
+    isRetry: false,
+  });
+  const usage = buildUsageRows({
+    requestId: created.record.id,
+    capabilityId: attemptedId,
+    capabilityVersion: '1',
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    durationMs: 0,
+    steps: 0,
+  });
+  await createCoreUsageRecords(
+    db,
+    usage.map((row) => ({
+      executionId: finished.id,
+      organizationId: row.organizationId,
+      kind: row.kind,
+      quantity: row.quantity,
+      unit: row.unit,
+      costAmount: row.costAmount,
+      currency: row.currency,
+      pricingVersion: row.pricingVersion,
+      measurementClass: row.measurementClass,
+    })),
+  );
+  await markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed');
+  await createCoreAuditEvent(db, {
+    organizationId: command.organizationId,
+    actorKind: 'system',
+    ownerId: command.actorId,
+    action: 'execution_finished',
+    outcome: 'failed',
+    requestId: created.record.id,
+    executionId: finished.id,
+    correlationId,
+    note: `Coordinator refused at select: ${failure}. No browser was launched.`,
+  });
+  return present(db, command.organizationId, created.record.id, true, {
+    verificationReference: null,
+    outcomeKind: failure,
+  });
+}
+
 export async function performTurn(
   command: TurnCommand,
   options?: TurnPorts,
@@ -189,7 +284,7 @@ export async function performTurn(
     '1',
   );
   if (selected.outcome !== 'selected') {
-    throw new CoreCoordinationError(selected.failure);
+    return recordSelectionRefusal(db, runtime, command, selected.failure, correlationId);
   }
   const identity = fingerprint(command, selected.capability);
   const created = await createCoreRequest(db, {
@@ -337,8 +432,7 @@ export async function performTurn(
     },
   );
 
-  const durationMs =
-    runDecision.run.durationMs > 0 ? runDecision.run.durationMs : Date.now() - startedAt.getTime();
+  const durationMs = runDecision.run.durationMs;
   const finished = await finishCoreExecution(db, {
     organizationId: command.organizationId,
     executionId: execution.id,

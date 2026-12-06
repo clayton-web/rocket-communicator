@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CORE_INSTRUCTION_CATALOG,
   CURRENT_INSTRUCTION_REVISION,
-  STANDING_INSTRUCTION_IDS,
   type InstructionFailure,
   type InstructionRecord,
   instructionCanonicalBody,
+  requiredInstructionIds,
   retrieveInstructions,
 } from '../src/instructions.js';
 
@@ -26,49 +26,45 @@ export const EXPECTED_INSTRUCTION_FIXTURES: readonly {
   {
     id: 'F01',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
-    note: 'synthetic-page-read returns its own instruction plus PS-R, CA-0, and BX-15',
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
+    note: 'synthetic-page-read returns its own instruction plus PS-R and CA-0',
   },
   {
     id: 'F02',
     capabilityId: 'report',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'report'],
+    expectedIds: ['CA-0', 'report'],
     note: 'report returns its own instruction plus the standing set',
   },
   {
     id: 'F03',
     capabilityId: 'cancel',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'cancel'],
+    expectedIds: ['CA-0', 'cancel'],
     note: 'cancel returns its own instruction plus the standing set',
   },
   {
     id: 'F04',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
     expectedHome: { instructionId: 'PS-R', home: 'docs/rocket-core/reference/OPEN_ITEMS.md' },
     note: 'PS-R points at Open Items and does not restate the allowlist decision',
   },
   {
     id: 'F05',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
     expectedHome: { instructionId: 'CA-0', home: 'docs/rocket-core/reference/OPEN_ITEMS.md' },
     note: 'CA-0 points at Open Items and does not restate the consequential-action decision',
   },
   {
     id: 'F06',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
-    expectedHome: {
-      instructionId: 'BX-15',
-      home: 'docs/rocket-core/reference/BROWSER_CONTROLS.md',
-    },
-    note: 'BX-15 points at Browser Execution Controls and does not restate the injection control',
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
+    note: 'BX-15 is not retrieved; it is proposed and not a binding instruction',
   },
   {
     id: 'F07',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
     expectedHome: {
       instructionId: 'synthetic-page-read',
       home: 'packages/rocket-core/src/capability.ts',
@@ -78,31 +74,31 @@ export const EXPECTED_INSTRUCTION_FIXTURES: readonly {
   {
     id: 'F08',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
     note: 'pointers name the home; they do not copy the standing-rule text',
   },
   {
     id: 'F09',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
-    note: 'four applicable instructions are a successful retrieval, not an error',
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
+    note: 'multiple applicable instructions are a successful retrieval, not an error',
   },
   {
     id: 'F10',
     capabilityId: 'synthetic-page-read',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'synthetic-page-read'],
+    expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
     note: 'canonical serialization is byte-identical across two retrievals',
   },
   {
     id: 'F11',
     capabilityId: 'report',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'report'],
+    expectedIds: ['CA-0', 'report'],
     note: 'returned instruction ids are sorted',
   },
   {
     id: 'F12',
     capabilityId: 'cancel',
-    expectedIds: ['BX-15', 'CA-0', 'PS-R', 'cancel'],
+    expectedIds: ['CA-0', 'cancel'],
     note: 'each production pin matches the digest of its canonical body',
   },
   {
@@ -159,12 +155,19 @@ function retrieve(
   capabilityId: string,
   catalog: readonly InstructionRecord[] = CORE_INSTRUCTION_CATALOG,
   digest: (body: string) => string = sha256,
+  capabilityVersion = '1',
 ) {
+  const browser = capabilityId === 'synthetic-page-read';
   return retrieveInstructions({
     capabilityId,
+    capabilityVersion,
+    browser,
     catalog,
     knownCapabilityIds: KNOWN,
-    requiredIds: [capabilityId, ...STANDING_INSTRUCTION_IDS],
+    requiredIds: requiredInstructionIds({
+      id: capabilityId,
+      tools: browser ? ['browser-deterministic'] : [],
+    }),
     digest,
     currentRevision: CURRENT_INSTRUCTION_REVISION,
   });
@@ -223,21 +226,40 @@ describe('coordination instructions', () => {
       return;
     }
     if (fixture.id === 'F16') {
-      const result = retrieve(fixture.capabilityId, replaceRecord('PS-R', { revision: 'old' }));
+      const psr = CORE_INSTRUCTION_CATALOG.find((record) => record.id === 'PS-R');
+      if (psr === undefined) {
+        throw new Error('PS-R missing');
+      }
+      const shifted = { ...psr, revision: 'not-the-current-revision' };
+      const result = retrieve(
+        fixture.capabilityId,
+        replaceRecord('PS-R', {
+          revision: shifted.revision,
+          pin: sha256(instructionCanonicalBody(shifted)),
+        }),
+      );
+      expect(shifted.revision).not.toBe(CURRENT_INSTRUCTION_REVISION);
       expect(result).toEqual({ outcome: 'escalated', failure: 'stale', instructionId: 'PS-R' });
       return;
     }
     if (fixture.id === 'F17') {
-      const result = retrieve(fixture.capabilityId, CORE_INSTRUCTION_CATALOG, () => 'not-the-pin');
-      expect(result).toMatchObject({ outcome: 'escalated', failure: 'tampered' });
+      const psr = CORE_INSTRUCTION_CATALOG.find((record) => record.id === 'PS-R');
+      if (psr === undefined) {
+        throw new Error('PS-R missing');
+      }
+      const result = retrieve(
+        fixture.capabilityId,
+        replaceRecord('PS-R', { pointer: `${psr.pointer} extra clause` }),
+      );
+      expect(result).toEqual({ outcome: 'escalated', failure: 'tampered', instructionId: 'PS-R' });
       return;
     }
     if (fixture.id === 'F18') {
-      const result = retrieve(fixture.capabilityId, replaceRecord('BX-15', { home: '  ' }));
+      const result = retrieve(fixture.capabilityId, replaceRecord('CA-0', { home: '  ' }));
       expect(result).toEqual({
         outcome: 'escalated',
         failure: 'unresolvable',
-        instructionId: 'BX-15',
+        instructionId: 'CA-0',
       });
       return;
     }
@@ -255,6 +277,7 @@ describe('coordination instructions', () => {
     expect(result.outcome).toBe('retrieved');
     if (result.outcome !== 'retrieved') return;
     expect(result.instructions.map((item) => item.id)).toEqual([...(fixture.expectedIds ?? [])]);
+    expect(result.instructions.map((item) => item.id)).not.toContain('BX-15');
     expect(result.instructions.map((item) => item.id)).toEqual(
       [...result.instructions.map((item) => item.id)].sort((left, right) =>
         left < right ? -1 : left > right ? 1 : 0,
@@ -289,5 +312,61 @@ describe('coordination instructions', () => {
         expect(sha256(instructionCanonicalBody(record))).toBe(record.pin);
       }
     }
+  });
+
+  it('rejects a later capability version instead of reusing the version 1 instruction', () => {
+    const version1 = retrieve('synthetic-page-read');
+    const reused = retrieve('synthetic-page-read', CORE_INSTRUCTION_CATALOG, sha256, '2');
+    expect(reused).toEqual({
+      outcome: 'escalated',
+      failure: 'missing',
+      instructionId: 'synthetic-page-read',
+    });
+    expect(version1.outcome).toBe('retrieved');
+    if (version1.outcome !== 'retrieved') return;
+    expect(version1.canonical).toContain('"capabilityVersion":"1"');
+
+    const current = CORE_INSTRUCTION_CATALOG.find((record) => record.id === 'synthetic-page-read');
+    if (current === undefined) throw new Error('synthetic-page-read missing');
+    const shifted = {
+      ...current,
+      capabilityVersion: '2',
+      pointer: 'Capability synthetic-page-read version 2 in the code-defined registry.',
+    };
+    const version2 = retrieve(
+      'synthetic-page-read',
+      [
+        ...CORE_INSTRUCTION_CATALOG.filter((record) => record.id !== 'synthetic-page-read'),
+        { ...shifted, pin: sha256(instructionCanonicalBody(shifted)) },
+      ],
+      sha256,
+      '2',
+    );
+    expect(version2.outcome).toBe('retrieved');
+    if (version2.outcome !== 'retrieved') return;
+    expect(
+      version2.instructions.find((item) => item.id === 'synthetic-page-read')?.capabilityVersion,
+    ).toBe('2');
+    expect(version2.canonical).not.toBe(version1.canonical);
+    expect(version2.instructions.some((item) => item.pointer === current.pointer)).toBe(false);
+  });
+
+  it('withholds the browser standing instruction from report and cancel', () => {
+    for (const capabilityId of ['report', 'cancel']) {
+      const result = retrieve(capabilityId);
+      expect(result.outcome).toBe('retrieved');
+      if (result.outcome !== 'retrieved') continue;
+      expect(result.instructions.map((item) => item.id)).not.toContain('PS-R');
+      expect(result.instructions.map((item) => item.id)).not.toContain('BX-15');
+      expect(result.instructions.map((item) => item.id)).toContain('CA-0');
+    }
+  });
+
+  it('escalates when a required standing instruction is absent', () => {
+    const result = retrieve(
+      'report',
+      CORE_INSTRUCTION_CATALOG.filter((record) => record.id !== 'CA-0'),
+    );
+    expect(result).toEqual({ outcome: 'escalated', failure: 'missing', instructionId: 'CA-0' });
   });
 });

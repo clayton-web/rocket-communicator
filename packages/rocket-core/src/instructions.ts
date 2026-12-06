@@ -1,5 +1,13 @@
-/** Owner standing instructions. Each entry points at its home; it does not restate the rule. */
-export const STANDING_INSTRUCTION_IDS = ['PS-R', 'CA-0', 'BX-15'] as const;
+/**
+ * Owner standing instructions point at their homes. They do not restate the rules.
+ * BX-15 is proposed and not in force (BROWSER_CONTROLS §1). It is not retrieved.
+ * Injection handling stays in `injectionSuspected` and the browser adapter.
+ */
+export const UNIVERSAL_INSTRUCTION_IDS = ['CA-0'] as const;
+export const BROWSER_INSTRUCTION_IDS = ['PS-R'] as const;
+
+/** Universal standing instructions. Browser-only instructions are separate. */
+export const STANDING_INSTRUCTION_IDS = UNIVERSAL_INSTRUCTION_IDS;
 
 export const CURRENT_INSTRUCTION_REVISION = 'current';
 
@@ -14,10 +22,16 @@ export const INSTRUCTION_FAILURES = [
 
 export type InstructionFailure = (typeof INSTRUCTION_FAILURES)[number];
 
+export type InstructionAudience = 'all' | 'browser';
+
 export interface InstructionRecord {
   readonly id: string;
   /** `*` applies to every capability. Otherwise the record applies to that capability id only. */
   readonly capabilityId: string;
+  /** `*` applies to every version. Otherwise the record applies to that version only. */
+  readonly capabilityVersion: string;
+  /** `browser` is withheld from capabilities that do not use the browser tool. */
+  readonly audience: InstructionAudience;
   readonly home: string;
   readonly pointer: string;
   readonly revision: string;
@@ -28,6 +42,7 @@ export interface InstructionRecord {
 export interface RetrievedInstruction {
   readonly id: string;
   readonly capabilityId: string;
+  readonly capabilityVersion: string;
   readonly home: string;
   readonly pointer: string;
   readonly revision: string;
@@ -44,6 +59,17 @@ export type InstructionRetrieval =
       readonly failure: InstructionFailure;
       readonly instructionId: string;
     };
+
+export function requiredInstructionIds(input: {
+  readonly id: string;
+  readonly tools: readonly string[];
+}): readonly string[] {
+  const ids: string[] = [input.id, ...UNIVERSAL_INSTRUCTION_IDS];
+  if (input.tools.includes('browser-deterministic')) {
+    ids.push(...BROWSER_INSTRUCTION_IDS);
+  }
+  return ids;
+}
 
 /**
  * Canonical serialization: object keys sorted, no insignificant whitespace, one trailing LF.
@@ -74,6 +100,7 @@ export function assembleContext(input: {
     capabilityId: input.capabilityId,
     capabilityVersion: input.capabilityVersion,
     instructions: instructions.map((item) => ({
+      capabilityVersion: item.capabilityVersion,
       home: item.home,
       id: item.id,
       pointer: item.pointer,
@@ -84,7 +111,9 @@ export function assembleContext(input: {
 
 export function instructionCanonicalBody(record: InstructionRecord): string {
   return `${canonicalize({
+    audience: record.audience,
     capabilityId: record.capabilityId,
+    capabilityVersion: record.capabilityVersion,
     home: record.home,
     id: record.id,
     pointer: record.pointer,
@@ -96,50 +125,52 @@ export const CORE_INSTRUCTION_CATALOG: readonly InstructionRecord[] = [
   {
     id: 'PS-R',
     capabilityId: '*',
+    capabilityVersion: '*',
+    audience: 'browser',
     home: 'docs/rocket-core/reference/OPEN_ITEMS.md',
     pointer: 'PS-R, Open Items §1.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: 'ff6f65338706b3d311b513546f35271522fdaf2a27473381dc0a2ef51669e31a',
+    pin: '3fd494037075f38b2866edb27b916ffbdb513d3937df724ff671f8fbeae826ec',
   },
   {
     id: 'CA-0',
     capabilityId: '*',
+    capabilityVersion: '*',
+    audience: 'all',
     home: 'docs/rocket-core/reference/OPEN_ITEMS.md',
     pointer: 'CA-0, Open Items §1.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '4186d5412223d6416831e6cd412499bcb2b41d4b247d887796d2f65aa4611287',
-  },
-  {
-    id: 'BX-15',
-    capabilityId: '*',
-    home: 'docs/rocket-core/reference/BROWSER_CONTROLS.md',
-    pointer: 'BX-15, Browser Execution Controls §1.',
-    revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '8588c966c79e68d000a28cca138c30ba3f53bda97ee05c97f7dddfde8404de04',
+    pin: '174b852c6d6067dcb0c2abd964a47c9cd0a3a9ffd99227d70471e5b4b273a78f',
   },
   {
     id: 'synthetic-page-read',
     capabilityId: 'synthetic-page-read',
+    capabilityVersion: '1',
+    audience: 'all',
     home: 'packages/rocket-core/src/capability.ts',
     pointer: 'Capability synthetic-page-read instructions field in the code-defined registry.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '9aba8e4fc9401de42243c73c09bc446eeb52fe3efd73903a8f95e89378391f32',
+    pin: 'efdb24b9fd570185ee0edc9dc49586dbfb9966f4be431697237692a3b016d239',
   },
   {
     id: 'report',
     capabilityId: 'report',
+    capabilityVersion: '1',
+    audience: 'all',
     home: 'packages/rocket-core/src/capability.ts',
     pointer: 'Capability report instructions field in the code-defined registry.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '203a726d0a64cd2e187f6e8249a080543ac34e8bb9d74f7e41ad7d08eb9b384b',
+    pin: '38c04f3909bc22d4744d0204c866d4434af89f6c035653e082dc0b1cd924c686',
   },
   {
     id: 'cancel',
     capabilityId: 'cancel',
+    capabilityVersion: '1',
+    audience: 'all',
     home: 'packages/rocket-core/src/capability.ts',
     pointer: 'Capability cancel instructions field in the code-defined registry.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: 'ee0b9c5fa3e64dd7a34b544425516995d6702ea828fccf7114124174742ff3ef',
+    pin: 'f1ec063a1658a77b4925a7f1a8baae3ff183107d69268cb44e4236110b29b1e7',
   },
 ];
 
@@ -149,8 +180,24 @@ function compareIds(left: string, right: string): number {
   return 0;
 }
 
-function applies(record: InstructionRecord, capabilityId: string): boolean {
-  return record.capabilityId === '*' || record.capabilityId === capabilityId;
+function applies(
+  record: InstructionRecord,
+  input: {
+    readonly capabilityId: string;
+    readonly capabilityVersion: string;
+    readonly browser: boolean;
+  },
+): boolean {
+  if (record.capabilityId !== '*' && record.capabilityId !== input.capabilityId) {
+    return false;
+  }
+  if (record.capabilityVersion !== '*' && record.capabilityVersion !== input.capabilityVersion) {
+    return false;
+  }
+  if (record.audience === 'browser' && !input.browser) {
+    return false;
+  }
+  return true;
 }
 
 function bodiesDiffer(left: InstructionRecord, right: InstructionRecord): boolean {
@@ -158,23 +205,34 @@ function bodiesDiffer(left: InstructionRecord, right: InstructionRecord): boolea
 }
 
 /**
- * Retrieve every applicable instruction for a capability id.
- * Missing, conflicting, ambiguous, stale, tampered, or unresolvable input escalates.
- * Multiple applicable instructions are returned together; that is not an error (EDD-35).
+ * Retrieve every applicable instruction for a capability id and version.
+ * A record pinned to another version does not apply. Missing, conflicting, ambiguous,
+ * stale, tampered, or unresolvable input escalates. Multiple applicable instructions
+ * are returned together; that is not an error (EDD-35).
  */
 export function retrieveInstructions(input: {
   readonly capabilityId: string;
+  readonly capabilityVersion: string;
+  readonly browser: boolean;
   readonly catalog: readonly InstructionRecord[];
   readonly knownCapabilityIds: readonly string[];
   readonly requiredIds: readonly string[];
   readonly digest: (canonicalBody: string) => string;
   readonly currentRevision: string;
 }): InstructionRetrieval {
-  if (input.capabilityId.trim() === '' || !input.knownCapabilityIds.includes(input.capabilityId)) {
-    return { outcome: 'escalated', failure: 'unresolvable', instructionId: input.capabilityId };
+  if (
+    input.capabilityId.trim() === '' ||
+    input.capabilityVersion.trim() === '' ||
+    !input.knownCapabilityIds.includes(input.capabilityId)
+  ) {
+    return {
+      outcome: 'escalated',
+      failure: 'unresolvable',
+      instructionId: input.capabilityId,
+    };
   }
 
-  const applicable = input.catalog.filter((record) => applies(record, input.capabilityId));
+  const applicable = input.catalog.filter((record) => applies(record, input));
   for (const record of applicable) {
     if (record.home.trim() === '' || record.pointer.trim() === '') {
       return { outcome: 'escalated', failure: 'unresolvable', instructionId: record.id };
@@ -227,6 +285,7 @@ export function retrieveInstructions(input: {
     instructions.push({
       id: record.id,
       capabilityId: record.capabilityId,
+      capabilityVersion: record.capabilityVersion,
       home: record.home,
       pointer: record.pointer,
       revision: record.revision,
@@ -238,7 +297,9 @@ export function retrieveInstructions(input: {
     instructions,
     canonical: `${canonicalize({
       capabilityId: input.capabilityId,
+      capabilityVersion: input.capabilityVersion,
       instructions: instructions.map((item) => ({
+        capabilityVersion: item.capabilityVersion,
         home: item.home,
         id: item.id,
         pointer: item.pointer,

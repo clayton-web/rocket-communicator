@@ -112,6 +112,36 @@ describe('coordinator integration', () => {
     expect(audits.some((row) => row.note.includes('assembled-context'))).toBe(true);
   });
 
+  async function expectRefusalRecord(idempotencyKey: string, outcomeKind: string, steps: number) {
+    const request = await db.prisma.coreRequest.findFirst({
+      where: { organizationId: owner.organizationId, idempotencyKey },
+    });
+    expect(request?.status).toBe('failed');
+    const execution = await db.prisma.coreExecution.findFirst({
+      where: { requestId: request?.id ?? '' },
+    });
+    expect(execution?.status).toBe('failed');
+    expect(execution?.outcomeKind).toBe(outcomeKind);
+    expect(execution?.verificationReference).toBeNull();
+    const usage = await db.prisma.coreUsageRecord.findMany({
+      where: { executionId: execution?.id ?? '' },
+    });
+    const byKind = new Map(usage.map((row) => [row.kind, row]));
+    expect([...byKind.keys()].sort()).toEqual(['browser_seconds', 'cost', 'steps', 'tokens']);
+    expect(byKind.get('steps')?.quantity).toBe(steps);
+    expect(byKind.get('steps')?.measurementClass).toBe('estimated');
+    expect(byKind.get('browser_seconds')?.measurementClass).toBe('estimated');
+    if (steps === 0) {
+      expect(byKind.get('browser_seconds')?.quantity).toBe(0);
+    }
+    expect(byKind.get('tokens')?.measurementClass).toBe('unavailable');
+    expect(byKind.get('tokens')?.quantity).toBeNull();
+    expect(byKind.get('cost')?.measurementClass).toBe('unavailable');
+    expect(byKind.get('cost')?.quantity).toBeNull();
+    expect(byKind.get('cost')?.costAmount).toBeNull();
+    expect(byKind.get('cost')?.quantity).not.toBe(0);
+  }
+
   it('does not complete from an executor claim when the verifier result is missing', async () => {
     const result = await performTurn(
       {
@@ -148,6 +178,8 @@ describe('coordinator integration', () => {
     );
     expect(result.status).toBe('failed');
     expect(result.outcomeKind).toBe('read_back_mismatch');
+    expect(result.history.items.map((item) => item.id)).toContain(result.requestId);
+    await expectRefusalRecord('coord-mis-001', 'read_back_mismatch', 3);
   });
 
   it('stops an off-allowlist target, a consequential action, and a budget breach before the executor', async () => {
@@ -164,6 +196,8 @@ describe('coordinator integration', () => {
     );
     expect(off.status).toBe('failed');
     expect(off.outcomeKind).toBe('origin_denied');
+    expect(off.history.items.map((item) => item.id)).toContain(off.requestId);
+    await expectRefusalRecord('coord-off-0001', 'origin_denied', 0);
 
     const consequential: AgentCapability = {
       ...SYNTHETIC_PAGE_READ_CAPABILITY,
@@ -181,6 +215,7 @@ describe('coordinator integration', () => {
     );
     expect(approval.status).toBe('failed');
     expect(approval.outcomeKind).toBe('approval_required');
+    await expectRefusalRecord('coord-con-0001', 'approval_required', 0);
 
     const tight: AgentCapability = {
       ...SYNTHETIC_PAGE_READ_CAPABILITY,
@@ -199,11 +234,29 @@ describe('coordinator integration', () => {
     expect(breach.status).toBe('failed');
     expect(breach.outcomeKind).toBe('budget_breach');
     expect(execute).not.toHaveBeenCalled();
+    await expectRefusalRecord('coord-bud-0001', 'budget_breach', 0);
 
     const usage = await db.prisma.coreUsageRecord.findMany({
       where: { organizationId: owner.organizationId },
     });
     expect(usage.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it('records history and unavailable cost when the capability is unknown', async () => {
+    const result = await performTurn(
+      {
+        organizationId: owner.organizationId,
+        actorId: owner.actorId,
+        idempotencyKey: 'coord-unk-0001',
+        kind: 'run',
+        targetUrl: 'http://127.0.0.1:9/ok',
+      },
+      { db: db.prisma, registry: [] },
+    );
+    expect(result.status).toBe('failed');
+    expect(result.outcomeKind).toBe('unknown');
+    expect(result.history.items.map((item) => item.id)).toContain(result.requestId);
+    await expectRefusalRecord('coord-unk-0001', 'unknown', 0);
   });
 
   it('keeps the canonical decision byte-identical across three runs', async () => {

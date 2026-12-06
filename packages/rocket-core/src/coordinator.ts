@@ -6,9 +6,9 @@ import {
 import {
   CORE_INSTRUCTION_CATALOG,
   CURRENT_INSTRUCTION_REVISION,
-  STANDING_INSTRUCTION_IDS,
   assembleContext,
   canonicalize,
+  requiredInstructionIds,
   retrieveInstructions,
   type InstructionRecord,
 } from './instructions.js';
@@ -176,9 +176,11 @@ export async function coordinate(
   const capability = selected.capability;
   const retrieval = retrieveInstructions({
     capabilityId: capability.id,
+    capabilityVersion: capability.version,
+    browser: capability.tools.includes('browser-deterministic'),
     catalog,
     knownCapabilityIds,
-    requiredIds: [capability.id, ...STANDING_INSTRUCTION_IDS],
+    requiredIds: requiredInstructionIds(capability),
     digest: ports.digest,
     currentRevision: CURRENT_INSTRUCTION_REVISION,
   });
