@@ -5,6 +5,7 @@ import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { logOperationalFailure } from '@/lib/observability/failure';
 import { getCorrelationId } from '@/lib/observability/request-context';
 
 const importTracedRuntime = new Function('specifier', 'return import(specifier)') as (
@@ -157,6 +158,50 @@ export interface TurnPorts {
 function withContext(note: string, decision: CoordinatorResult): string {
   if (!decision.contextDigest) return note;
   return `${note} assembled-context ${decision.contextDigest}`;
+}
+
+async function settleInterruptedRun(
+  db: DbClient,
+  runtime: Pick<
+    Awaited<ReturnType<typeof coreRuntime>>,
+    'createCoreAuditEvent' | 'markCoreRequestStatus'
+  >,
+  input: {
+    organizationId: string;
+    actorId: string;
+    requestId: string;
+    executionId: string | null;
+    correlationId: string | null;
+  },
+): Promise<void> {
+  try {
+    const settled = await runtime.markCoreRequestStatus(
+      db,
+      input.organizationId,
+      input.requestId,
+      'outcome_uncertain',
+      { onlyIfCurrentStatus: 'running' },
+    );
+    if (settled.status !== 'outcome_uncertain') {
+      return;
+    }
+    await runtime.createCoreAuditEvent(db, {
+      organizationId: input.organizationId,
+      actorKind: 'system',
+      ownerId: input.actorId,
+      action: 'execution_interrupted',
+      outcome: 'outcome_uncertain',
+      requestId: input.requestId,
+      executionId: input.executionId,
+      correlationId: input.correlationId,
+      note: 'The run ended with an unexpected error before its outcome was recorded. The outcome is uncertain.',
+    });
+  } catch (recoveryError) {
+    logOperationalFailure(recoveryError, {
+      operation: 'core.turn.interrupted_run_recovery',
+      force: true,
+    });
+  }
 }
 
 async function recordSelectionRefusal(
@@ -398,109 +443,126 @@ export async function performTurn(
   }
 
   await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
-  const startedAt = new Date();
-  const runDecision = await coordinate(
-    {
+  let executionId: string | null = null;
+  try {
+    const startedAt = new Date();
+    const runDecision = await coordinate(
+      {
+        capabilityId: selected.capability.id,
+        capabilityVersion: selected.capability.version,
+        targetUrl: command.targetUrl ?? null,
+        coreEnabled: true,
+        projected: {
+          steps: 1,
+          aiTokens: 0,
+          durationMs: 0,
+          retries: 0,
+          estimatedCostUsd: 0,
+        },
+        ...(options?.registry ? { registry: options.registry } : {}),
+      },
+      {
+        digest: sha256Hex,
+        execute: options?.execute ?? executeSyntheticPage,
+        verify: options?.verify ?? ((input) => verifySyntheticPage(input)),
+      },
+    );
+
+    const execution = await createCoreExecution(db, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-deterministic',
+      engine: runDecision.executorInvoked ? 'playwright-core' : 'none',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+    });
+    executionId = execution.id;
+
+    const durationMs = runDecision.run.durationMs;
+    const finished = await finishCoreExecution(db, {
+      organizationId: command.organizationId,
+      executionId: execution.id,
+      status: runDecision.coreStatus,
+      completedAt: new Date(),
+      durationMs,
+      outcomeKind: runDecision.outcomeKind,
+      verificationReference: runDecision.verificationReference,
+      errorClass: runDecision.errorClass,
+      stepCount: runDecision.run.steps,
+      attempt: runDecision.run.attempt,
+      isRetry: runDecision.run.isRetry,
+    });
+    const usage = buildUsageRows({
+      requestId: created.record.id,
       capabilityId: selected.capability.id,
       capabilityVersion: selected.capability.version,
-      targetUrl: command.targetUrl ?? null,
-      coreEnabled: true,
-      projected: {
-        steps: 1,
-        aiTokens: 0,
-        durationMs: 0,
-        retries: 0,
-        estimatedCostUsd: 0,
-      },
-      ...(options?.registry ? { registry: options.registry } : {}),
-    },
-    {
-      digest: sha256Hex,
-      execute: options?.execute ?? executeSyntheticPage,
-      verify: options?.verify ?? ((input) => verifySyntheticPage(input)),
-    },
-  );
-
-  const execution = await createCoreExecution(db, {
-    requestId: created.record.id,
-    organizationId: command.organizationId,
-    method: 'browser-deterministic',
-    engine: runDecision.executorInvoked ? 'playwright-core' : 'none',
-    status: 'running',
-    attempt: 1,
-    isRetry: false,
-    startedAt,
-  });
-
-  const durationMs = runDecision.run.durationMs;
-  const finished = await finishCoreExecution(db, {
-    organizationId: command.organizationId,
-    executionId: execution.id,
-    status: runDecision.coreStatus,
-    completedAt: new Date(),
-    durationMs,
-    outcomeKind: runDecision.outcomeKind,
-    verificationReference: runDecision.verificationReference,
-    errorClass: runDecision.errorClass,
-    stepCount: runDecision.run.steps,
-    attempt: runDecision.run.attempt,
-    isRetry: runDecision.run.isRetry,
-  });
-  const usage = buildUsageRows({
-    requestId: created.record.id,
-    capabilityId: selected.capability.id,
-    capabilityVersion: selected.capability.version,
-    organizationId: command.organizationId,
-    actorId: command.actorId,
-    durationMs,
-    steps: runDecision.run.steps,
-  });
-  await createCoreUsageRecords(
-    db,
-    usage.map((row) => ({
+      organizationId: command.organizationId,
+      actorId: command.actorId,
+      durationMs,
+      steps: runDecision.run.steps,
+    });
+    await createCoreUsageRecords(
+      db,
+      usage.map((row) => ({
+        executionId: finished.id,
+        organizationId: row.organizationId,
+        kind: row.kind,
+        quantity: row.quantity,
+        unit: row.unit,
+        costAmount: row.costAmount,
+        currency: row.currency,
+        pricingVersion: row.pricingVersion,
+        measurementClass: row.measurementClass,
+      })),
+    );
+    await markCoreRequestStatus(
+      db,
+      command.organizationId,
+      created.record.id,
+      runDecision.coreStatus,
+    );
+    await createCoreAuditEvent(db, {
+      organizationId: command.organizationId,
+      actorKind: 'system',
+      ownerId: command.actorId,
+      action:
+        runDecision.outcomeKind === 'injection_suspected'
+          ? 'injection_suspected'
+          : 'execution_finished',
+      outcome: runDecision.coreStatus,
+      requestId: created.record.id,
       executionId: finished.id,
-      organizationId: row.organizationId,
-      kind: row.kind,
-      quantity: row.quantity,
-      unit: row.unit,
-      costAmount: row.costAmount,
-      currency: row.currency,
-      pricingVersion: row.pricingVersion,
-      measurementClass: row.measurementClass,
-    })),
-  );
-  await markCoreRequestStatus(
-    db,
-    command.organizationId,
-    created.record.id,
-    runDecision.coreStatus,
-  );
-  await createCoreAuditEvent(db, {
-    organizationId: command.organizationId,
-    actorKind: 'system',
-    ownerId: command.actorId,
-    action:
-      runDecision.outcomeKind === 'injection_suspected'
-        ? 'injection_suspected'
-        : 'execution_finished',
-    outcome: runDecision.coreStatus,
-    requestId: created.record.id,
-    executionId: finished.id,
-    correlationId,
-    note: withContext(
-      runDecision.executorInvoked
-        ? runDecision.outcomeKind === 'injection_suspected'
-          ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
-          : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
-        : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
-      runDecision,
-    ),
-  });
+      correlationId,
+      note: withContext(
+        runDecision.executorInvoked
+          ? runDecision.outcomeKind === 'injection_suspected'
+            ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
+            : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
+          : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
+        runDecision,
+      ),
+    });
 
-  return present(db, command.organizationId, created.record.id, true, {
-    verificationReference: runDecision.verificationReference,
-    outcomeKind: runDecision.outcomeKind,
-  });
+    return present(db, command.organizationId, created.record.id, true, {
+      verificationReference: runDecision.verificationReference,
+      outcomeKind: runDecision.outcomeKind,
+    });
+  } catch (error) {
+    await settleInterruptedRun(
+      db,
+      { createCoreAuditEvent, markCoreRequestStatus },
+      {
+        organizationId: command.organizationId,
+        actorId: command.actorId,
+        requestId: created.record.id,
+        executionId,
+        correlationId,
+      },
+    );
+    throw error;
+  }
 }
 
 async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport> {
