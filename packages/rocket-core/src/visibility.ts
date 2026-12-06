@@ -24,6 +24,7 @@ export function deriveRunVisibility(input: {
   readonly startedAtMs: number | null;
   readonly maxDurationMs: number;
   readonly approval: ApprovalVisibility | null;
+  readonly consequentialExecuted?: boolean;
 }): RunVisibility {
   const terminalRequest =
     input.requestStatus === 'completed' ||
@@ -51,6 +52,38 @@ export function deriveRunVisibility(input: {
       waitingForApproval: false,
       unresolved: true,
       detail: 'expired or abandoned approval; unresolved, not terminated',
+      externalAction: 'unknown',
+    };
+  }
+
+  const executionOpen =
+    input.executionStatus === 'pending' ||
+    input.executionStatus === 'running' ||
+    input.executionStatus === 'awaiting_approval';
+  if (terminalRequest && (input.executionStatus === null || executionOpen)) {
+    return {
+      waitingForApproval: false,
+      unresolved: true,
+      detail: 'nonterminal execution under a terminal request; unresolved, not terminated',
+      externalAction: 'unknown',
+    };
+  }
+  if (input.requestStatus === 'running' && input.executionStatus === null) {
+    return {
+      waitingForApproval: false,
+      unresolved: true,
+      detail: 'running request without an execution record; unresolved, not terminated',
+      externalAction: 'unknown',
+    };
+  }
+  if (
+    input.consequentialExecuted &&
+    (input.requestStatus === 'failed' || input.executionStatus === 'failed')
+  ) {
+    return {
+      waitingForApproval: false,
+      unresolved: true,
+      detail: 'consequential action ran; external action unknown',
       externalAction: 'unknown',
     };
   }

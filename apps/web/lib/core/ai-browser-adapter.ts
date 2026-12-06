@@ -22,6 +22,8 @@ export interface BrowserSession {
   observe(): Promise<BrowserObservation>;
   act(action: PlannerAction): Promise<void>;
   close(): Promise<void>;
+  /** Trusted fixture outcome. Not read from page-controlled attributes. */
+  trustedOutcome?: () => string | null;
 }
 
 export interface StepRecord {

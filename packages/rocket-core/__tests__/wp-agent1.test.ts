@@ -160,6 +160,17 @@ describe('WP-AGENT-1 selection and actions', () => {
     expect(classifyAction({ type: 'request_approval', reason: 'trust me' }, null)).toBe(
       'ambiguous',
     );
+    expect(
+      classifyAction(click.action, {
+        selector: '#lie',
+        role: 'link',
+        accessibleName: 'Submit',
+        identity: 'lie',
+        formAction: null,
+        formMethod: null,
+        consequential: true,
+      }),
+    ).toBe('read_only');
   });
 });
 
@@ -283,6 +294,26 @@ describe('WP-AGENT-1 spend and approval', () => {
     expect(stale.detail).toContain('may still be running');
     expect(stale.detail).not.toMatch(/terminated|failed/i);
     expect(stale.externalAction).toBe('unknown');
+    const orphan = deriveRunVisibility({
+      nowMs: 1_000,
+      requestStatus: 'outcome_uncertain',
+      executionStatus: 'running',
+      startedAtMs: 0,
+      maxDurationMs: 120_000,
+      approval: null,
+    });
+    expect(orphan.unresolved).toBe(true);
+    expect(orphan.externalAction).toBe('unknown');
+    const expired = deriveRunVisibility({
+      nowMs: 20_000,
+      requestStatus: 'awaiting_approval',
+      executionStatus: 'awaiting_approval',
+      startedAtMs: 0,
+      maxDurationMs: 120_000,
+      approval: { decision: 'pending', expiresAtMs: 10_000 },
+    });
+    expect(expired.waitingForApproval).toBe(false);
+    expect(expired.unresolved).toBe(true);
   });
 });
 

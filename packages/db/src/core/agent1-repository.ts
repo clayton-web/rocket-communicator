@@ -170,6 +170,8 @@ export interface SettleCoreSpendInput {
     outputTokens: number;
     calculatedUsd: number;
     pricingVersion: string;
+    /** provider: the model reported these tokens. estimated: a local bound, not a provider report. */
+    source: 'provider' | 'estimated';
   } | null;
 }
 
@@ -188,22 +190,46 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
       return { row, transitioned: false as const };
     }
     if (input.usage === null) {
-      const updated = await tx.coreUsageRecord.update({
-        where: { id: row.id },
+      const claimed = await tx.coreUsageRecord.updateMany({
+        where: { id: row.id, commitmentState: 'outstanding' },
         data: { commitmentState: 'uncertain', measurementClass: 'unavailable' },
       });
-      return { row: updated, transitioned: true as const };
+      if (claimed.count !== 1) {
+        const current = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
+        return { row: current ?? row, transitioned: false as const };
+      }
+      const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
+      return { row: updated ?? row, transitioned: true as const };
     }
-    const reserved = row.costAmount ?? 0;
-    const amount = Math.max(reserved, input.usage.calculatedUsd);
-    const updated = await tx.coreUsageRecord.update({
-      where: { id: row.id },
+    const claimed = await tx.coreUsageRecord.updateMany({
+      where: { id: row.id, commitmentState: 'outstanding' },
       data: {
         commitmentState: 'settled',
-        costAmount: amount,
-        measurementClass: 'calculated',
+        measurementClass: 'estimated',
         pricingVersion: input.usage.pricingVersion,
         currency: 'USD',
+      },
+    });
+    if (claimed.count !== 1) {
+      const current = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
+      return { row: current ?? row, transitioned: false as const };
+    }
+    const tokenClass = input.usage.source === 'provider' ? 'provider_reported' : 'estimated';
+    await tx.coreUsageRecord.create({
+      data: {
+        id: newId('cu'),
+        executionId: input.executionId,
+        organizationId: input.organizationId,
+        kind: 'calculated_cost',
+        quantity: null,
+        unit: 'usd',
+        costAmount: input.usage.calculatedUsd,
+        currency: 'USD',
+        pricingVersion: input.usage.pricingVersion,
+        measurementClass: 'calculated',
+        commitmentState: null,
+        callSequence: null,
+        callClass: null,
       },
     });
     await tx.coreUsageRecord.create({
@@ -217,7 +243,8 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
         costAmount: null,
         currency: null,
         pricingVersion: input.usage.pricingVersion,
-        measurementClass: 'provider_reported',
+        measurementClass: tokenClass,
+        commitmentState: null,
       },
     });
     await tx.coreUsageRecord.create({
@@ -231,10 +258,12 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
         costAmount: null,
         currency: null,
         pricingVersion: input.usage.pricingVersion,
-        measurementClass: 'provider_reported',
+        measurementClass: tokenClass,
+        commitmentState: null,
       },
     });
-    return { row: updated, transitioned: true as const };
+    const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
+    return { row: updated ?? row, transitioned: true as const };
   });
 }
 
@@ -447,27 +476,95 @@ export async function rejectCoreApproval(
 
 export async function findPendingApproval(db: CoreDb, organizationId: string, requestId: string) {
   return db.coreApproval.findFirst({
-    where: { organizationId, requestId, decision: 'pending' },
+    where: {
+      organizationId,
+      requestId,
+      decision: 'pending',
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+}
+
+export async function findLatestCoreApproval(
+  db: CoreDb,
+  organizationId: string,
+  requestId: string,
+) {
+  return db.coreApproval.findFirst({
+    where: { organizationId, requestId },
     orderBy: { createdAt: 'desc' },
   });
 }
 
 export async function summarizeCoreSpend(db: CoreDb, organizationId: string, executionId: string) {
   const rows = await db.coreUsageRecord.findMany({
-    where: { organizationId, executionId, commitmentState: { not: null } },
-    select: { commitmentState: true, costAmount: true },
+    where: { organizationId, executionId },
+    select: { kind: true, commitmentState: true, costAmount: true, measurementClass: true },
   });
   let committed = 0;
   let calculated = 0;
   for (const row of rows) {
-    if (row.commitmentState === 'settled') calculated += row.costAmount ?? 0;
-    else if (row.commitmentState === 'outstanding' || row.commitmentState === 'uncertain') {
-      committed += row.costAmount ?? 0;
+    if (row.kind === 'ai_cost_commitment') {
+      if (
+        row.commitmentState === 'outstanding' ||
+        row.commitmentState === 'uncertain' ||
+        row.commitmentState === 'settled'
+      ) {
+        committed += row.costAmount ?? 0;
+      }
+    } else if (row.measurementClass === 'calculated') {
+      calculated += row.costAmount ?? 0;
     }
   }
   const measurementClass =
     calculated > 0 ? 'calculated' : committed > 0 ? 'estimated' : 'unavailable';
   return { committed, calculated, measurementClass };
+}
+
+/** Cancel closes the request, a still-open execution, and a pending approval together. */
+export async function closeCancelledRun(
+  db: DbClient,
+  input: { organizationId: string; requestId: string; now: Date },
+) {
+  return db.$transaction(async (tx) => {
+    const request = await tx.coreRequest.findFirst({
+      where: { id: input.requestId, organizationId: input.organizationId },
+    });
+    if (!request || !['pending', 'running', 'awaiting_approval'].includes(request.status)) {
+      return { closed: false as const };
+    }
+    await tx.coreRequest.updateMany({
+      where: {
+        id: request.id,
+        organizationId: input.organizationId,
+        status: request.status,
+      },
+      data: { status: 'cancelled' },
+    });
+    await tx.coreExecution.updateMany({
+      where: {
+        requestId: request.id,
+        organizationId: input.organizationId,
+        status: { in: ['running', 'awaiting_approval', 'pending'] },
+      },
+      data: {
+        status: 'cancelled',
+        completedAt: input.now,
+        outcomeKind: 'cancelled',
+        errorClass: 'cancelled',
+      },
+    });
+    await tx.coreApproval.updateMany({
+      where: {
+        requestId: request.id,
+        organizationId: input.organizationId,
+        decision: 'pending',
+      },
+      data: { decision: 'rejected', decidedAt: input.now },
+    });
+    return { closed: true as const };
+  });
 }
 
 export async function listCoreStepNotes(db: CoreDb, organizationId: string, executionId: string) {

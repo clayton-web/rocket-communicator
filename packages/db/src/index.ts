@@ -512,8 +512,10 @@ export {
 } from './core/core-repository.js';
 
 export {
+  closeCancelledRun,
   consumeCoreApproval,
   createCoreApproval,
+  findLatestCoreApproval,
   findPendingApproval,
   getCoreApproval,
   invalidateCoreApproval,

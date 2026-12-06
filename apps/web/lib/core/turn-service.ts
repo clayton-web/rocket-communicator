@@ -29,9 +29,11 @@ import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
 import {
+  AI_BROWSER_BUDGET,
   buildCoreReport,
   buildUsageRows,
   coordinate,
+  deriveRunVisibility,
   type AgentCapability,
   type CoreReport,
   type CoordinatorResult,
@@ -76,6 +78,12 @@ export interface TurnPresentation {
     actionHash: string;
   } | null;
   spend?: { committed: number; calculated: number; measurementClass: string } | null;
+  visibility: {
+    waitingForApproval: boolean;
+    unresolved: boolean;
+    detail: string | null;
+    externalAction: 'unknown' | 'none_recorded' | 'recorded';
+  };
   history: {
     items: Array<{ id: string; status: string; workflowId: string; createdAt: string }>;
     nextCursor: CoreHistoryCursor | null;
@@ -137,6 +145,21 @@ async function present(
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
   const request = await getCoreRequest(db, organizationId, requestId);
   const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+  const approval =
+    request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
+      ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
+      : null;
+  const visibility = deriveRunVisibility({
+    nowMs: Date.now(),
+    requestStatus: request.status as CoreStatus,
+    executionStatus: (execution?.status as CoreStatus | undefined) ?? null,
+    startedAtMs: execution?.startedAt ? execution.startedAt.getTime() : null,
+    maxDurationMs: AI_BROWSER_BUDGET.maxDurationMs,
+    approval: approval
+      ? { decision: approval.decision, expiresAtMs: approval.expiresAt.getTime() }
+      : null,
+    consequentialExecuted: approval?.decision === 'approved',
+  });
   const base = {
     requestId: request.id,
     status: request.status as CoreStatus,
@@ -149,15 +172,15 @@ async function present(
     isRetry: execution?.isRetry ?? false,
     attempt: execution?.attempt ?? null,
     result,
+    visibility,
     history: await historyFor(db, organizationId),
   };
-  if (request.status !== 'awaiting_approval' && request.workflowId !== 'synthetic-ai-browse') {
+  if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
     return base;
   }
-  const pending =
-    request.status === 'awaiting_approval'
-      ? await (await loadCoreIndex()).findPendingApproval(db, organizationId, requestId)
-      : null;
+  const pending = visibility.waitingForApproval
+    ? await (await loadCoreIndex()).findPendingApproval(db, organizationId, requestId)
+    : null;
   const spend = execution
     ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
     : null;
@@ -208,7 +231,7 @@ async function settleInterruptedRun(
   db: DbClient,
   runtime: Pick<
     Awaited<ReturnType<typeof coreRuntime>>,
-    'createCoreAuditEvent' | 'markCoreRequestStatus'
+    'createCoreAuditEvent' | 'finishCoreExecution' | 'markCoreRequestStatus'
   >,
   input: {
     organizationId: string;
@@ -228,6 +251,21 @@ async function settleInterruptedRun(
     );
     if (settled.status !== 'outcome_uncertain') {
       return;
+    }
+    if (input.executionId) {
+      await runtime.finishCoreExecution(db, {
+        organizationId: input.organizationId,
+        executionId: input.executionId,
+        status: 'outcome_uncertain',
+        completedAt: new Date(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'interrupted',
+        stepCount: 0,
+        attempt: 1,
+        isRetry: false,
+      });
     }
     await runtime.createCoreAuditEvent(db, {
       organizationId: input.organizationId,
@@ -479,9 +517,12 @@ export async function performTurn(
     if (command.kind === 'cancel') {
       if (decision.coreStatus === 'completed' && command.parentRequestId) {
         try {
-          const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-          await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled', {
-            onlyIfCurrentStatusIn: ['pending', 'running', 'awaiting_approval'],
+          await (
+            await loadCoreIndex()
+          ).closeCancelledRun(db, {
+            organizationId: command.organizationId,
+            requestId: command.parentRequestId,
+            now: new Date(),
           });
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
@@ -628,7 +669,7 @@ export async function performTurn(
   } catch (error) {
     await settleInterruptedRun(
       db,
-      { createCoreAuditEvent, markCoreRequestStatus },
+      { createCoreAuditEvent, finishCoreExecution, markCoreRequestStatus },
       {
         organizationId: command.organizationId,
         actorId: command.actorId,
@@ -666,6 +707,7 @@ async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport
       quantity: row.quantity,
       costAmount: row.costAmount,
       measurementClass: row.measurementClass as CoreReport['measurementClasses'][number],
+      commitmentState: row.commitmentState,
     })),
   });
 }

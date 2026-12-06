@@ -15,6 +15,7 @@ export interface ReportUsageRow {
   quantity: number | null;
   costAmount: number | null;
   measurementClass: MeasurementClass;
+  commitmentState?: string | null;
 }
 
 export interface CoreReport {
@@ -27,6 +28,8 @@ export interface CoreReport {
   tokens: string;
   tokenDetail: string;
   cost: 'n/a' | { amount: number; label: 'calculated' };
+  /** Conservative commitments. Not added into calculated cost. */
+  commitments: { outstanding: number; uncertain: number; settledEstimated: number };
   /** Calculated cost divided by verified_read_back rows. Null when either side is missing. */
   costPerVerifiedSuccess: number | null;
   elapsedMs: number;
@@ -99,6 +102,9 @@ export function buildCoreReport(input: {
   let missingDataCount = 0;
   let calculated = 0;
   let sawCalculated = false;
+  let outstanding = 0;
+  let uncertain = 0;
+  let settledEstimated = 0;
   let providerTokens: number | null = null;
   for (const row of input.usage) {
     classes.add(row.measurementClass);
@@ -108,7 +114,11 @@ export function buildCoreReport(input: {
     ) {
       missingDataCount += 1;
     }
-    if (row.measurementClass === 'calculated' && row.costAmount !== null) {
+    if (row.kind === 'ai_cost_commitment' && row.costAmount !== null) {
+      if (row.commitmentState === 'outstanding') outstanding += row.costAmount;
+      else if (row.commitmentState === 'uncertain') uncertain += row.costAmount;
+      else if (row.commitmentState === 'settled') settledEstimated += row.costAmount;
+    } else if (row.measurementClass === 'calculated' && row.costAmount !== null) {
       sawCalculated = true;
       calculated += row.costAmount;
     }
@@ -132,6 +142,7 @@ export function buildCoreReport(input: {
     tokens: providerTokens === null ? 'n/a' : String(providerTokens),
     tokenDetail: providerTokens === null ? 'n/a (deterministic)' : 'provider_reported',
     cost: sawCalculated ? { amount: calculated, label: 'calculated' } : 'n/a',
+    commitments: { outstanding, uncertain, settledEstimated },
     costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,
     elapsedMs,
     measurementClasses,

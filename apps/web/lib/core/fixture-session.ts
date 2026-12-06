@@ -37,10 +37,15 @@ export class FixtureWorld {
     this.buttonName = name;
   }
 
+  trustedOutcome(): string | null {
+    return this.pages.get('/done')?.verificationText ?? null;
+  }
+
   open(): BrowserSession {
     const world = this;
     return {
       origin: world.origin,
+      trustedOutcome: () => world.trustedOutcome(),
       async observe(): Promise<BrowserObservation> {
         const page = world.pages.get(world.path);
         const elements = (page?.elements ?? []).map((element) =>

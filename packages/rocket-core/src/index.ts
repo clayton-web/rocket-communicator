@@ -161,7 +161,7 @@ export {
 export {
   PLANNER_ACTION_TYPES,
   PROMPT_ASSEMBLY_VERSION,
-  S1_SOURCE_BASE,
+  implementationRevision,
   assemblePlannerPrompt,
   buildContextManifest,
   classifyAction,

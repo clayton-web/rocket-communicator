@@ -4,15 +4,11 @@ import { pathToFileURL } from 'node:url';
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 
 /**
- * Core persistence is loaded from the built package index by file URL.
- * A static or analyzable import from `@aicaa/db` does not survive the web server bundle.
- * Tests inject the module because Vitest cannot run that file-URL import.
+ * Core persistence loads the built package index by a runtime file URL.
+ * A static `@aicaa/db` specifier is not chunkable in the web server bundle.
+ * Tests inject the module; Vitest cannot evaluate that dynamic import.
  */
-const importByFileUrl = new Function('specifier', 'return import(specifier)') as (
-  specifier: string,
-) => Promise<typeof import('@aicaa/db')>;
-
-export type CoreIndex = Awaited<ReturnType<typeof importByFileUrl>>;
+export type CoreIndex = typeof import('@aicaa/db');
 
 let loaded: Promise<CoreIndex> | undefined;
 let injected: CoreIndex | undefined;
@@ -24,8 +20,9 @@ export function setCoreIndexForTests(index: CoreIndex | null): void {
 
 export function loadCoreIndex(): Promise<CoreIndex> {
   if (injected) return Promise.resolve(injected);
-  loaded ??= importByFileUrl(
-    pathToFileURL(path.join(path.dirname(resolveTracedRuntimePath()), 'index.js')).href,
-  );
+  const specifier = pathToFileURL(
+    path.join(path.dirname(resolveTracedRuntimePath()), 'index.js'),
+  ).href;
+  loaded ??= import(specifier);
   return loaded;
 }

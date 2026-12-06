@@ -222,6 +222,7 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
           outputTokens: 10,
           calculatedUsd: 0.2,
           pricingVersion: 's1-mock',
+          source: 'estimated',
         },
       });
       expect(again.transitioned).toBe(false);

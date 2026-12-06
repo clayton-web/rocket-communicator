@@ -109,7 +109,8 @@ export function classifyAction(action: PlannerAction, element: PlannerElement | 
   if (action.type === 'finish' || action.type === 'read') return 'read_only';
   if (action.type === 'navigate') return 'read_only';
   if (!element) return 'ambiguous';
-  if (element.consequential) return 'consequential';
+  // A page attribute is not the security boundary. A click is consequential only
+  // when trusted fixture policy recognizes a submit button.
   if (element.role === 'button' && /submit/i.test(element.accessibleName)) return 'consequential';
   if (action.type === 'type' || action.type === 'select') return 'read_only';
   if (action.type === 'click') return 'read_only';
@@ -236,7 +237,15 @@ export interface ContextReferenceManifest {
   readonly ephemeralObservations: 'discarded';
 }
 
-export const S1_SOURCE_BASE = '6cacbe2b248ab441df2e766ee083dfb16eb411d4';
+/** Content revisions of the instructions actually supplied. Not a git commit. */
+export function implementationRevision(
+  instructions: readonly { readonly id: string; readonly revision: string }[],
+): string {
+  return [...instructions]
+    .map((item) => `${item.id}@${item.revision}`)
+    .sort()
+    .join(';');
+}
 
 export function buildContextManifest(input: {
   readonly capabilityId: string;
@@ -249,7 +258,7 @@ export function buildContextManifest(input: {
     promptAssemblyVersion: PROMPT_ASSEMBLY_VERSION,
     capabilityId: input.capabilityId,
     capabilityVersion: input.capabilityVersion,
-    sourceBase: S1_SOURCE_BASE,
+    sourceBase: implementationRevision(input.instructions),
     instructions: input.instructions.map((item) => ({
       id: item.id,
       revision: item.revision,
