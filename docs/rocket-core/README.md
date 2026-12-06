@@ -1,5 +1,7 @@
 # Rocket Core architecture set
 
+> Pinned to main `e7496600`. MASTER_ARCHITECTURE is the foundational authority, and the six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
+
 **Governing documents, in order:**
 
 1. [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md), issued 2026-11-28. Version-controlled source of truth (master document §39). Stored byte for byte. Do not reflow it.
@@ -15,7 +17,7 @@
 - **Level 3, on demand:** [audits/wp-gov-2/](audits/wp-gov-2/) (formatted once on add; originals hashed off-repo), [rulings/](rulings/) verbatim files and [rulings/transcript/](rulings/transcript/) (byte copies), this folder's historical records.
 - The governing documents below are unchanged.
 
-## Phase status
+## Phase status (historical)
 
 Historical, as of 2026-11-28. Current state: [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -92,7 +94,7 @@ Production baseline (0B, API verification accepted, UI preflight open): [PHASE0B
 
 Also: [ROCKET-DEV.md](ROCKET-DEV.md), [audits/REMINDER-TIMEZONE-AUDIT.md](audits/REMINDER-TIMEZONE-AUDIT.md), [evidence/production-pm.md](evidence/production-pm.md), [evidence/owner-person.md](evidence/owner-person.md), [ci/CI-REPAIR.md](ci/CI-REPAIR.md).
 
-## Evidence baseline
+## Evidence baseline (historical)
 
 | Repository                                    | Access                                                                      | Commit                                     |
 | --------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------ |

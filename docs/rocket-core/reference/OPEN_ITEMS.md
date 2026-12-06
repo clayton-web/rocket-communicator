@@ -1,6 +1,6 @@
 # Open Items (Level 2)
 
-> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. WP-GOV-2 Phase G draft.
+> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. Pinned to main `e7496600`.
 
 ## 1. Owner decisions (t5u §12; only those that need the owner)
 
@@ -23,13 +23,13 @@ Not owner decisions now: the kill-switch runbook (Q-31) is drafted for owner and
 
 ## 2. Formal amendments (t5u §3, §8, §11; minimum set; drafts in the Phase G package `AMENDMENTS.md`)
 
-| AM  | Record amended or added                               | Change in one line                                                                                                                                      | Carried by                                | Before                                 |
-| --- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------- |
-| 6   | Communicator decision on D162 + DATA_RETENTION update | Core instructions persist only as derived descriptions; retention per OD-4                                                                              | Milestone B WP                            | Live data                              |
-| 7   | ADR-014 clarification                                 | Applies to external property-related actions; property id bound and separately validated in generalized payloads; none required for unrelated workflows | Milestone D WP                            | First property-related external action |
-| 11  | Browser execution budgets (U-5/K5 scope note)         | U-5 stays for Stage 1 interpretation; browser budgets per execution plus global limits                                                                  | Milestone B WP (or earlier if AI is used) | Live AI-browser execution              |
-| 12  | `ROCKET-DEV.md` scope note                            | One read-only `dev.assignment.propose` capability; all other Rocket Dev exclusions stay (EDD-33)                                                        | WP-GOV-2-IMPL                             | WP-CC-1                                |
-| 13  | `reference/governance-rules.yaml` status              | Read-only rule index consumed by the Core Coordinator; changes are row 5 class; D165 relabelled manual verification (not CI-enforced)                   | WP-GOV-2-IMPL                             | WP-CC-1                                |
+| AM  | Record amended or added                               | Change in one line                                                                                                                                                                                   | Carried by                                | Before                                 |
+| --- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------- |
+| 6   | Communicator decision on D162 + DATA_RETENTION update | Core instructions persist only as derived descriptions; retention per OD-4                                                                                                                           | Milestone B WP                            | Live data                              |
+| 7   | ADR-014 clarification                                 | Applies to external property-related actions; property id bound and separately validated in generalized payloads; none required for unrelated workflows                                              | Milestone D WP                            | First property-related external action |
+| 11  | Browser execution budgets (U-5/K5 scope note)         | U-5 stays for Stage 1 interpretation; browser budgets per execution plus global limits                                                                                                               | Milestone B WP (or earlier if AI is used) | Live AI-browser execution              |
+| 12  | `ROCKET-DEV.md` scope note                            | One read-only `dev.assignment.propose` capability; all other Rocket Dev exclusions stay (EDD-33)                                                                                                     | WP-GOV-2-IMPL                             | WP-CC-1                                |
+| 13  | `reference/governance-rules.yaml` status              | Development-governance index (DD-5), distinct from the business-runtime instruction index (CORE_INSTRUCTION_CATALOG). Changes are row 5 class; D165 relabelled manual verification (not CI-enforced) | WP-GOV-2-IMPL                             | WP-CC-1                                |
 
 Register-only records (no amendment): MASTER §26–§29 sequencing superseded within scope (EDD-03, EDD-04; MASTER unchanged); PSS-13 stale-document correction.
 
@@ -40,7 +40,7 @@ Register-only records (no amendment): MASTER §26–§29 sequencing superseded w
 - Q-25 location of PROJECT_STATE: decided. In-repo, updated by human-accepted ordinary commits (EDD-36; t166u C11).
 - Q-30 remainder: whether the browser track sits inside Stage 1. Proposed: outside Stage 1, under its own milestones A–D.
 - Q-31 kill-switch levels and revocation runbook: before the secure live pilot.
-- BX-15 injection response: proposed; not in force. Applicability to synthetic pages is unresolved; WP-RC-A′ set only the synthetic-page injection stop (ACTIVE_DEVELOPMENT_PLAN §6 acceptance 5). Core does not retrieve BX-15.
+- BX-15 injection response: proposed; not in force. Applicability to synthetic pages is unresolved. The former synthetic-page injection stop is historical, in Git at `e7496600` (retired ACTIVE_DEVELOPMENT_PLAN §6). Core does not retrieve BX-15.
 
 ## 4. Question index (Phase F Q-ids)
 

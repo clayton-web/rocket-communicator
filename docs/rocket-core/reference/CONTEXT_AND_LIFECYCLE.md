@@ -1,20 +1,22 @@
 # Context, Lifecycle and Documentation Budgets (Level 2)
 
-> **Level 2.** Load to edit the Rocket Core docs, change a loading rule, or close a WP. Phase G draft (t7u efficiency directive, verbatim at `rulings/WP_GOV_2_EFFICIENCY_DIRECTIVE_VERBATIM.md` and `director/t7u_efficiency_directive_verbatim.md`; t5u EDD-02, EDD-28). This is a reference file, not a new master.
+> **Level 2.** Load to edit the Rocket Core docs, change a loading rule, or close a WP. Phase G draft (t7u efficiency directive, verbatim at `rulings/WP_GOV_2_EFFICIENCY_DIRECTIVE_VERBATIM.md` and `director/t7u_efficiency_directive_verbatim.md`; t5u EDD-02, EDD-28). Pinned to main `e7496600`. This is a reference file, not a new master.
 
 ## 1. One rule, one home
 
 Every binding rule has exactly one authoritative home:
 
-| Rule family                                        | Home                                                             |
-| -------------------------------------------------- | ---------------------------------------------------------------- |
-| Development authorization (rows 1–12)              | GOVERNANCE_AND_SECURITY §4                                       |
-| Runtime authorization (rows 13–18) and BX controls | `BROWSER_CONTROLS`                                               |
-| Standing-control text                              | `AUTHORIZATION_PROCEDURES` §1                                    |
-| Containment and risks                              | `CONTAINMENT_AND_RISKS`                                          |
-| Architecture constraints                           | ARCHITECTURE_GUIDE §2                                            |
-| Decisions                                          | the source ruling, ADR or D-number, indexed by DECISION_REGISTER |
-| Templates                                          | `TEMPLATES`                                                      |
+| Rule family                                        | Home                                                                  |
+| -------------------------------------------------- | --------------------------------------------------------------------- |
+| Development authorization (rows 1–12)              | GOVERNANCE_AND_SECURITY §4                                            |
+| Runtime authorization (rows 13–18) and BX controls | `BROWSER_CONTROLS`                                                    |
+| Standing-control text                              | `AUTHORIZATION_PROCEDURES` §1                                         |
+| Containment and risks                              | `CONTAINMENT_AND_RISKS`                                               |
+| Architecture constraints                           | ARCHITECTURE_GUIDE §2                                                 |
+| Decisions                                          | the source ruling, ADR or D-number, indexed by DECISION_REGISTER      |
+| Templates                                          | `TEMPLATES`                                                           |
+| Strategic direction (not effective policy)         | DECISION_REGISTER §2d                                                 |
+| Business-runtime instruction index                 | CORE_INSTRUCTION_CATALOG (`packages/rocket-core/src/instructions.ts`) |
 
 - **Other copies are pointers.** A copy anywhere else is a one-line pointer summary marked as such, or a citation.
 - **Changing a rule:** edit its home, then grep for its ID and update any pointer summary in the same change.

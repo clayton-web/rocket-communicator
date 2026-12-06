@@ -1,8 +1,10 @@
 # Templates (Level 2)
 
-> **Level 2.** Load to write a WP authorization request, a progress report, a WP transition summary or an escalation. Phase G draft. Templates cite standing rules by ID and do not restate them; the cited home controls. Fill every field. "n/a" needs a reason.
+> **Level 2.** Load to write a WP authorization request, a progress report, a WP transition summary or an escalation. Phase G draft. Pinned to main `e7496600`. Templates cite standing rules by ID and do not restate them; the cited home controls. Fill every field. "n/a" needs a reason.
 
 ## 1. WP authorization (owner; rows 3–4, PS-1–PS-4)
+
+First-principles questions and the anti-clutter test: DECISION_REGISTER §2d (strategic direction; not restated here).
 
 ```
 WP: <id> — <objective, one line>

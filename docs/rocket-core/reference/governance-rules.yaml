@@ -1,5 +1,5 @@
 # Minimal machine-readable governance index (Level 2; not loaded routinely).
-# Not a policy engine. Read-only rule index consumed by the Core Coordinator (EDD-35); changes are row 5 class (AM-13). Each entry points to the rule's single home.
+# Not a policy engine. Read-only development-governance index (DD-5, A1.4; EDD-35); changes are row 5 class (AM-13). Each entry points to the rule's single home.
 # enforcement: software = a system blocks it today | ai = an agent must interpret and apply it | human = needs a named person's authorization.
 version: 0.1
 pinned_main: d2c7f6db17b8352b99e7cb6c98d7accbabb982cc
