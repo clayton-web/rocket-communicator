@@ -112,7 +112,12 @@ describe('coordinator integration', () => {
     expect(audits.some((row) => row.note.includes('assembled-context'))).toBe(true);
   });
 
-  async function expectRefusalRecord(idempotencyKey: string, outcomeKind: string, steps: number) {
+  async function expectRefusalRecord(
+    idempotencyKey: string,
+    outcomeKind: string,
+    steps: number,
+    engine: 'none' | 'playwright-core',
+  ) {
     const request = await db.prisma.coreRequest.findFirst({
       where: { organizationId: owner.organizationId, idempotencyKey },
     });
@@ -123,6 +128,19 @@ describe('coordinator integration', () => {
     expect(execution?.status).toBe('failed');
     expect(execution?.outcomeKind).toBe(outcomeKind);
     expect(execution?.verificationReference).toBeNull();
+    expect(execution?.engine).toBe(engine);
+    const audits = await db.prisma.coreAuditEvent.findMany({
+      where: { requestId: request?.id ?? '' },
+    });
+    if (engine === 'none') {
+      expect(
+        audits.some((row) =>
+          row.note.includes(
+            `Coordinator refused before delegation: ${outcomeKind}. No browser was launched.`,
+          ),
+        ),
+      ).toBe(true);
+    }
     const usage = await db.prisma.coreUsageRecord.findMany({
       where: { executionId: execution?.id ?? '' },
     });
@@ -179,7 +197,7 @@ describe('coordinator integration', () => {
     expect(result.status).toBe('failed');
     expect(result.outcomeKind).toBe('read_back_mismatch');
     expect(result.history.items.map((item) => item.id)).toContain(result.requestId);
-    await expectRefusalRecord('coord-mis-001', 'read_back_mismatch', 3);
+    await expectRefusalRecord('coord-mis-001', 'read_back_mismatch', 3, 'playwright-core');
   });
 
   it('stops an off-allowlist target, a consequential action, and a budget breach before the executor', async () => {
@@ -197,7 +215,7 @@ describe('coordinator integration', () => {
     expect(off.status).toBe('failed');
     expect(off.outcomeKind).toBe('origin_denied');
     expect(off.history.items.map((item) => item.id)).toContain(off.requestId);
-    await expectRefusalRecord('coord-off-0001', 'origin_denied', 0);
+    await expectRefusalRecord('coord-off-0001', 'origin_denied', 0, 'none');
 
     const consequential: AgentCapability = {
       ...SYNTHETIC_PAGE_READ_CAPABILITY,
@@ -215,7 +233,7 @@ describe('coordinator integration', () => {
     );
     expect(approval.status).toBe('failed');
     expect(approval.outcomeKind).toBe('approval_required');
-    await expectRefusalRecord('coord-con-0001', 'approval_required', 0);
+    await expectRefusalRecord('coord-con-0001', 'approval_required', 0, 'none');
 
     const tight: AgentCapability = {
       ...SYNTHETIC_PAGE_READ_CAPABILITY,
@@ -234,7 +252,7 @@ describe('coordinator integration', () => {
     expect(breach.status).toBe('failed');
     expect(breach.outcomeKind).toBe('budget_breach');
     expect(execute).not.toHaveBeenCalled();
-    await expectRefusalRecord('coord-bud-0001', 'budget_breach', 0);
+    await expectRefusalRecord('coord-bud-0001', 'budget_breach', 0, 'none');
 
     const usage = await db.prisma.coreUsageRecord.findMany({
       where: { organizationId: owner.organizationId },
@@ -256,7 +274,7 @@ describe('coordinator integration', () => {
     expect(result.status).toBe('failed');
     expect(result.outcomeKind).toBe('unknown');
     expect(result.history.items.map((item) => item.id)).toContain(result.requestId);
-    await expectRefusalRecord('coord-unk-0001', 'unknown', 0);
+    await expectRefusalRecord('coord-unk-0001', 'unknown', 0, 'none');
   });
 
   it('keeps the canonical decision byte-identical across three runs', async () => {

@@ -246,7 +246,7 @@ async function recordSelectionRefusal(
     requestId: created.record.id,
     executionId: finished.id,
     correlationId,
-    note: `Coordinator refused at select: ${failure}. No browser was launched.`,
+    note: `Coordinator refused before delegation: ${failure}. No browser was launched.`,
   });
   return present(db, command.organizationId, created.record.id, true, {
     verificationReference: null,
@@ -399,17 +399,6 @@ export async function performTurn(
 
   await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
   const startedAt = new Date();
-  const execution = await createCoreExecution(db, {
-    requestId: created.record.id,
-    organizationId: command.organizationId,
-    method: 'browser-deterministic',
-    engine: 'playwright-core',
-    status: 'running',
-    attempt: 1,
-    isRetry: false,
-    startedAt,
-  });
-
   const runDecision = await coordinate(
     {
       capabilityId: selected.capability.id,
@@ -431,6 +420,17 @@ export async function performTurn(
       verify: options?.verify ?? ((input) => verifySyntheticPage(input)),
     },
   );
+
+  const execution = await createCoreExecution(db, {
+    requestId: created.record.id,
+    organizationId: command.organizationId,
+    method: 'browser-deterministic',
+    engine: runDecision.executorInvoked ? 'playwright-core' : 'none',
+    status: 'running',
+    attempt: 1,
+    isRetry: false,
+    startedAt,
+  });
 
   const durationMs = runDecision.run.durationMs;
   const finished = await finishCoreExecution(db, {
@@ -488,9 +488,11 @@ export async function performTurn(
     executionId: finished.id,
     correlationId,
     note: withContext(
-      runDecision.outcomeKind === 'injection_suspected'
-        ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
-        : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`,
+      runDecision.executorInvoked
+        ? runDecision.outcomeKind === 'injection_suspected'
+          ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
+          : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
+        : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
       runDecision,
     ),
   });

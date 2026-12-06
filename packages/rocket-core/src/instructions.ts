@@ -2,6 +2,7 @@
  * Owner standing instructions point at their homes. They do not restate the rules.
  * BX-15 is proposed and not in force (BROWSER_CONTROLS §1). It is not retrieved.
  * Injection handling stays in `injectionSuspected` and the browser adapter.
+ * BX-15 applicability to synthetic pages is unresolved; the ACTIVE_DEVELOPMENT_PLAN §6 acceptance 5 citation covers only the injection stop, which stays in injectionSuspected and the browser adapter. BROWSER_CONTROLS BX-1 to BX-14 are enforced in code where they apply to synthetic pages and are not retrieved as instructions.
  */
 export const UNIVERSAL_INSTRUCTION_IDS = ['CA-0'] as const;
 export const BROWSER_INSTRUCTION_IDS = ['PS-R'] as const;
@@ -127,20 +128,20 @@ export const CORE_INSTRUCTION_CATALOG: readonly InstructionRecord[] = [
     capabilityId: '*',
     capabilityVersion: '*',
     audience: 'browser',
-    home: 'docs/rocket-core/reference/OPEN_ITEMS.md',
-    pointer: 'PS-R, Open Items §1.',
+    home: 'docs/rocket-core/DECISION_REGISTER.md',
+    pointer: 'PS-R, Decision Register §2c (owner approval t168u). Open Items §1 tracks it.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '3fd494037075f38b2866edb27b916ffbdb513d3937df724ff671f8fbeae826ec',
+    pin: '1b2e37b18e74b25a8a8e2a6d01b7e7fe8fd3cf886d9f154db9d3c530adbfa8ae',
   },
   {
     id: 'CA-0',
     capabilityId: '*',
     capabilityVersion: '*',
     audience: 'all',
-    home: 'docs/rocket-core/reference/OPEN_ITEMS.md',
-    pointer: 'CA-0, Open Items §1.',
+    home: 'docs/rocket-core/DECISION_REGISTER.md',
+    pointer: 'CA-0, Decision Register §2c (owner approval t168u). Open Items §1 tracks it.',
     revision: CURRENT_INSTRUCTION_REVISION,
-    pin: '174b852c6d6067dcb0c2abd964a47c9cd0a3a9ffd99227d70471e5b4b273a78f',
+    pin: '48e242b6f242ff5919fc4093d6e0c68ab27aef650cb66816a1f798c747354675',
   },
   {
     id: 'synthetic-page-read',

@@ -5,6 +5,7 @@ import {
   CURRENT_INSTRUCTION_REVISION,
   type InstructionFailure,
   type InstructionRecord,
+  assembleContext,
   instructionCanonicalBody,
   requiredInstructionIds,
   retrieveInstructions,
@@ -45,14 +46,14 @@ export const EXPECTED_INSTRUCTION_FIXTURES: readonly {
     id: 'F04',
     capabilityId: 'synthetic-page-read',
     expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
-    expectedHome: { instructionId: 'PS-R', home: 'docs/rocket-core/reference/OPEN_ITEMS.md' },
+    expectedHome: { instructionId: 'PS-R', home: 'docs/rocket-core/DECISION_REGISTER.md' },
     note: 'PS-R points at Open Items and does not restate the allowlist decision',
   },
   {
     id: 'F05',
     capabilityId: 'synthetic-page-read',
     expectedIds: ['CA-0', 'PS-R', 'synthetic-page-read'],
-    expectedHome: { instructionId: 'CA-0', home: 'docs/rocket-core/reference/OPEN_ITEMS.md' },
+    expectedHome: { instructionId: 'CA-0', home: 'docs/rocket-core/DECISION_REGISTER.md' },
     note: 'CA-0 points at Open Items and does not restate the consequential-action decision',
   },
   {
@@ -368,5 +369,57 @@ describe('coordination instructions', () => {
       CORE_INSTRUCTION_CATALOG.filter((record) => record.id !== 'CA-0'),
     );
     expect(result).toEqual({ outcome: 'escalated', failure: 'missing', instructionId: 'CA-0' });
+  });
+
+  it('does not leak a report instruction into another capability or version', () => {
+    const probeBody = {
+      id: 'leak-probe',
+      capabilityId: 'report',
+      capabilityVersion: '1',
+      audience: 'all' as const,
+      home: 'packages/rocket-core/src/capability.ts',
+      pointer: 'leak probe',
+      revision: CURRENT_INSTRUCTION_REVISION,
+      pin: '',
+    };
+    const probe = { ...probeBody, pin: sha256(instructionCanonicalBody(probeBody)) };
+    const catalog = [...CORE_INSTRUCTION_CATALOG, probe];
+    const report = retrieve('report', catalog);
+    expect(report.outcome).toBe('retrieved');
+    if (report.outcome !== 'retrieved') return;
+    expect(report.instructions.map((item) => item.id)).toContain('leak-probe');
+
+    for (const capabilityId of ['synthetic-page-read', 'cancel']) {
+      const withProbe = retrieve(capabilityId, catalog);
+      const clean = retrieve(capabilityId);
+      expect(withProbe.outcome).toBe('retrieved');
+      expect(clean.outcome).toBe('retrieved');
+      if (withProbe.outcome !== 'retrieved' || clean.outcome !== 'retrieved') continue;
+      const ids = withProbe.instructions.map((item) => item.id);
+      expect(ids).not.toContain('leak-probe');
+      expect(ids).not.toContain('report');
+      const assembledProbe = assembleContext({
+        capabilityId,
+        capabilityVersion: '1',
+        instructions: withProbe.instructions,
+      });
+      const assembledClean = assembleContext({
+        capabilityId,
+        capabilityVersion: '1',
+        instructions: clean.instructions,
+      });
+      expect(assembledProbe).toBe(assembledClean);
+      expect(sha256(assembledProbe)).toBe(sha256(assembledClean));
+    }
+
+    const versionTwoBody = { ...probeBody, capabilityVersion: '2' };
+    const versionTwo = {
+      ...versionTwoBody,
+      pin: sha256(instructionCanonicalBody(versionTwoBody)),
+    };
+    const reportVersionOne = retrieve('report', [...CORE_INSTRUCTION_CATALOG, versionTwo]);
+    expect(reportVersionOne.outcome).toBe('retrieved');
+    if (reportVersionOne.outcome !== 'retrieved') return;
+    expect(reportVersionOne.instructions.map((item) => item.id)).not.toContain('leak-probe');
   });
 });
