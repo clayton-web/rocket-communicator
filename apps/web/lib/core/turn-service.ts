@@ -1,7 +1,8 @@
 import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
-import { findPendingApproval, summarizeCoreSpend } from '@aicaa/db';
+
+import { loadCoreIndex } from './core-db';
 
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
@@ -155,9 +156,11 @@ async function present(
   }
   const pending =
     request.status === 'awaiting_approval'
-      ? await findPendingApproval(db, organizationId, requestId)
+      ? await (await loadCoreIndex()).findPendingApproval(db, organizationId, requestId)
       : null;
-  const spend = execution ? await summarizeCoreSpend(db, organizationId, execution.id) : null;
+  const spend = execution
+    ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
+    : null;
   return {
     ...base,
     ...(pending

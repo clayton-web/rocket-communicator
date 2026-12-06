@@ -180,13 +180,16 @@ fun CoreChatScreen(
 private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
         val waiting = result.value.status == "awaiting_approval"
-        val uncertain = result.value.status == "outcome_uncertain" || result.value.status == "cancelled"
+        val uncertain =
+            result.value.status == "outcome_uncertain" || result.value.status == "cancelled"
         listOfNotNull(
             if (waiting) "Waiting for approval" else result.value.status?.let { "status $it" },
             result.value.outcomeKind?.let { "outcome $it" },
             result.value.verificationReference?.let { "verification $it" },
             if (uncertain) "External action unknown" else null,
-            result.value.spend?.measurementClass?.let { "spend ${result.value.spend?.measurementClass}" }
+            result.value.spend?.measurementClass?.let { measurement ->
+                "spend $measurement"
+            }
         ).joinToString(". ").ifBlank { "recorded" }
     }
     is OwnerApiResult.HttpError -> result.message

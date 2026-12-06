@@ -2,7 +2,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
 import { runBrowserLoop } from '@/lib/core/ai-browser-adapter';
 import { AI_BROWSER_BUDGET } from '@/lib/core/rules';
@@ -88,6 +88,23 @@ async function confinedSession(origin: string, path: string): Promise<BrowserSes
 
 describe('WP-AGENT-1 AI loop on sandbox Chromium', () => {
   const closers: Array<() => Promise<void>> = [];
+  let browserReady = false;
+  let browserSkipReason = '';
+
+  beforeAll(async () => {
+    try {
+      const { chromium } = await import('playwright-core');
+      const browser = await chromium.launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+      await browser.close();
+      browserReady = true;
+    } catch (error) {
+      browserSkipReason = error instanceof Error ? error.message : String(error);
+      browserReady = false;
+    }
+  });
 
   afterEach(async () => {
     while (closers.length > 0) {
@@ -95,7 +112,10 @@ describe('WP-AGENT-1 AI loop on sandbox Chromium', () => {
     }
   });
 
-  it('reads a fixture in Chromium and refuses another loopback origin', async () => {
+  it('reads a fixture in Chromium and refuses another loopback origin', async (ctx) => {
+    if (!browserReady) {
+      ctx.skip(browserSkipReason);
+    }
     const fixture = await listen((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end('<!doctype html><p data-core-verification>chromium-token</p>');

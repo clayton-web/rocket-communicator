@@ -1,11 +1,14 @@
 import { jsonErrorResponse } from '@/lib/auth/http';
-import { coreErrorResponse, requireCoreOwner } from '@/lib/core/http';
+import { coreErrorResponse, requireCoreOwner, unusedUntilAgentResponse } from '@/lib/core/http';
 import { confirmTurn } from '@/lib/core/turn-service';
 
-export async function POST(request: Request) {
+export async function POST(request?: Request) {
   const owner = await requireCoreOwner();
   if (owner instanceof Response) {
     return owner;
+  }
+  if (!request) {
+    return unusedUntilAgentResponse();
   }
   let body: { approvalId?: unknown; actionHash?: unknown };
   try {
