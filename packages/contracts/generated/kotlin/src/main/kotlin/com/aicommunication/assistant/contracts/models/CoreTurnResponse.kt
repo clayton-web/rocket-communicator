@@ -16,6 +16,7 @@
 package com.aicommunication.assistant.contracts.models
 
 import com.aicommunication.assistant.contracts.models.CorePendingApproval
+import com.aicommunication.assistant.contracts.models.CoreRunVisibility
 import com.aicommunication.assistant.contracts.models.CoreSpend
 
 import com.squareup.moshi.Json
@@ -39,6 +40,7 @@ import java.io.Serializable
  * @param history Organization history page.
  * @param pendingApproval 
  * @param spend 
+ * @param visibility 
  */
 
 
@@ -86,7 +88,10 @@ data class CoreTurnResponse (
     val pendingApproval: CorePendingApproval? = null,
 
     @Json(name = "spend")
-    val spend: CoreSpend? = null
+    val spend: CoreSpend? = null,
+
+    @Json(name = "visibility")
+    val visibility: CoreRunVisibility? = null
 
 ) : Serializable {
     companion object {

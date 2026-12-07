@@ -17,6 +17,7 @@ docs/CompleteTaskRequest.md
 docs/ConfirmCoreTurnRequest.md
 docs/ConfirmedFactSummaryPoint.md
 docs/CorePendingApproval.md
+docs/CoreRunVisibility.md
 docs/CoreSpend.md
 docs/CoreStateResponse.md
 docs/CoreTurnKind.md
@@ -139,6 +140,7 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteTaskReque
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmCoreTurnRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmedFactSummaryPoint.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CorePendingApproval.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreRunVisibility.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreSpend.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreStateResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnKind.kt

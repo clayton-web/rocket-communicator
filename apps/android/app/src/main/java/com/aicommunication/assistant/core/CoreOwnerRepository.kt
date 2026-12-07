@@ -21,6 +21,19 @@ data class CoreSpend(
     val measurementClass: String? = null
 )
 
+data class PresentedCoreVisibility(
+    val statusLine: String,
+    val detail: String?,
+    val showApprovalActions: Boolean
+)
+
+data class CoreVisibility(
+    val waitingForApproval: Boolean = false,
+    val unresolved: Boolean = false,
+    val externalAction: String? = null,
+    val detail: String? = null
+)
+
 data class CoreTurnPayload(
     val requestId: String? = null,
     val status: String? = null,
@@ -29,7 +42,8 @@ data class CoreTurnPayload(
     val outcomeKind: String? = null,
     val created: Boolean? = null,
     val pendingApproval: CorePendingApproval? = null,
-    val spend: CoreSpend? = null
+    val spend: CoreSpend? = null,
+    val visibility: CoreVisibility? = null
 )
 
 class CoreOwnerRepository(

@@ -176,7 +176,7 @@ describe('WP-AGENT-1 AI loop on sandbox Chromium', () => {
     }
   });
 
-  it('pauses a trusted submit click, continues it, and ignores a page consequential flag', async (ctx) => {
+  it('pauses on a trusted Submit click and ignores a page consequential flag', async (ctx) => {
     if (!browserReady) ctx.skip(browserSkipReason);
     const fixture = await listen((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' });

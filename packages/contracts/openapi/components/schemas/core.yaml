@@ -70,6 +70,21 @@ components:
           $ref: '#/components/schemas/CorePendingApproval'
         spend:
           $ref: '#/components/schemas/CoreSpend'
+        visibility:
+          $ref: '#/components/schemas/CoreRunVisibility'
+    CoreRunVisibility:
+      type: object
+      required: [waitingForApproval, unresolved, externalAction]
+      properties:
+        waitingForApproval:
+          type: boolean
+        unresolved:
+          type: boolean
+        externalAction:
+          type: string
+          enum: [unknown, none_recorded, recorded]
+        detail:
+          type: [string, 'null']
     CorePendingApproval:
       type: object
       required: [approvalId, summary, expiresAt, actionHash]
@@ -127,3 +142,5 @@ components:
           $ref: '#/components/schemas/CorePendingApproval'
         spend:
           $ref: '#/components/schemas/CoreSpend'
+        visibility:
+          $ref: '#/components/schemas/CoreRunVisibility'

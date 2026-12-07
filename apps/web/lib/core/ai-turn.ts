@@ -62,7 +62,7 @@ export interface ObjectiveTurnCommand {
 export interface ObjectiveTurnPorts {
   db: DbClient;
   planner?: (prompt: string) => Promise<unknown> | unknown;
-  sessionFor?: (targetUrl: string) => BrowserSession;
+  sessionFor?: (targetUrl: string) => BrowserSession | Promise<BrowserSession>;
   prices?: Readonly<Record<string, ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
@@ -200,11 +200,17 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         startedAt,
       });
       executionId = execution.id;
-      await finishFailed(db, command, execution.id, startedAt, instructionFailure, now());
-      await (
-        await loadCoreIndex()
-      ).markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed', {
-        onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: instructionFailure,
+        verificationReference: null,
+        errorClass: instructionFailure,
+        stepCount: 0,
       });
       return present(created.record.id, true, {
         verificationReference: null,
@@ -263,8 +269,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         now,
       );
       if (reserved !== 'ok') {
-        await finishFailed(db, command, execution.id, startedAt, 'budget_breach', now());
-        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'budget_breach',
+          verificationReference: null,
+          errorClass: 'budget_breach',
+          stepCount: 0,
+        });
         return present(created.record.id, true, {
           verificationReference: null,
           outcomeKind: 'budget_breach',
@@ -279,8 +295,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           callSequence: sequence,
           usage: null,
         });
-        await finishFailed(db, command, execution.id, startedAt, 'planner_unconfigured', now());
-        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'planner_unconfigured',
+          verificationReference: null,
+          errorClass: 'planner_unconfigured',
+          stepCount: 0,
+        });
         return present(created.record.id, true, {
           verificationReference: null,
           outcomeKind: 'planner_unconfigured',
@@ -298,8 +324,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           callSequence: sequence,
           usage: null,
         });
-        await finishUncertain(db, command, execution.id, startedAt, now());
-        await markIfRunning(db, command.organizationId, created.record.id, 'outcome_uncertain');
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'outcome_uncertain',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'outcome_uncertain',
+          verificationReference: null,
+          errorClass: 'provider_uncertain',
+          stepCount: 0,
+        });
         return present(created.record.id, true, {
           verificationReference: null,
           outcomeKind: 'outcome_uncertain',
@@ -316,8 +352,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       sequence += 1;
       const classified = validateClassification(registry, raw);
       if (classified.outcome !== 'selected') {
-        await finishFailed(db, command, execution.id, startedAt, 'clarification', now());
-        await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'clarification',
+          verificationReference: null,
+          errorClass: 'clarification',
+          stepCount: 0,
+        });
         return present(created.record.id, true, {
           verificationReference: null,
           outcomeKind: 'clarification',
@@ -328,16 +374,36 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
 
     const active = capability ?? chosen;
     if (active.kind !== 'ai') {
-      await finishFailed(db, command, execution.id, startedAt, 'unsupported-capability', now());
-      await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'unsupported-capability',
+        verificationReference: null,
+        errorClass: 'unsupported-capability',
+        stepCount: 0,
+      });
       return present(created.record.id, true, {
         verificationReference: null,
         outcomeKind: 'unsupported-capability',
       });
     }
     if (!command.targetUrl || !ports.sessionFor || !ports.planner) {
-      await finishFailed(db, command, execution.id, startedAt, 'planner_unconfigured', now());
-      await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'planner_unconfigured',
+        verificationReference: null,
+        errorClass: 'planner_unconfigured',
+        stepCount: 0,
+      });
       return present(created.record.id, true, {
         verificationReference: null,
         outcomeKind: 'planner_unconfigured',
@@ -357,8 +423,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       coreEnabled: true,
     });
     if (policy.outcome === 'refused') {
-      await finishFailed(db, command, execution.id, startedAt, policy.failure, now());
-      await markIfRunning(db, command.organizationId, created.record.id, 'failed');
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: policy.failure,
+        verificationReference: null,
+        errorClass: policy.failure,
+        stepCount: 0,
+      });
       return present(created.record.id, true, {
         verificationReference: null,
         outcomeKind: policy.failure,
@@ -366,7 +442,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     const origin = new URL(command.targetUrl).origin;
-    const session = ports.sessionFor(command.targetUrl);
+    const session = await Promise.resolve(ports.sessionFor(command.targetUrl));
     const perms = permissionsHash(
       {
         capabilityId: active.id,
@@ -761,7 +837,7 @@ async function readVerification(
   targetUrl: string,
 ): Promise<string | null> {
   if (!ports.sessionFor) return null;
-  const session = ports.sessionFor(targetUrl);
+  const session = await Promise.resolve(ports.sessionFor(targetUrl));
   try {
     const observation = await session.observe();
     return observation.verificationText;
@@ -827,102 +903,6 @@ async function commitTerminal(
     }
     return { finished, marked };
   });
-}
-
-async function finishFailed(
-  db: DbClient,
-  command: ObjectiveTurnCommand,
-  executionId: string,
-  startedAt: Date,
-  outcome: string,
-  completedAt: Date,
-) {
-  await (
-    await loadCoreIndex()
-  ).finishCoreExecution(db, {
-    organizationId: command.organizationId,
-    executionId,
-    status: 'failed',
-    completedAt,
-    durationMs: completedAt.getTime() - startedAt.getTime(),
-    outcomeKind: outcome,
-    verificationReference: null,
-    errorClass: outcome,
-    stepCount: 0,
-    attempt: 1,
-    isRetry: false,
-  });
-}
-
-async function finishUncertain(
-  db: DbClient,
-  command: ObjectiveTurnCommand,
-  executionId: string,
-  startedAt: Date,
-  completedAt: Date,
-) {
-  await (
-    await loadCoreIndex()
-  ).finishCoreExecution(db, {
-    organizationId: command.organizationId,
-    executionId,
-    status: 'outcome_uncertain',
-    completedAt,
-    durationMs: completedAt.getTime() - startedAt.getTime(),
-    outcomeKind: 'outcome_uncertain',
-    verificationReference: null,
-    errorClass: 'provider_uncertain',
-    stepCount: 0,
-    attempt: 1,
-    isRetry: false,
-  });
-}
-
-async function markIfRunning(
-  db: DbClient,
-  organizationId: string,
-  requestId: string,
-  status: CoreStatus,
-) {
-  await (
-    await loadCoreIndex()
-  ).markCoreRequestStatus(db, organizationId, requestId, status, {
-    onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
-  });
-}
-
-async function recordUsage(
-  db: DbClient,
-  command: ObjectiveTurnCommand,
-  executionId: string,
-  durationMs: number,
-  steps: number,
-) {
-  const rows = buildUsageRows({
-    requestId: command.idempotencyKey,
-    capabilityId: command.capabilityId ?? 'synthetic-ai-browse',
-    capabilityVersion: '1',
-    organizationId: command.organizationId,
-    actorId: command.actorId,
-    durationMs,
-    steps,
-  });
-  await (
-    await loadCoreIndex()
-  ).createCoreUsageRecords(
-    db,
-    rows.map((row) => ({
-      executionId,
-      organizationId: row.organizationId,
-      kind: row.kind,
-      quantity: row.quantity,
-      unit: row.unit,
-      costAmount: row.costAmount,
-      currency: row.currency,
-      pricingVersion: row.pricingVersion,
-      measurementClass: row.measurementClass,
-    })),
-  );
 }
 
 async function settleObjectiveFailure(
@@ -1004,21 +984,48 @@ async function refuse<T extends { requestId: string; status: CoreStatus }>(
     correlationId,
   });
   if (!created.created) return present(created.record.id, false, null);
-  await (
-    await loadCoreIndex()
-  ).markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed');
-  await (
-    await loadCoreIndex()
-  ).createCoreAuditEvent(db, {
+  const startedAt = new Date();
+  const index = await loadCoreIndex();
+  const execution = await db.$transaction(async (tx) => {
+    await index.markCoreRequestStatus(tx, command.organizationId, created.record.id, 'running');
+    const row = await index.createCoreExecution(tx, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-ai',
+      engine: 'none',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+    });
+    await index.finishCoreExecution(tx, {
+      organizationId: command.organizationId,
+      executionId: row.id,
+      status: 'failed',
+      completedAt: startedAt,
+      durationMs: 0,
+      outcomeKind: failure,
+      verificationReference: null,
+      errorClass: failure,
+      stepCount: 0,
+      attempt: 1,
+      isRetry: false,
+    });
+    await index.markCoreRequestStatus(tx, command.organizationId, created.record.id, 'failed', {
+      onlyIfCurrentStatusIn: ['running'],
+    });
+    return row;
+  });
+  await index.createCoreAuditEvent(db, {
     organizationId: command.organizationId,
     actorKind: 'system',
     ownerId: command.actorId,
     action: 'execution_finished',
     outcome: 'failed',
     requestId: created.record.id,
-    executionId: null,
+    executionId: execution.id,
     correlationId,
-    note: `Selection refused before a model call: ${failure}.`,
+    note: `Selection refused before a model call: ${failure}. No browser was launched.`,
   });
   return present(created.record.id, true, { verificationReference: null, outcomeKind: failure });
 }
@@ -1035,6 +1042,7 @@ export async function confirmAndContinue(input: {
   { outcome: 'conflict' } | { outcome: 'continued'; requestId: string; outcomeKind: string }
 > {
   const now = input.now ?? (() => new Date());
+  const lease = leaseId();
   const consumed = await (
     await loadCoreIndex()
   ).consumeCoreApproval(input.db, {
@@ -1043,9 +1051,29 @@ export async function confirmAndContinue(input: {
     actorId: input.actorId,
     actionHash: input.actionHash,
     now: now(),
-    leaseId: leaseId(),
+    leaseId: lease,
   });
   if (consumed.outcome !== 'consumed') return { outcome: 'conflict' };
+  try {
+    await (
+      await loadCoreIndex()
+    ).createCoreAuditEvent(input.db, {
+      organizationId: input.organizationId,
+      actorKind: 'owner',
+      ownerId: input.actorId,
+      action: 'approval_consumed',
+      outcome: 'recorded',
+      requestId: consumed.requestId,
+      executionId: consumed.executionId,
+      correlationId: null,
+      note: 'Approval consumed once. Continuation has not acted yet.',
+    });
+  } catch (auditError) {
+    logOperationalFailure(auditError, {
+      operation: 'core.ai.approval_consumed_audit',
+      force: true,
+    });
+  }
   const approval = await (
     await loadCoreIndex()
   )
@@ -1088,49 +1116,51 @@ export async function confirmAndContinue(input: {
     formMethod: approval.formMethod,
     payloadHash: approval.payloadHash,
   };
-  const request = await (
-    await loadCoreIndex()
-  ).getCoreRequest(input.db, input.organizationId, consumed.requestId);
-  if (request.status === 'cancelled') {
-    await commitTerminal(input.db, {
-      organizationId: input.organizationId,
-      requestId: consumed.requestId,
-      executionId: consumed.executionId,
-      status: 'outcome_uncertain',
-      completedAt: now(),
-      durationMs: 0,
-      outcomeKind: 'outcome_uncertain',
-      verificationReference: null,
-      errorClass: 'cancelled_during_continuation',
-      stepCount: approval.stepIndex,
-    });
-    await (
-      await loadCoreIndex()
-    ).createCoreAuditEvent(input.db, {
-      organizationId: input.organizationId,
-      actorKind: 'system',
-      ownerId: input.actorId,
-      action: 'approval_continuation',
-      outcome: 'outcome_uncertain',
-      requestId: consumed.requestId,
-      executionId: consumed.executionId,
-      correlationId: null,
-      note: 'Cancel landed after the approval was consumed. External action unknown.',
-    });
-    return {
-      outcome: 'continued',
-      requestId: consumed.requestId,
-      outcomeKind: 'outcome_uncertain',
-    };
-  }
-  const notes = await (
-    await loadCoreIndex()
-  ).listCoreStepNotes(input.db, input.organizationId, consumed.executionId);
-  const steps = notes
-    .map((row) => parseStepAuditNote(row.note))
-    .filter((step): step is NonNullable<typeof step> => step !== null);
-  const session = input.ports.sessionFor(`${effect.origin}${effect.path}`);
+  let request!: { status: string; workflowId: string };
+  let session: BrowserSession | undefined;
   try {
+    request = await (
+      await loadCoreIndex()
+    ).getCoreRequest(input.db, input.organizationId, consumed.requestId);
+    if (request.status === 'cancelled') {
+      await commitTerminal(input.db, {
+        organizationId: input.organizationId,
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        status: 'outcome_uncertain',
+        completedAt: now(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'cancelled_during_continuation',
+        stepCount: approval.stepIndex,
+      });
+      await (
+        await loadCoreIndex()
+      ).createCoreAuditEvent(input.db, {
+        organizationId: input.organizationId,
+        actorKind: 'system',
+        ownerId: input.actorId,
+        action: 'approval_continuation',
+        outcome: 'outcome_uncertain',
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        correlationId: null,
+        note: 'Cancel landed after the approval was consumed. External action unknown.',
+      });
+      return {
+        outcome: 'continued',
+        requestId: consumed.requestId,
+        outcomeKind: 'outcome_uncertain',
+      };
+    }
+    const notes = await (
+      await loadCoreIndex()
+    ).listCoreStepNotes(input.db, input.organizationId, consumed.executionId);
+    const steps = notes
+      .map((row) => parseStepAuditNote(row.note))
+      .filter((step): step is NonNullable<typeof step> => step !== null);
+    session = await Promise.resolve(input.ports.sessionFor(`${effect.origin}${effect.path}`));
     const replayComplete = await replayReadOnlySteps({
       session,
       steps,
@@ -1192,10 +1222,9 @@ export async function confirmAndContinue(input: {
           now: now(),
         });
       }
-      await (
-        await loadCoreIndex()
-      ).finishCoreExecution(input.db, {
+      await commitTerminal(input.db, {
         organizationId: input.organizationId,
+        requestId: consumed.requestId,
         executionId: consumed.executionId,
         status: 'outcome_uncertain',
         completedAt: now(),
@@ -1204,20 +1233,7 @@ export async function confirmAndContinue(input: {
         verificationReference: null,
         errorClass: decision === 'invalidate' ? 'approval_invalidated' : 'reconstruction_uncertain',
         stepCount: approval.stepIndex,
-        attempt: 1,
-        isRetry: false,
       });
-      await (
-        await loadCoreIndex()
-      ).markCoreRequestStatus(
-        input.db,
-        input.organizationId,
-        consumed.requestId,
-        'outcome_uncertain',
-        {
-          onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
-        },
-      );
       return {
         outcome: 'continued',
         requestId: consumed.requestId,
@@ -1268,6 +1284,28 @@ export async function confirmAndContinue(input: {
         outcomeKind: 'outcome_uncertain',
       };
     }
+    const owned = await (
+      await loadCoreIndex()
+    ).getCoreExecutionForRequest(input.db, input.organizationId, consumed.requestId);
+    if (owned?.continuationOwner !== lease) {
+      await commitTerminal(input.db, {
+        organizationId: input.organizationId,
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        status: 'outcome_uncertain',
+        completedAt: now(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'continuation_owner',
+        stepCount: approval.stepIndex,
+      });
+      return {
+        outcome: 'continued',
+        requestId: consumed.requestId,
+        outcomeKind: 'outcome_uncertain',
+      };
+    }
     await session.act({ type: 'click', selector: effect.selector });
     const observed = (await session.observe()).verificationText;
     const expected = session.trustedOutcome?.() ?? null;
@@ -1285,21 +1323,28 @@ export async function confirmAndContinue(input: {
       errorClass: matched ? null : 'verification_uncertain',
       stepCount: approval.stepIndex,
     });
-    await (
-      await loadCoreIndex()
-    ).createCoreAuditEvent(input.db, {
-      organizationId: input.organizationId,
-      actorKind: 'owner',
-      ownerId: input.actorId,
-      action: 'approval_continuation',
-      outcome: matched ? 'completed' : 'outcome_uncertain',
-      requestId: consumed.requestId,
-      executionId: consumed.executionId,
-      correlationId: null,
-      note: matched
-        ? 'Approved click continued and the fixture outcome matched.'
-        : 'Approved click ran. Fixture verification did not match. External action unknown.',
-    });
+    try {
+      await (
+        await loadCoreIndex()
+      ).createCoreAuditEvent(input.db, {
+        organizationId: input.organizationId,
+        actorKind: 'owner',
+        ownerId: input.actorId,
+        action: 'approval_continuation',
+        outcome: matched ? 'completed' : 'outcome_uncertain',
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        correlationId: null,
+        note: matched
+          ? 'Approved click continued and the fixture outcome matched.'
+          : 'Approved click ran. Fixture verification did not match. External action unknown.',
+      });
+    } catch (auditError) {
+      logOperationalFailure(auditError, {
+        operation: 'core.ai.approval_continuation_audit',
+        force: true,
+      });
+    }
     return {
       outcome: 'continued',
       requestId: consumed.requestId,
@@ -1324,7 +1369,7 @@ export async function confirmAndContinue(input: {
       outcomeKind: 'outcome_uncertain',
     };
   } finally {
-    await session.close();
+    await session?.close();
   }
 }
 

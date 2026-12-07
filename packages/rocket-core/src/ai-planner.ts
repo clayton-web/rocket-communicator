@@ -267,6 +267,7 @@ export function buildContextManifest(input: {
     })),
     permittedContext: [
       { kind: 'objective-digest', value: input.objectiveDigest },
+      { kind: 'implementation-revision', value: PROMPT_ASSEMBLY_VERSION },
       ...(input.fixtureOrigin ? [{ kind: 'fixture-origin', value: input.fixtureOrigin }] : []),
     ],
     reconstructable: 'authoritative-references-only',

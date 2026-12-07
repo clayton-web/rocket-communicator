@@ -39,14 +39,16 @@ fun CoreChatScreen(
     var actionHash by remember { mutableStateOf("") }
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var waiting by remember { mutableStateOf(false) }
     fun apply(result: OwnerApiResult<CoreTurnPayload>) {
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
         actionHash = payload?.pendingApproval?.actionHash.orEmpty()
         if (payload?.requestId != null) requestId = payload.requestId
+        val presented = payload?.let { presentCoreVisibility(it) }
+        waiting = presented?.showApprovalActions == true
         status = render(result)
     }
-    val waiting = approvalId.isNotEmpty() && status.contains("Waiting")
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp).testTag("core_chat"),
@@ -179,14 +181,12 @@ fun CoreChatScreen(
 
 private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
-        val waiting = result.value.status == "awaiting_approval"
-        val uncertain =
-            result.value.status == "outcome_uncertain" || result.value.status == "cancelled"
+        val presented = presentCoreVisibility(result.value)
         listOfNotNull(
-            if (waiting) "Waiting for approval" else result.value.status?.let { "status $it" },
+            presented.statusLine.ifBlank { null },
+            presented.detail,
             result.value.outcomeKind?.let { "outcome $it" },
             result.value.verificationReference?.let { "verification $it" },
-            if (uncertain) "External action unknown" else null,
             result.value.spend?.measurementClass?.let { measurement ->
                 "spend $measurement"
             }

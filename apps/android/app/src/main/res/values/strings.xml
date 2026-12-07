@@ -234,6 +234,9 @@
     <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
     <string name="core_confirm">Confirm</string>
     <string name="core_reject">Reject</string>
+    <string name="core_visibility_waiting">Waiting for approval</string>
+    <string name="core_visibility_unknown">External action unknown</string>
+    <string name="core_visibility_none_recorded">External action none recorded</string>
     <string name="core_external_unknown">External action unknown.</string>
     <string name="core_uncertain">Outcome uncertain. External action unknown.</string>
 </resources>

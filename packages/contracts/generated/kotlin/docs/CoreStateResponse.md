@@ -12,6 +12,7 @@
 | **history** | [**kotlin.Any**](.md) |  |  [optional] |
 | **pendingApproval** | [**CorePendingApproval**](CorePendingApproval.md) |  |  [optional] |
 | **spend** | [**CoreSpend**](CoreSpend.md) |  |  [optional] |
+| **visibility** | [**CoreRunVisibility**](CoreRunVisibility.md) |  |  [optional] |
 
 
 

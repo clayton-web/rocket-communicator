@@ -4,11 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 
 /**
- * Core persistence loads the built package index by a runtime file URL.
- * A static `@aicaa/db` specifier is not chunkable in the web server bundle.
- * Tests inject the module; Vitest cannot evaluate that dynamic import.
+ * Same non-static import hook as the traced runtime bridge.
+ * A static `@aicaa/db` specifier is not chunkable, and a bare import() can be
+ * elided by the bundler. Tests inject the module.
  */
-export type CoreIndex = typeof import('@aicaa/db');
+const importByFileUrl = new Function('specifier', 'return import(specifier)') as (
+  specifier: string,
+) => Promise<typeof import('@aicaa/db')>;
+
+export type CoreIndex = Awaited<ReturnType<typeof importByFileUrl>>;
 
 let loaded: Promise<CoreIndex> | undefined;
 let injected: CoreIndex | undefined;
@@ -23,6 +27,6 @@ export function loadCoreIndex(): Promise<CoreIndex> {
   const specifier = pathToFileURL(
     path.join(path.dirname(resolveTracedRuntimePath()), 'index.js'),
   ).href;
-  loaded ??= import(specifier);
+  loaded ??= importByFileUrl(specifier);
   return loaded;
 }

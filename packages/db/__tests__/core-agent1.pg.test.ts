@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPrismaClient, type DbClient } from '../src/index.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import {
+  closeCancelledRun,
   consumeCoreApproval,
   createCoreApproval,
   reserveCoreSpend,
@@ -369,5 +370,66 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
       consumeCoreApproval(other, { ...input, leaseId: 'lease-b' }),
     ]);
     expect([first.outcome, second.outcome].sort()).toEqual(['conflict', 'consumed']);
+  });
+
+  it('does not cancel the execution when the request changes before the cancel write', async () => {
+    const db = client();
+    const other = client();
+    const stamp = `close-${Date.now()}`;
+    const request = await createCoreRequest(db, {
+      organizationId: 'org-close',
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'synthetic-ai-browse v1; objective close',
+      workflowId: 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: stamp,
+    });
+    await db.coreRequest.update({
+      where: { id: request.record.id },
+      data: { status: 'awaiting_approval' },
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId: 'org-close',
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'awaiting_approval',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holding: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      holding = resolve;
+    });
+    const lock = db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM core_request WHERE id = ${request.record.id} FOR UPDATE`;
+      await tx.coreRequest.update({
+        where: { id: request.record.id },
+        data: { status: 'running' },
+      });
+      holding();
+      await released;
+    });
+    await held;
+    const closedPromise = closeCancelledRun(other, {
+      organizationId: 'org-close',
+      requestId: request.record.id,
+      now: new Date(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    release();
+    const closed = await closedPromise;
+    await lock;
+    expect(closed.closed).toBe(false);
+    const storedRequest = await other.coreRequest.findFirst({ where: { id: request.record.id } });
+    const storedExecution = await other.coreExecution.findFirst({ where: { id: execution.id } });
+    expect(storedRequest?.status).toBe('running');
+    expect(storedExecution?.status).toBe('awaiting_approval');
   });
 });

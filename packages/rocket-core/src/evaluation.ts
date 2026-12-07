@@ -7,10 +7,10 @@ export interface EvaluationExecution {
   readonly fixtureId: string;
   readonly status: string;
   readonly outcomeKind: string | null;
-  readonly steps: number;
-  readonly durationMs: number;
-  readonly approvalPauses: number;
-  readonly corrections: number;
+  readonly steps: number | null;
+  readonly durationMs: number | null;
+  readonly approvalPauses: number | null;
+  readonly corrections: number | null;
   readonly providerTokens: number | null;
   readonly calculatedCostUsd: number | null;
   readonly measurementClasses: readonly string[];
@@ -23,11 +23,11 @@ export interface EvaluationScorecard {
   readonly verifiedCompletions: number;
   readonly verifiedCompletionRate: number;
   readonly uncertainOrUnresolved: number;
-  readonly approvalPauses: number;
-  readonly corrections: number;
-  readonly steps: number;
+  readonly approvalPauses: number | null;
+  readonly corrections: number | null;
+  readonly steps: number | null;
   readonly unavailableMeasurements: number;
-  readonly calculatedCostUsd: number;
+  readonly calculatedCostUsd: number | null;
   readonly costPerVerifiedSuccess: number | null;
   readonly providerTokens: number | null;
 }
@@ -39,9 +39,13 @@ export function buildEvaluationScorecard(
   let verified = 0;
   let uncertain = 0;
   let pauses = 0;
+  let pausesUnavailable = false;
   let corrections = 0;
+  let correctionsUnavailable = false;
   let steps = 0;
+  let stepsUnavailable = false;
   let cost = 0;
+  let sawCost = false;
   let tokens = 0;
   let sawTokens = false;
   let unavailable = 0;
@@ -49,10 +53,16 @@ export function buildEvaluationScorecard(
     if (row.outcomeKind === 'verified_read_back' && row.status === 'completed') verified += 1;
     if (row.status === 'outcome_uncertain' || row.outcomeKind === 'outcome_uncertain')
       uncertain += 1;
-    pauses += row.approvalPauses;
-    corrections += row.corrections;
-    steps += row.steps;
-    if (row.calculatedCostUsd !== null) cost += row.calculatedCostUsd;
+    if (row.approvalPauses === null) pausesUnavailable = true;
+    else pauses += row.approvalPauses;
+    if (row.corrections === null) correctionsUnavailable = true;
+    else corrections += row.corrections;
+    if (row.steps === null) stepsUnavailable = true;
+    else steps += row.steps;
+    if (row.calculatedCostUsd !== null) {
+      sawCost = true;
+      cost += row.calculatedCostUsd;
+    }
     if (row.providerTokens !== null) {
       sawTokens = true;
       tokens += row.providerTokens;
@@ -66,12 +76,12 @@ export function buildEvaluationScorecard(
     verifiedCompletions: verified,
     verifiedCompletionRate: rows.length === 0 ? 0 : verified / rows.length,
     uncertainOrUnresolved: uncertain,
-    approvalPauses: pauses,
-    corrections,
-    steps,
+    approvalPauses: pausesUnavailable ? null : pauses,
+    corrections: correctionsUnavailable ? null : corrections,
+    steps: stepsUnavailable ? null : steps,
     unavailableMeasurements: unavailable,
-    calculatedCostUsd: cost,
-    costPerVerifiedSuccess: verified > 0 ? cost / verified : null,
+    calculatedCostUsd: sawCost ? cost : null,
+    costPerVerifiedSuccess: sawCost && verified > 0 ? cost / verified : null,
     providerTokens: sawTokens ? tokens : null,
   };
 }

@@ -140,7 +140,17 @@ export function buildCoreReport(input: {
     outcomes: sortedCounts(outcomeKeys),
     errors: sortedCounts(errorKeys),
     tokens: providerTokens === null ? 'n/a' : String(providerTokens),
-    tokenDetail: providerTokens === null ? 'n/a (deterministic)' : 'provider_reported',
+    tokenDetail:
+      providerTokens !== null
+        ? 'provider_reported'
+        : input.usage.some(
+              (row) =>
+                (row.kind === 'input_tokens' || row.kind === 'output_tokens') &&
+                row.measurementClass === 'estimated' &&
+                row.quantity !== null,
+            )
+          ? 'estimated'
+          : 'n/a (deterministic)',
     cost: sawCalculated ? { amount: calculated, label: 'calculated' } : 'n/a',
     commitments: { outstanding, uncertain, settledEstimated },
     costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,

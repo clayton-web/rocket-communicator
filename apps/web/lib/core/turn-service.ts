@@ -213,7 +213,11 @@ export interface TurnPorts {
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
   planner?: (prompt: string) => Promise<unknown> | unknown;
-  sessionFor?: (targetUrl: string) => import('./ai-browser-adapter').BrowserSession;
+  sessionFor?: (
+    targetUrl: string,
+  ) =>
+    | import('./ai-browser-adapter').BrowserSession
+    | Promise<import('./ai-browser-adapter').BrowserSession>;
   prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
   modelProvider?: string;
   modelId?: string;

@@ -314,6 +314,37 @@ describe('WP-AGENT-1 spend and approval', () => {
     });
     expect(expired.waitingForApproval).toBe(false);
     expect(expired.unresolved).toBe(true);
+    const refusal = deriveRunVisibility({
+      nowMs: 1_000,
+      requestStatus: 'failed',
+      executionStatus: 'failed',
+      startedAtMs: 0,
+      maxDurationMs: 120_000,
+      approval: null,
+    });
+    expect(refusal.unresolved).toBe(false);
+    expect(refusal.externalAction).toBe('none_recorded');
+    expect(refusal.detail).toBeNull();
+    const bareTerminal = deriveRunVisibility({
+      nowMs: 1_000,
+      requestStatus: 'failed',
+      executionStatus: null,
+      startedAtMs: 0,
+      maxDurationMs: 120_000,
+      approval: null,
+    });
+    expect(bareTerminal.unresolved).toBe(true);
+    expect(bareTerminal.externalAction).toBe('unknown');
+    const runningWithoutExecution = deriveRunVisibility({
+      nowMs: 1_000,
+      requestStatus: 'running',
+      executionStatus: null,
+      startedAtMs: 0,
+      maxDurationMs: 120_000,
+      approval: null,
+    });
+    expect(runningWithoutExecution.unresolved).toBe(true);
+    expect(runningWithoutExecution.externalAction).toBe('unknown');
   });
 });
 

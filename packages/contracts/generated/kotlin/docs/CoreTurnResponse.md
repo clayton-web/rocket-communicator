@@ -18,6 +18,7 @@
 | **history** | [**kotlin.Any**](.md) | Organization history page. |  [optional] |
 | **pendingApproval** | [**CorePendingApproval**](CorePendingApproval.md) |  |  [optional] |
 | **spend** | [**CoreSpend**](CoreSpend.md) |  |  [optional] |
+| **visibility** | [**CoreRunVisibility**](CoreRunVisibility.md) |  |  [optional] |
 
 
 

@@ -470,10 +470,10 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
         fixtureId: row.fixtureId,
         status: row.status,
         outcomeKind: row.outcomeKind,
-        steps: row.steps,
-        durationMs: 0,
-        approvalPauses: ['6', '7', '8', '9', '10'].includes(row.fixtureId) ? 1 : 0,
-        corrections: row.fixtureId === '10' ? 1 : 0,
+        steps: null,
+        durationMs: null,
+        approvalPauses: null,
+        corrections: null,
         providerTokens: null,
         calculatedCostUsd: null,
         measurementClasses: ['unavailable'],
@@ -504,6 +504,9 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
     );
     expect(card.verifiedCompletions).toBe(8);
     expect(card.unavailableMeasurements).toBe(16);
-    expect(card.calculatedCostUsd).toBe(0);
+    expect(card.calculatedCostUsd).toBeNull();
+    expect(card.steps).toBeNull();
+    expect(card.approvalPauses).toBeNull();
+    expect(card.corrections).toBeNull();
   });
 });

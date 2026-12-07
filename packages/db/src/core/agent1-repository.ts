@@ -534,7 +534,7 @@ export async function closeCancelledRun(
     if (!request || !['pending', 'running', 'awaiting_approval'].includes(request.status)) {
       return { closed: false as const };
     }
-    await tx.coreRequest.updateMany({
+    const closedRequest = await tx.coreRequest.updateMany({
       where: {
         id: request.id,
         organizationId: input.organizationId,
@@ -542,6 +542,9 @@ export async function closeCancelledRun(
       },
       data: { status: 'cancelled' },
     });
+    if (closedRequest.count !== 1) {
+      return { closed: false as const };
+    }
     await tx.coreExecution.updateMany({
       where: {
         requestId: request.id,

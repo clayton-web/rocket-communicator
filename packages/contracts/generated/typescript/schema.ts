@@ -1502,6 +1502,7 @@ export interface components {
             history?: Record<string, never>;
             pendingApproval?: components["schemas"]["CorePendingApproval"];
             spend?: components["schemas"]["CoreSpend"];
+            visibility?: components["schemas"]["CoreRunVisibility"];
         };
         CoreStateResponse: {
             requestId: string;
@@ -1512,6 +1513,7 @@ export interface components {
             history?: Record<string, never>;
             pendingApproval?: components["schemas"]["CorePendingApproval"];
             spend?: components["schemas"]["CoreSpend"];
+            visibility?: components["schemas"]["CoreRunVisibility"];
         };
         /**
          * @description The only authenticated application role in version one (D048).
@@ -2734,6 +2736,13 @@ export interface components {
             committed: number;
             calculated: number;
             measurementClass: string;
+        };
+        CoreRunVisibility: {
+            waitingForApproval: boolean;
+            unresolved: boolean;
+            /** @enum {string} */
+            externalAction: "unknown" | "none_recorded" | "recorded";
+            detail?: string | null;
         };
         /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
