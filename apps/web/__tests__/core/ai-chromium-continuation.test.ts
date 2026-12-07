@@ -104,19 +104,36 @@ async function chromiumSession(
 describe('real Chromium approval continuation', () => {
   let db: TestDatabase;
   let browserReady = false;
+  let browserSkipReason = '';
   let sharedBrowser: import('playwright-core').Browser;
 
   beforeAll(async () => {
     const { chromium } = await import('playwright-core');
-    sharedBrowser = await chromium.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
-    });
-    browserReady = true;
+    try {
+      sharedBrowser = await chromium.launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+      browserReady = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("Executable doesn't exist")) {
+        browserSkipReason = message;
+        browserReady = false;
+        console.info(browserSkipReason);
+        return;
+      }
+      throw error;
+    }
   }, 30_000);
 
   afterAll(async () => {
-    await sharedBrowser?.close();
+    if (!browserReady && browserSkipReason.includes("Executable doesn't exist")) {
+      return;
+    }
+    if (sharedBrowser) {
+      await sharedBrowser.close();
+    }
   });
 
   beforeEach(async () => {
