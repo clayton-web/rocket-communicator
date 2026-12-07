@@ -125,9 +125,12 @@ describe('A7.4 MIME construction', () => {
   });
 
   it('rejects a message that exceeds the size ceiling', () => {
-    const huge = 'a'.repeat(GMAIL_OUTBOUND_MAX_MESSAGE_BYTES + 1024);
+    // "=" quoted-printable-encodes to "=3D" (3 bytes) before soft-wrapping, so
+    // ceil((ceiling + 1) / 3) source characters still assemble past the ceiling.
+    // buildMimeMessage encodes the body, then rejects it as MESSAGE_TOO_LARGE.
+    const huge = '='.repeat(Math.ceil((GMAIL_OUTBOUND_MAX_MESSAGE_BYTES + 1) / 3));
     expect(() => buildMimeMessage(baseMessage({ textBody: huge }), deterministicOptions())).toThrow(
-      MimeConstructionError,
+      expect.objectContaining({ name: 'MimeConstructionError', code: 'MESSAGE_TOO_LARGE' }),
     );
   });
 
