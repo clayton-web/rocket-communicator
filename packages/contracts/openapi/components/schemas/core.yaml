@@ -26,6 +26,14 @@ components:
         to:
           type: string
           description: Exclusive report window end, as an ISO-8601 instant.
+        capabilityId:
+          type: string
+          maxLength: 128
+          description: Optional registered capability id. Deterministic selection uses this before any model call.
+        objective:
+          type: string
+          maxLength: 500
+          description: Derived objective text. Not stored raw; the server keeps a digest.
     CoreTurnResponse:
       type: object
       required: [requestId, status, workflowId, created]
@@ -58,6 +66,60 @@ components:
           type: object
           additionalProperties: false
           description: Organization history page.
+        pendingApproval:
+          $ref: '#/components/schemas/CorePendingApproval'
+        spend:
+          $ref: '#/components/schemas/CoreSpend'
+        visibility:
+          $ref: '#/components/schemas/CoreRunVisibility'
+    CoreRunVisibility:
+      type: object
+      required: [waitingForApproval, unresolved, externalAction]
+      properties:
+        waitingForApproval:
+          type: boolean
+        unresolved:
+          type: boolean
+        externalAction:
+          type: string
+          enum: [unknown, none_recorded, recorded]
+        detail:
+          type: [string, 'null']
+    CorePendingApproval:
+      type: object
+      required: [approvalId, summary, expiresAt, actionHash]
+      properties:
+        approvalId:
+          type: string
+          maxLength: 64
+        summary:
+          type: string
+          maxLength: 500
+        expiresAt:
+          type: string
+        actionHash:
+          type: string
+          maxLength: 64
+    CoreSpend:
+      type: object
+      required: [committed, calculated, measurementClass]
+      properties:
+        committed:
+          type: number
+        calculated:
+          type: number
+        measurementClass:
+          type: string
+    CoreApprovalDecision:
+      type: object
+      required: [approvalId, actionHash]
+      properties:
+        approvalId:
+          type: string
+          maxLength: 64
+        actionHash:
+          type: string
+          maxLength: 64
     CoreStateResponse:
       type: object
       required: [requestId, status, workflowId]
@@ -76,3 +138,9 @@ components:
         history:
           type: object
           additionalProperties: false
+        pendingApproval:
+          $ref: '#/components/schemas/CorePendingApproval'
+        spend:
+          $ref: '#/components/schemas/CoreSpend'
+        visibility:
+          $ref: '#/components/schemas/CoreRunVisibility'

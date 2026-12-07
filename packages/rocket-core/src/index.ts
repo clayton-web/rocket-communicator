@@ -44,7 +44,9 @@ export {
 
 export {
   CORE_STATUSES,
+  AI_BROWSER_BUDGET,
   MS_A_BUDGET,
+  UNRESOLVED_GRACE_MS,
   budgetBreach,
   canTransition,
   injectionSuspected,
@@ -63,6 +65,8 @@ export {
   CAPABILITY_KINDS,
   CORE_CAPABILITY_REGISTRY,
   REPORT_CAPABILITY,
+  SYNTHETIC_AI_BROWSE_CAPABILITY,
+  SYNTHETIC_AI_BROWSE_INSTRUCTIONS,
   SYNTHETIC_PAGE_READ_CAPABILITY,
   toWorkflowDefinition,
   type AgentCapability,
@@ -88,6 +92,7 @@ export {
   instructionCanonicalBody,
   requiredInstructionIds,
   retrieveInstructions,
+  usesBrowser,
   type InstructionFailure,
   type InstructionRecord,
   type InstructionRetrieval,
@@ -108,6 +113,83 @@ export {
 } from './verifier.js';
 
 export { buildUsageRows, type AttributedUsageRow } from './usage.js';
+
+export {
+  CALL_CLASSES,
+  COMMITMENT_STATES,
+  MAX_AI_STEPS,
+  MONTH_LIMIT_USD,
+  TASK_LIMIT_USD,
+  calculatedCostUsd,
+  conservativeReservationUsd,
+  countedCommitmentUsd,
+  tokensFromChars,
+  utcMonthWindow,
+  withinSpendLimits,
+  type CallClass,
+  type CommitmentAmount,
+  type CommitmentState,
+  type LimitRefusal,
+  type ModelPrice,
+} from './spend.js';
+
+export {
+  DEFAULT_APPROVAL_TTL_MS,
+  actionHash,
+  approvalSummary,
+  parseStepAuditNote,
+  permissionsHash,
+  reconstructionDecision,
+  sameMaterialEffect,
+  stepAuditNote,
+  type DerivedStep,
+  type MaterialEffect,
+  type Reconstruction,
+} from './approval-continuation.js';
+
+export {
+  INSTRUCTION_SOURCE_HOMES,
+  INSTRUCTION_SOURCE_PINS,
+  capabilityInstructionText,
+  extractRegisterInstruction,
+  instructionContentRevision,
+  verifyExtractedInstruction,
+  type InstructionSourceId,
+  type SourceCheck,
+} from './instruction-source.js';
+
+export {
+  PLANNER_ACTION_TYPES,
+  PROMPT_ASSEMBLY_VERSION,
+  implementationRevision,
+  assemblePlannerPrompt,
+  buildContextManifest,
+  classifyAction,
+  manifestDigest,
+  promptCarriesInstruction,
+  sameFixtureOrigin,
+  selectDeterministicCapability,
+  validateClassification,
+  validatePlannerAction,
+  verifyInstructionSet,
+  type ActionClass,
+  type ContextReferenceManifest,
+  type DeterministicSelection,
+  type PlannerAction,
+  type PlannerActionType,
+  type PlannerElement,
+  type VerifiedInstructionText,
+} from './ai-planner.js';
+
+export { deriveRunVisibility, type ApprovalVisibility, type RunVisibility } from './visibility.js';
+
+export {
+  EVALUATION_ARM,
+  MOCK_EVALUATION_LABEL,
+  buildEvaluationScorecard,
+  type EvaluationExecution,
+  type EvaluationScorecard,
+} from './evaluation.js';
 
 export {
   COORDINATOR_PHASES,

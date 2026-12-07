@@ -61,12 +61,16 @@ export type InstructionRetrieval =
       readonly instructionId: string;
     };
 
+export function usesBrowser(tools: readonly string[]): boolean {
+  return tools.includes('browser-deterministic') || tools.includes('browser-ai');
+}
+
 export function requiredInstructionIds(input: {
   readonly id: string;
   readonly tools: readonly string[];
 }): readonly string[] {
   const ids: string[] = [input.id, ...UNIVERSAL_INSTRUCTION_IDS];
-  if (input.tools.includes('browser-deterministic')) {
+  if (usesBrowser(input.tools)) {
     ids.push(...BROWSER_INSTRUCTION_IDS);
   }
   return ids;
@@ -172,6 +176,16 @@ export const CORE_INSTRUCTION_CATALOG: readonly InstructionRecord[] = [
     pointer: 'Capability cancel instructions field in the code-defined registry.',
     revision: CURRENT_INSTRUCTION_REVISION,
     pin: 'f1ec063a1658a77b4925a7f1a8baae3ff183107d69268cb44e4236110b29b1e7',
+  },
+  {
+    id: 'synthetic-ai-browse',
+    capabilityId: 'synthetic-ai-browse',
+    capabilityVersion: '1',
+    audience: 'all',
+    home: 'packages/rocket-core/src/capability.ts',
+    pointer: 'Capability synthetic-ai-browse instructions field in the code-defined registry.',
+    revision: CURRENT_INSTRUCTION_REVISION,
+    pin: '44537da2425cb0f1710bbfc7c9d3fa12e3ad1b8f095f79d727a7264971c6f1cb',
   },
 ];
 

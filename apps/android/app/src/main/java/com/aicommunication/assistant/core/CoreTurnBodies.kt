@@ -23,6 +23,39 @@ object CoreTurnBodies {
         append("}")
     }
 
+    fun runObjective(
+        idempotencyKey: String,
+        targetUrl: String,
+        capabilityId: String?,
+        objective: String?
+    ): String = buildString {
+        append("{\"idempotencyKey\":")
+        append(json(idempotencyKey))
+        append(",\"kind\":\"run\",\"targetUrl\":")
+        append(json(targetUrl))
+        if (capabilityId != null) {
+            append(",\"capabilityId\":")
+            append(json(capabilityId))
+        }
+        if (objective != null) {
+            append(",\"objective\":")
+            append(json(objective))
+        }
+        append("}")
+    }
+
+    fun confirm(approvalId: String, actionHash: String): String = decision(approvalId, actionHash)
+
+    fun reject(approvalId: String, actionHash: String): String = decision(approvalId, actionHash)
+
+    private fun decision(approvalId: String, actionHash: String): String = buildString {
+        append("{\"approvalId\":")
+        append(json(approvalId))
+        append(",\"actionHash\":")
+        append(json(actionHash))
+        append("}")
+    }
+
     fun statePath(requestId: String): String =
         "/api/v1/core/state?requestId=${requestId.encodeForQuery()}"
 

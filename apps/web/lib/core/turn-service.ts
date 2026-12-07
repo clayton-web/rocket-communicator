@@ -2,6 +2,8 @@ import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
 
+import { loadCoreIndex } from './core-db';
+
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
@@ -22,13 +24,16 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
+import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
 import {
+  AI_BROWSER_BUDGET,
   buildCoreReport,
   buildUsageRows,
   coordinate,
+  deriveRunVisibility,
   type AgentCapability,
   type CoreReport,
   type CoordinatorResult,
@@ -47,6 +52,8 @@ export interface TurnCommand {
   idempotencyKey: string;
   kind: TurnKind;
   targetUrl?: string;
+  capabilityId?: string;
+  objective?: string;
   parentRequestId?: string | null;
   from?: string;
   to?: string;
@@ -64,6 +71,19 @@ export interface TurnPresentation {
   isRetry: boolean;
   attempt: number | null;
   result: CoreReport | { verificationReference: string | null; outcomeKind: string | null } | null;
+  pendingApproval?: {
+    approvalId: string;
+    summary: string;
+    expiresAt: string;
+    actionHash: string;
+  } | null;
+  spend?: { committed: number; calculated: number; measurementClass: string } | null;
+  visibility: {
+    waitingForApproval: boolean;
+    unresolved: boolean;
+    detail: string | null;
+    externalAction: 'unknown' | 'none_recorded' | 'recorded';
+  };
   history: {
     items: Array<{ id: string; status: string; workflowId: string; createdAt: string }>;
     nextCursor: CoreHistoryCursor | null;
@@ -125,7 +145,22 @@ async function present(
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
   const request = await getCoreRequest(db, organizationId, requestId);
   const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-  return {
+  const approval =
+    request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
+      ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
+      : null;
+  const visibility = deriveRunVisibility({
+    nowMs: Date.now(),
+    requestStatus: request.status as CoreStatus,
+    executionStatus: (execution?.status as CoreStatus | undefined) ?? null,
+    startedAtMs: execution?.startedAt ? execution.startedAt.getTime() : null,
+    maxDurationMs: AI_BROWSER_BUDGET.maxDurationMs,
+    approval: approval
+      ? { decision: approval.decision, expiresAtMs: approval.expiresAt.getTime() }
+      : null,
+    consequentialExecuted: approval?.decision === 'approved',
+  });
+  const base = {
     requestId: request.id,
     status: request.status as CoreStatus,
     workflowId: request.workflowId,
@@ -137,7 +172,31 @@ async function present(
     isRetry: execution?.isRetry ?? false,
     attempt: execution?.attempt ?? null,
     result,
+    visibility,
     history: await historyFor(db, organizationId),
+  };
+  if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
+    return base;
+  }
+  const pending = visibility.waitingForApproval
+    ? await (await loadCoreIndex()).findPendingApproval(db, organizationId, requestId)
+    : null;
+  const spend = execution
+    ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
+    : null;
+  return {
+    ...base,
+    ...(pending
+      ? {
+          pendingApproval: {
+            approvalId: pending.id,
+            summary: pending.summary,
+            expiresAt: pending.expiresAt.toISOString(),
+            actionHash: pending.actionHash,
+          },
+        }
+      : {}),
+    ...(spend ? { spend } : {}),
   };
 }
 
@@ -153,6 +212,18 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
+  planner?: (prompt: string) => Promise<unknown> | unknown;
+  sessionFor?: (
+    targetUrl: string,
+  ) =>
+    | import('./ai-browser-adapter').BrowserSession
+    | Promise<import('./ai-browser-adapter').BrowserSession>;
+  prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
+  modelProvider?: string;
+  modelId?: string;
+  approvalTtlMs?: number;
+  now?: () => Date;
+  liveEndpoint?: string | null;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -164,7 +235,7 @@ async function settleInterruptedRun(
   db: DbClient,
   runtime: Pick<
     Awaited<ReturnType<typeof coreRuntime>>,
-    'createCoreAuditEvent' | 'markCoreRequestStatus'
+    'createCoreAuditEvent' | 'finishCoreExecution' | 'markCoreRequestStatus'
   >,
   input: {
     organizationId: string;
@@ -184,6 +255,21 @@ async function settleInterruptedRun(
     );
     if (settled.status !== 'outcome_uncertain') {
       return;
+    }
+    if (input.executionId) {
+      await runtime.finishCoreExecution(db, {
+        organizationId: input.organizationId,
+        executionId: input.executionId,
+        status: 'outcome_uncertain',
+        completedAt: new Date(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'interrupted',
+        stepCount: 0,
+        attempt: 1,
+        isRetry: false,
+      });
     }
     await runtime.createCoreAuditEvent(db, {
       organizationId: input.organizationId,
@@ -323,6 +409,30 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  if (
+    command.capabilityId === 'synthetic-ai-browse' ||
+    (command.objective !== undefined && command.capabilityId === undefined) ||
+    (command.capabilityId !== undefined && command.capabilityId !== capabilityIdFor(command.kind))
+  ) {
+    return runObjectiveTurn(
+      command,
+      {
+        db,
+        planner: options?.planner,
+        sessionFor: options?.sessionFor,
+        prices: options?.prices,
+        modelProvider: options?.modelProvider,
+        modelId: options?.modelId,
+        approvalTtlMs: options?.approvalTtlMs,
+        now: options?.now,
+        registry: options?.registry,
+        liveEndpoint: options?.liveEndpoint,
+      },
+      (requestId, created, result) =>
+        present(db, command.organizationId, requestId, created, result),
+      correlationId,
+    );
+  }
   const selected = selectCapability(
     options?.registry ?? CORE_CAPABILITY_REGISTRY,
     capabilityIdFor(command.kind),
@@ -411,10 +521,13 @@ export async function performTurn(
     if (command.kind === 'cancel') {
       if (decision.coreStatus === 'completed' && command.parentRequestId) {
         try {
-          const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-          if (parent.status === 'pending' || parent.status === 'running') {
-            await markCoreRequestStatus(db, command.organizationId, parent.id, 'cancelled');
-          }
+          await (
+            await loadCoreIndex()
+          ).closeCancelledRun(db, {
+            organizationId: command.organizationId,
+            requestId: command.parentRequestId,
+            now: new Date(),
+          });
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
             throw error;
@@ -481,19 +594,6 @@ export async function performTurn(
     executionId = execution.id;
 
     const durationMs = runDecision.run.durationMs;
-    const finished = await finishCoreExecution(db, {
-      organizationId: command.organizationId,
-      executionId: execution.id,
-      status: runDecision.coreStatus,
-      completedAt: new Date(),
-      durationMs,
-      outcomeKind: runDecision.outcomeKind,
-      verificationReference: runDecision.verificationReference,
-      errorClass: runDecision.errorClass,
-      stepCount: runDecision.run.steps,
-      attempt: runDecision.run.attempt,
-      isRetry: runDecision.run.isRetry,
-    });
     const usage = buildUsageRows({
       requestId: created.record.id,
       capabilityId: selected.capability.id,
@@ -503,26 +603,45 @@ export async function performTurn(
       durationMs,
       steps: runDecision.run.steps,
     });
-    await createCoreUsageRecords(
-      db,
-      usage.map((row) => ({
-        executionId: finished.id,
-        organizationId: row.organizationId,
-        kind: row.kind,
-        quantity: row.quantity,
-        unit: row.unit,
-        costAmount: row.costAmount,
-        currency: row.currency,
-        pricingVersion: row.pricingVersion,
-        measurementClass: row.measurementClass,
-      })),
-    );
-    await markCoreRequestStatus(
-      db,
-      command.organizationId,
-      created.record.id,
-      runDecision.coreStatus,
-    );
+    const marked = await db.$transaction(async (tx) => {
+      const finished = await finishCoreExecution(tx, {
+        organizationId: command.organizationId,
+        executionId: execution.id,
+        status: runDecision.coreStatus,
+        completedAt: new Date(),
+        durationMs,
+        outcomeKind: runDecision.outcomeKind,
+        verificationReference: runDecision.verificationReference,
+        errorClass: runDecision.errorClass,
+        stepCount: runDecision.run.steps,
+        attempt: runDecision.run.attempt,
+        isRetry: runDecision.run.isRetry,
+      });
+      await createCoreUsageRecords(
+        tx,
+        usage.map((row) => ({
+          executionId: finished.id,
+          organizationId: row.organizationId,
+          kind: row.kind,
+          quantity: row.quantity,
+          unit: row.unit,
+          costAmount: row.costAmount,
+          currency: row.currency,
+          pricingVersion: row.pricingVersion,
+          measurementClass: row.measurementClass,
+        })),
+      );
+      return markCoreRequestStatus(
+        tx,
+        command.organizationId,
+        created.record.id,
+        runDecision.coreStatus,
+        {
+          onlyIfCurrentStatusIn: ['running', 'awaiting_approval'],
+        },
+      );
+    });
+    const cancelWon = marked.status === 'cancelled' && runDecision.coreStatus !== 'cancelled';
     await createCoreAuditEvent(db, {
       organizationId: command.organizationId,
       actorKind: 'system',
@@ -533,14 +652,16 @@ export async function performTurn(
           : 'execution_finished',
       outcome: runDecision.coreStatus,
       requestId: created.record.id,
-      executionId: finished.id,
+      executionId: execution.id,
       correlationId,
       note: withContext(
-        runDecision.executorInvoked
-          ? runDecision.outcomeKind === 'injection_suspected'
-            ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
-            : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
-          : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
+        cancelWon
+          ? 'Cancel requested; execution finished; external effects may have occurred.'
+          : runDecision.executorInvoked
+            ? runDecision.outcomeKind === 'injection_suspected'
+              ? 'Injected instruction ignored. The run stopped. Page content was not stored.'
+              : `Execution finished with ${runDecision.outcomeKind ?? runDecision.coreStatus}.`
+            : `Coordinator refused before delegation: ${runDecision.failure ?? 'refused'}. No browser was launched.`,
         runDecision,
       ),
     });
@@ -552,7 +673,7 @@ export async function performTurn(
   } catch (error) {
     await settleInterruptedRun(
       db,
-      { createCoreAuditEvent, markCoreRequestStatus },
+      { createCoreAuditEvent, finishCoreExecution, markCoreRequestStatus },
       {
         organizationId: command.organizationId,
         actorId: command.actorId,
@@ -590,6 +711,7 @@ async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport
       quantity: row.quantity,
       costAmount: row.costAmount,
       measurementClass: row.measurementClass as CoreReport['measurementClasses'][number],
+      commitmentState: row.commitmentState,
     })),
   });
 }
@@ -626,6 +748,58 @@ export class CoreDisabledError extends Error {
     super('Core is off.');
     this.name = 'CoreDisabledError';
   }
+}
+
+export async function confirmTurn(
+  actor: { organizationId: string; actorId: string },
+  body: { approvalId: string; actionHash: string },
+  options?: TurnPorts,
+): Promise<TurnPresentation | { conflict: true }> {
+  const db = options?.db ?? (await getDb());
+  const result = await confirmAndContinue({
+    db,
+    organizationId: actor.organizationId,
+    actorId: actor.actorId,
+    approvalId: body.approvalId,
+    actionHash: body.actionHash,
+    ports: {
+      db,
+      planner: options?.planner,
+      sessionFor: options?.sessionFor,
+      prices: options?.prices,
+      modelProvider: options?.modelProvider,
+      modelId: options?.modelId,
+      registry: options?.registry,
+      now: options?.now,
+    },
+    now: options?.now,
+  });
+  if (result.outcome === 'conflict') return { conflict: true };
+  return present(db, actor.organizationId, result.requestId, false, {
+    verificationReference: null,
+    outcomeKind: result.outcomeKind,
+  });
+}
+
+export async function rejectTurn(
+  actor: { organizationId: string; actorId: string },
+  body: { approvalId: string; actionHash: string },
+  options?: TurnPorts,
+): Promise<TurnPresentation | { conflict: true }> {
+  const db = options?.db ?? (await getDb());
+  const result = await rejectAndStop({
+    db,
+    organizationId: actor.organizationId,
+    actorId: actor.actorId,
+    approvalId: body.approvalId,
+    actionHash: body.actionHash,
+    now: options?.now,
+  });
+  if (result.outcome === 'conflict') return { conflict: true };
+  return present(db, actor.organizationId, result.requestId, false, {
+    verificationReference: null,
+    outcomeKind: 'approval_rejected',
+  });
 }
 
 export class CoreCoordinationError extends Error {

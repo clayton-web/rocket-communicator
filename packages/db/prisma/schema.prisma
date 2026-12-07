@@ -1363,6 +1363,16 @@ model CoreExecution {
   verificationReference String?   @map("verification_reference") @db.VarChar(128)
   errorClass            String?   @map("error_class") @db.VarChar(64)
   stepCount             Int       @default(0) @map("step_count")
+  /// Provider name for an AI run. Null for deterministic runs. Not a secret.
+  modelProvider         String?   @map("model_provider") @db.VarChar(64)
+  /// Model id for an AI run. Null for deterministic runs.
+  modelId               String?   @map("model_id") @db.VarChar(128)
+  /// Digest of assembled authoritative context. Not instruction text.
+  contextDigest         String?   @map("context_digest") @db.VarChar(64)
+  /// Reference manifest only: ids, revisions, pins, homes, source commit. No instruction text.
+  contextRefs           Json?     @map("context_refs")
+  /// Compare-and-set owner of an approval continuation. Null until a confirm wins the lease.
+  continuationOwner     String?   @map("continuation_owner") @db.VarChar(64)
 
   @@index([organizationId, requestId], map: "core_execution_org_request_idx")
   @@index([organizationId, startedAt], map: "core_execution_org_started_at_idx")
@@ -1382,9 +1392,47 @@ model CoreUsageRecord {
   pricingVersion   String?  @map("pricing_version") @db.VarChar(64)
   measurementClass String   @map("measurement_class") @db.VarChar(32)
   recordedAt       DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  /// outstanding, settled, released, or uncertain. Null on ordinary measurement rows.
+  commitmentState  String?  @map("commitment_state") @db.VarChar(16)
+  /// Idempotency identity of one provider call within an execution. Null on non-commitment rows.
+  callSequence     Int?     @map("call_sequence")
+  /// classification, planning, retry, replan, or resumed. Null on non-commitment rows.
+  callClass        String?  @map("call_class") @db.VarChar(32)
 
+  @@unique([executionId, callSequence], map: "core_usage_record_execution_call_seq_key")
   @@index([organizationId, executionId], map: "core_usage_record_org_execution_idx")
+  @@index([recordedAt], map: "core_usage_record_recorded_at_idx")
   @@map("core_usage_record")
+}
+
+/// One owner approval bound to a material action. No foreign keys. No page text or instruction text.
+model CoreApproval {
+  id              String    @id @db.VarChar(64)
+  organizationId  String    @map("organization_id") @db.VarChar(64)
+  requestId       String    @map("request_id") @db.VarChar(64)
+  executionId     String    @map("execution_id") @db.VarChar(64)
+  stepIndex       Int       @map("step_index")
+  actorId         String    @map("actor_id") @db.VarChar(64)
+  actionHash      String    @map("action_hash") @db.VarChar(64)
+  permissionsHash String    @map("permissions_hash") @db.VarChar(64)
+  actionType      String    @map("action_type") @db.VarChar(32)
+  targetOrigin    String    @map("target_origin") @db.VarChar(256)
+  targetPath      String    @map("target_path") @db.VarChar(512)
+  selector        String?   @db.VarChar(256)
+  elementIdentity String?   @map("element_identity") @db.VarChar(256)
+  accessibleName  String?   @map("accessible_name") @db.VarChar(256)
+  formAction      String?   @map("form_action") @db.VarChar(256)
+  formMethod      String?   @map("form_method") @db.VarChar(16)
+  payloadHash     String    @map("payload_hash") @db.VarChar(64)
+  summary         String    @db.VarChar(500)
+  decision        String    @db.VarChar(16)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
+  consumedAt      DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([organizationId, requestId], map: "core_approval_org_request_idx")
+  @@map("core_approval")
 }
 
 /// Core audit row. `note` is a derived phrase, never raw instruction text or page content.

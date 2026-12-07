@@ -40,6 +40,7 @@ describe('coordination lifecycle', () => {
     expect([...CORE_STATUSES]).toEqual([
       'pending',
       'running',
+      'awaiting_approval',
       'completed',
       'failed',
       'cancelled',

@@ -15,6 +15,7 @@ export interface ReportUsageRow {
   quantity: number | null;
   costAmount: number | null;
   measurementClass: MeasurementClass;
+  commitmentState?: string | null;
 }
 
 export interface CoreReport {
@@ -24,18 +25,32 @@ export interface CoreReport {
   executionsByStatus: Record<CoreStatus, number>;
   outcomes: Record<string, number>;
   errors: Record<string, number>;
-  tokens: 'n/a';
-  tokenDetail: 'n/a (deterministic)';
+  tokens: string;
+  tokenDetail: string;
   cost: 'n/a' | { amount: number; label: 'calculated' };
+  /** Conservative commitments. Not added into calculated cost. */
+  commitments: { outstanding: number; uncertain: number; settledEstimated: number };
+  /** Calculated cost divided by verified_read_back rows. Null when either side is missing. */
+  costPerVerifiedSuccess: number | null;
   elapsedMs: number;
   measurementClasses: MeasurementClass[];
   missingDataCount: number;
+  /**
+   * Authoritative context is reconstructable from references.
+   * Ephemeral observations are discarded. The full historical model input is not.
+   */
+  context: {
+    reconstructable: 'authoritative-references-only';
+    historicalModelInput: 'not-reconstructable';
+    ephemeralObservations: 'discarded';
+  };
 }
 
 function emptyStatuses(): Record<CoreStatus, number> {
   return {
     pending: 0,
     running: 0,
+    awaiting_approval: 0,
     completed: 0,
     failed: 0,
     cancelled: 0,
@@ -66,9 +81,13 @@ export function buildCoreReport(input: {
   const outcomeKeys: string[] = [];
   const errorKeys: string[] = [];
   let elapsedMs = 0;
+  let verified = 0;
   for (const row of input.executions) {
     if (CORE_STATUSES.includes(row.status)) {
       executionsByStatus[row.status] += 1;
+    }
+    if (row.outcomeKind === 'verified_read_back') {
+      verified += 1;
     }
     if (row.outcomeKind) {
       outcomeKeys.push(row.outcomeKind);
@@ -83,6 +102,10 @@ export function buildCoreReport(input: {
   let missingDataCount = 0;
   let calculated = 0;
   let sawCalculated = false;
+  let outstanding = 0;
+  let uncertain = 0;
+  let settledEstimated = 0;
+  let providerTokens: number | null = null;
   for (const row of input.usage) {
     classes.add(row.measurementClass);
     if (
@@ -91,9 +114,20 @@ export function buildCoreReport(input: {
     ) {
       missingDataCount += 1;
     }
-    if (row.measurementClass === 'calculated' && row.costAmount !== null) {
+    if (row.kind === 'ai_cost_commitment' && row.costAmount !== null) {
+      if (row.commitmentState === 'outstanding') outstanding += row.costAmount;
+      else if (row.commitmentState === 'uncertain') uncertain += row.costAmount;
+      else if (row.commitmentState === 'settled') settledEstimated += row.costAmount;
+    } else if (row.measurementClass === 'calculated' && row.costAmount !== null) {
       sawCalculated = true;
       calculated += row.costAmount;
+    }
+    if (
+      (row.kind === 'input_tokens' || row.kind === 'output_tokens') &&
+      row.measurementClass === 'provider_reported' &&
+      row.quantity !== null
+    ) {
+      providerTokens = (providerTokens ?? 0) + row.quantity;
     }
   }
 
@@ -105,11 +139,28 @@ export function buildCoreReport(input: {
     executionsByStatus,
     outcomes: sortedCounts(outcomeKeys),
     errors: sortedCounts(errorKeys),
-    tokens: 'n/a',
-    tokenDetail: 'n/a (deterministic)',
+    tokens: providerTokens === null ? 'n/a' : String(providerTokens),
+    tokenDetail:
+      providerTokens !== null
+        ? 'provider_reported'
+        : input.usage.some(
+              (row) =>
+                (row.kind === 'input_tokens' || row.kind === 'output_tokens') &&
+                row.measurementClass === 'estimated' &&
+                row.quantity !== null,
+            )
+          ? 'estimated'
+          : 'n/a (deterministic)',
     cost: sawCalculated ? { amount: calculated, label: 'calculated' } : 'n/a',
+    commitments: { outstanding, uncertain, settledEstimated },
+    costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,
     elapsedMs,
     measurementClasses,
     missingDataCount,
+    context: {
+      reconstructable: 'authoritative-references-only',
+      historicalModelInput: 'not-reconstructable',
+      ephemeralObservations: 'discarded',
+    },
   };
 }

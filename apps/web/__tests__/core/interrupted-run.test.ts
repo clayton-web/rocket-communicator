@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as dbRuntime from '@aicaa/db/runtime';
+import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
+import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { performTurn } from '@/lib/core/turn-service';
 import { setOperationalLogSinkForTests } from '@/lib/observability/log';
 
@@ -55,6 +57,7 @@ describe('interrupted run recovery', () => {
     db = await createTestDatabase();
     lines = [];
     setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
     setOperationalLogSinkForTests((line) => {
       lines.push(line);
     });
@@ -64,6 +67,7 @@ describe('interrupted run recovery', () => {
   afterEach(async () => {
     delete process.env.CORE_ENABLED;
     setOperationalLogSinkForTests(null);
+    setCoreIndexForTests(null);
     resetDbRuntimeForTests();
     await db.close();
   });

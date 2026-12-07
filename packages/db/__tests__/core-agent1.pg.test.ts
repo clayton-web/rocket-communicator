@@ -1,0 +1,435 @@
+/**
+ * Real PostgreSQL 17 concurrency for WP-AGENT-1 spend.
+ * Skipped unless AICAA_PG_CONCURRENCY_URL is a loopback database with migrations applied.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createPrismaClient, type DbClient } from '../src/index.js';
+import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
+import {
+  closeCancelledRun,
+  consumeCoreApproval,
+  createCoreApproval,
+  reserveCoreSpend,
+  settleCoreSpend,
+} from '../src/core/agent1-repository.js';
+
+const RAW_URL = process.env.AICAA_PG_CONCURRENCY_URL;
+
+function assertLoopback(raw: string): string {
+  const url = new URL(raw);
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname.toLowerCase())) {
+    throw new Error(`AICAA_PG_CONCURRENCY_URL must be loopback, got ${url.hostname}.`);
+  }
+  return raw;
+}
+
+describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
+  let url = '';
+  const clients: DbClient[] = [];
+
+  beforeAll(() => {
+    url = assertLoopback(RAW_URL ?? '');
+  });
+
+  afterAll(async () => {
+    await Promise.all(clients.map((client) => client.$disconnect()));
+  });
+
+  function client(): DbClient {
+    const created = createPrismaClient(url);
+    clients.push(created);
+    return created;
+  }
+
+  async function clearCommitments(): Promise<void> {
+    const database = new URL(url).pathname.replace(/^\//, '').split('?')[0] ?? '';
+    if (database !== 's1_fresh' && database !== 's1_pre') {
+      throw new Error(`Refusing to delete commitments in database ${database || 'unknown'}.`);
+    }
+    const db = client();
+    await db.coreUsageRecord.deleteMany({ where: { kind: 'ai_cost_commitment' } });
+  }
+
+  it('stops two organizations from jointly exceeding the global monthly ceiling', async () => {
+    await clearCommitments();
+    const left = client();
+    const right = client();
+    const stamp = Date.now().toString();
+    const make = async (db: DbClient, org: string) => {
+      const request = await createCoreRequest(db, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: `synthetic-ai-browse v1; objective ${org}`,
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: `global-${org}-${stamp}`,
+      });
+      const execution = await createCoreExecution(db, {
+        requestId: request.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      return { requestId: request.record.id, executionId: execution.id };
+    };
+    const seed = await make(left, `org-seed-${stamp}`);
+    await left.coreUsageRecord.create({
+      data: {
+        id: `cu_seed_${stamp}`,
+        executionId: seed.executionId,
+        organizationId: `org-seed-${stamp}`,
+        kind: 'ai_cost_commitment',
+        quantity: null,
+        unit: 'usd',
+        costAmount: 49.6,
+        currency: 'USD',
+        pricingVersion: 's1-mock',
+        measurementClass: 'estimated',
+        commitmentState: 'outstanding',
+        callSequence: 1,
+        callClass: 'planning',
+      },
+    });
+    const a = await make(left, `org-a-${stamp}`);
+    const b = await make(right, `org-b-${stamp}`);
+    const [first, second] = await Promise.all([
+      reserveCoreSpend(left, {
+        organizationId: `org-a-${stamp}`,
+        requestId: a.requestId,
+        executionId: a.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+      }),
+      reserveCoreSpend(right, {
+        organizationId: `org-b-${stamp}`,
+        requestId: b.requestId,
+        executionId: b.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+      }),
+    ]);
+    const outcomes = [first.outcome, second.outcome].sort();
+    expect(outcomes).toEqual(['refused', 'reserved']);
+    const refused = first.outcome === 'refused' ? first : second;
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'global_month' });
+  });
+
+  it('does not let two calls on one task exceed the task ceiling', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `task-${Date.now()}`;
+    const request = await createCoreRequest(db, {
+      organizationId: 'org-task',
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'synthetic-ai-browse v1; objective task',
+      workflowId: 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: stamp,
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId: 'org-task',
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+    });
+    const other = client();
+    const [first, second] = await Promise.all([
+      reserveCoreSpend(db, {
+        organizationId: 'org-task',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.4,
+        pricingVersion: 's1-mock',
+      }),
+      reserveCoreSpend(other, {
+        organizationId: 'org-task',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 2,
+        callClass: 'retry',
+        reservationUsd: 0.4,
+        pricingVersion: 's1-mock',
+      }),
+    ]);
+    expect([first.outcome, second.outcome].sort()).toEqual(['refused', 'reserved']);
+  });
+
+  it('stops two tasks in one organization from jointly exceeding the monthly ceiling', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `org-${Date.now()}`;
+    const org = `org-month-${stamp}`;
+    const make = async (key: string) => {
+      const request = await createCoreRequest(db, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'synthetic-ai-browse v1; objective org',
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: `${stamp}-${key}`,
+      });
+      const execution = await createCoreExecution(db, {
+        requestId: request.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      return { requestId: request.record.id, executionId: execution.id };
+    };
+    const seed = await make('seed');
+    await db.coreUsageRecord.create({
+      data: {
+        id: `cu_org_${stamp}`,
+        executionId: seed.executionId,
+        organizationId: org,
+        kind: 'ai_cost_commitment',
+        quantity: null,
+        unit: 'usd',
+        costAmount: 49.6,
+        currency: 'USD',
+        pricingVersion: 's1-mock',
+        measurementClass: 'estimated',
+        commitmentState: 'outstanding',
+        callSequence: 1,
+        callClass: 'planning',
+      },
+    });
+    const a = await make('a');
+    const b = await make('b');
+    const other = client();
+    const [first, second] = await Promise.all([
+      reserveCoreSpend(db, {
+        organizationId: org,
+        requestId: a.requestId,
+        executionId: a.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+      }),
+      reserveCoreSpend(other, {
+        organizationId: org,
+        requestId: b.requestId,
+        executionId: b.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+      }),
+    ]);
+    expect([first.outcome, second.outcome].sort()).toEqual(['refused', 'reserved']);
+    const refused = first.outcome === 'refused' ? first : second;
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'organization_month' });
+  });
+
+  it('settles one commitment once when two settlements race', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `settle-${Date.now()}`;
+    const request = await createCoreRequest(db, {
+      organizationId: 'org-settle',
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'synthetic-ai-browse v1; objective settle',
+      workflowId: 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: stamp,
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId: 'org-settle',
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+    });
+    await reserveCoreSpend(db, {
+      organizationId: 'org-settle',
+      requestId: request.record.id,
+      executionId: execution.id,
+      callSequence: 1,
+      callClass: 'planning',
+      reservationUsd: 0.1,
+      pricingVersion: 's1-mock',
+    });
+    const usage = {
+      inputTokens: 3,
+      outputTokens: 1,
+      calculatedUsd: 0.01,
+      pricingVersion: 's1-mock',
+      source: 'estimated' as const,
+    };
+    const other = client();
+    const [first, second] = await Promise.all([
+      settleCoreSpend(db, {
+        organizationId: 'org-settle',
+        executionId: execution.id,
+        callSequence: 1,
+        usage,
+      }),
+      settleCoreSpend(other, {
+        organizationId: 'org-settle',
+        executionId: execution.id,
+        callSequence: 1,
+        usage,
+      }),
+    ]);
+    expect([first.transitioned, second.transitioned].sort()).toEqual([false, true]);
+    const tokens = await db.coreUsageRecord.count({
+      where: { executionId: execution.id, kind: 'input_tokens' },
+    });
+    expect(tokens).toBe(1);
+    const commitment = await db.coreUsageRecord.findFirst({
+      where: { executionId: execution.id, kind: 'ai_cost_commitment' },
+    });
+    expect(commitment?.measurementClass).toBe('estimated');
+    expect(commitment?.costAmount).toBe(0.1);
+  });
+
+  it('lets only one confirm consume an approval', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `consume-${Date.now()}`;
+    const request = await createCoreRequest(db, {
+      organizationId: 'org-consume',
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'synthetic-ai-browse v1; objective consume',
+      workflowId: 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: stamp,
+    });
+    await db.coreRequest.update({
+      where: { id: request.record.id },
+      data: { status: 'awaiting_approval' },
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId: 'org-consume',
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'awaiting_approval',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+    });
+    const approval = await createCoreApproval(db, {
+      organizationId: 'org-consume',
+      requestId: request.record.id,
+      executionId: execution.id,
+      stepIndex: 1,
+      actorId: 'owner',
+      actionHash: 'hash',
+      permissionsHash: 'perm',
+      actionType: 'click',
+      targetOrigin: 'http://127.0.0.1:9',
+      targetPath: '/form',
+      selector: '#submit',
+      elementIdentity: 'submit-1',
+      accessibleName: 'Submit',
+      formAction: null,
+      formMethod: null,
+      payloadHash: 'abc',
+      summary: 'click',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const other = client();
+    const input = {
+      organizationId: 'org-consume',
+      approvalId: approval.id,
+      actorId: 'owner',
+      actionHash: 'hash',
+      now: new Date(),
+      leaseId: '',
+    };
+    const [first, second] = await Promise.all([
+      consumeCoreApproval(db, { ...input, leaseId: 'lease-a' }),
+      consumeCoreApproval(other, { ...input, leaseId: 'lease-b' }),
+    ]);
+    expect([first.outcome, second.outcome].sort()).toEqual(['conflict', 'consumed']);
+  });
+
+  it('does not cancel the execution when the request changes before the cancel write', async () => {
+    const db = client();
+    const other = client();
+    const stamp = `close-${Date.now()}`;
+    const request = await createCoreRequest(db, {
+      organizationId: 'org-close',
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'synthetic-ai-browse v1; objective close',
+      workflowId: 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: stamp,
+    });
+    await db.coreRequest.update({
+      where: { id: request.record.id },
+      data: { status: 'awaiting_approval' },
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId: 'org-close',
+      method: 'browser-ai',
+      engine: 'mock-planner',
+      status: 'awaiting_approval',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holding: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      holding = resolve;
+    });
+    const lock = db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM core_request WHERE id = ${request.record.id} FOR UPDATE`;
+      await tx.coreRequest.update({
+        where: { id: request.record.id },
+        data: { status: 'running' },
+      });
+      holding();
+      await released;
+    });
+    await held;
+    const closedPromise = closeCancelledRun(other, {
+      organizationId: 'org-close',
+      requestId: request.record.id,
+      now: new Date(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    release();
+    const closed = await closedPromise;
+    await lock;
+    expect(closed.closed).toBe(false);
+    const storedRequest = await other.coreRequest.findFirst({ where: { id: request.record.id } });
+    const storedExecution = await other.coreExecution.findFirst({ where: { id: execution.id } });
+    expect(storedRequest?.status).toBe('running');
+    expect(storedExecution?.status).toBe('awaiting_approval');
+  });
+});

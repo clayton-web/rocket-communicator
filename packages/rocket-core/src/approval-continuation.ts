@@ -1,0 +1,145 @@
+import { canonicalize } from './instructions.js';
+
+export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+export interface MaterialEffect {
+  readonly actionType: string;
+  readonly origin: string;
+  readonly path: string;
+  readonly selector: string;
+  readonly elementIdentity: string;
+  readonly accessibleName: string;
+  readonly formAction: string | null;
+  readonly formMethod: string | null;
+  readonly payloadHash: string;
+}
+
+export function permissionsHash(
+  input: {
+    readonly capabilityId: string;
+    readonly capabilityVersion: string;
+    readonly permittedOrigins: readonly string[];
+    readonly actorId: string;
+    readonly organizationId: string;
+  },
+  digest: (value: string) => string,
+): string {
+  return digest(
+    canonicalize({
+      actorId: input.actorId,
+      capabilityId: input.capabilityId,
+      capabilityVersion: input.capabilityVersion,
+      organizationId: input.organizationId,
+      permittedOrigins: [...input.permittedOrigins].sort(),
+    }),
+  );
+}
+
+export function actionHash(
+  input: {
+    readonly organizationId: string;
+    readonly actorId: string;
+    readonly requestId: string;
+    readonly executionId: string;
+    readonly stepIndex: number;
+    readonly capabilityId: string;
+    readonly capabilityVersion: string;
+    readonly effect: MaterialEffect;
+    readonly permissionsHash: string;
+  },
+  digest: (value: string) => string,
+): string {
+  return digest(
+    canonicalize({
+      accessibleName: input.effect.accessibleName,
+      actionType: input.effect.actionType,
+      actorId: input.actorId,
+      capabilityId: input.capabilityId,
+      capabilityVersion: input.capabilityVersion,
+      elementIdentity: input.effect.elementIdentity,
+      executionId: input.executionId,
+      formAction: input.effect.formAction,
+      formMethod: input.effect.formMethod,
+      organizationId: input.organizationId,
+      origin: input.effect.origin,
+      path: input.effect.path,
+      payloadHash: input.effect.payloadHash,
+      permissionsHash: input.permissionsHash,
+      requestId: input.requestId,
+      selector: input.effect.selector,
+      stepIndex: input.stepIndex,
+    }),
+  );
+}
+
+export function sameMaterialEffect(left: MaterialEffect, right: MaterialEffect): boolean {
+  return (
+    left.actionType === right.actionType &&
+    left.origin === right.origin &&
+    left.path === right.path &&
+    left.selector === right.selector &&
+    left.elementIdentity === right.elementIdentity &&
+    left.accessibleName === right.accessibleName &&
+    left.formAction === right.formAction &&
+    left.formMethod === right.formMethod &&
+    left.payloadHash === right.payloadHash
+  );
+}
+
+export type Reconstruction = 'proceed' | 'invalidate' | 'uncertain';
+
+/**
+ * Read-only replay is not assumed to rebuild every browser.
+ * Missing live state is uncertainty. A different material effect invalidates.
+ * Nothing is invented.
+ */
+export function reconstructionDecision(input: {
+  readonly replayComplete: boolean;
+  readonly live: MaterialEffect | null;
+  readonly approved: MaterialEffect;
+}): Reconstruction {
+  if (!input.replayComplete || input.live === null) return 'uncertain';
+  if (!sameMaterialEffect(input.approved, input.live)) return 'invalidate';
+  return 'proceed';
+}
+
+export interface DerivedStep {
+  readonly stepIndex: number;
+  readonly actionType: string;
+  readonly path: string;
+  readonly selector: string;
+  readonly payloadHash: string;
+}
+
+/** Metadata only. No page text, prompt, or model response. */
+export function stepAuditNote(step: DerivedStep): string {
+  return `step=${step.stepIndex} action=${step.actionType} path=${step.path} selector=${step.selector} payload=${step.payloadHash}`;
+}
+
+export function parseStepAuditNote(note: string): DerivedStep | null {
+  const match = /^step=(\d+) action=([a-z_]+) path=(\S*) selector=(\S*) payload=([0-9a-f]*)$/.exec(
+    note.trim(),
+  );
+  if (
+    !match ||
+    !match[1] ||
+    !match[2] ||
+    match[3] === undefined ||
+    match[4] === undefined ||
+    !match[5]
+  ) {
+    return null;
+  }
+  return {
+    stepIndex: Number(match[1]),
+    actionType: match[2],
+    path: match[3],
+    selector: match[4],
+    payloadHash: match[5],
+  };
+}
+
+export function approvalSummary(effect: MaterialEffect): string {
+  const summary = `${effect.actionType} ${effect.origin}${effect.path} ${effect.selector}`.trim();
+  return summary.length <= 500 ? summary : summary.slice(0, 500);
+}

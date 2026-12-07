@@ -37,6 +37,9 @@ export async function coreErrorResponse(error: unknown): Promise<Response> {
     if (error.code === 'NOT_FOUND') {
       return jsonErrorResponse('NOT_FOUND', error.message, 404);
     }
+    if (error.code === 'DOMAIN_CONFLICT') {
+      return jsonErrorResponse('INVALID_STATE_TRANSITION', error.message, 409);
+    }
     if (error.code === 'VALIDATION') {
       return jsonErrorResponse('VALIDATION_ERROR', error.message, 400);
     }

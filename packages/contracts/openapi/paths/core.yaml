@@ -60,14 +60,36 @@ paths:
     post:
       operationId: confirmCoreTurn
       tags: [Core]
-      summary: Unused until WP-AGENT-1
+      summary: Confirm one pending Core approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approvalId, actionHash]
+              properties:
+                approvalId:
+                  type: string
+                  maxLength: 64
+                actionHash:
+                  type: string
+                  maxLength: 64
       responses:
+        '200':
+          description: The approval was consumed once and the continuation finished or became uncertain
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreTurnResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
         '401':
           $ref: '../components/responses.yaml#/components/responses/Unauthorized'
         '403':
           $ref: '../components/responses.yaml#/components/responses/Forbidden'
         '409':
-          description: Confirm is unused until WP-AGENT-1
+          description: The approval was already consumed, expired, or did not match
           content:
             application/json:
               schema:
@@ -76,14 +98,36 @@ paths:
     post:
       operationId: rejectCoreTurn
       tags: [Core]
-      summary: Unused until WP-AGENT-1
+      summary: Reject one pending Core approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approvalId, actionHash]
+              properties:
+                approvalId:
+                  type: string
+                  maxLength: 64
+                actionHash:
+                  type: string
+                  maxLength: 64
       responses:
+        '200':
+          description: The approval was rejected and no consequential action ran
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreTurnResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
         '401':
           $ref: '../components/responses.yaml#/components/responses/Unauthorized'
         '403':
           $ref: '../components/responses.yaml#/components/responses/Forbidden'
         '409':
-          description: Reject is unused until WP-AGENT-1
+          description: The approval was not pending
           content:
             application/json:
               schema:

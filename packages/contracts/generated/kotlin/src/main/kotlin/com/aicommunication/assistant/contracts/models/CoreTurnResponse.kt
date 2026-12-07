@@ -15,6 +15,9 @@
 
 package com.aicommunication.assistant.contracts.models
 
+import com.aicommunication.assistant.contracts.models.CorePendingApproval
+import com.aicommunication.assistant.contracts.models.CoreRunVisibility
+import com.aicommunication.assistant.contracts.models.CoreSpend
 
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -35,6 +38,9 @@ import java.io.Serializable
  * @param attempt 
  * @param result Deterministic report or verification result. No extra fields.
  * @param history Organization history page.
+ * @param pendingApproval 
+ * @param spend 
+ * @param visibility 
  */
 
 
@@ -76,7 +82,16 @@ data class CoreTurnResponse (
 
     /* Organization history page. */
     @Json(name = "history")
-    val history: kotlin.Any? = null
+    val history: kotlin.Any? = null,
+
+    @Json(name = "pendingApproval")
+    val pendingApproval: CorePendingApproval? = null,
+
+    @Json(name = "spend")
+    val spend: CoreSpend? = null,
+
+    @Json(name = "visibility")
+    val visibility: CoreRunVisibility? = null
 
 ) : Serializable {
     companion object {

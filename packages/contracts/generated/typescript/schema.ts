@@ -64,7 +64,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Unused until WP-AGENT-1 */
+        /** Confirm one pending Core approval */
         post: operations["confirmCoreTurn"];
         delete?: never;
         options?: never;
@@ -81,7 +81,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Unused until WP-AGENT-1 */
+        /** Reject one pending Core approval */
         post: operations["rejectCoreTurn"];
         delete?: never;
         options?: never;
@@ -1480,6 +1480,10 @@ export interface components {
             from?: string;
             /** @description Exclusive report window end, as an ISO-8601 instant. */
             to?: string;
+            /** @description Optional registered capability id. Deterministic selection uses this before any model call. */
+            capabilityId?: string;
+            /** @description Derived objective text. Not stored raw; the server keeps a digest. */
+            objective?: string;
         };
         CoreTurnResponse: {
             requestId: string;
@@ -1496,6 +1500,9 @@ export interface components {
             result?: Record<string, never>;
             /** @description Organization history page. */
             history?: Record<string, never>;
+            pendingApproval?: components["schemas"]["CorePendingApproval"];
+            spend?: components["schemas"]["CoreSpend"];
+            visibility?: components["schemas"]["CoreRunVisibility"];
         };
         CoreStateResponse: {
             requestId: string;
@@ -1504,6 +1511,9 @@ export interface components {
             verificationReference?: string;
             result?: Record<string, never>;
             history?: Record<string, never>;
+            pendingApproval?: components["schemas"]["CorePendingApproval"];
+            spend?: components["schemas"]["CoreSpend"];
+            visibility?: components["schemas"]["CoreRunVisibility"];
         };
         /**
          * @description The only authenticated application role in version one (D048).
@@ -2716,6 +2726,24 @@ export interface components {
         };
         /** @enum {string} */
         CoreTurnKind: "run" | "report" | "cancel";
+        CorePendingApproval: {
+            approvalId: string;
+            summary: string;
+            expiresAt: string;
+            actionHash: string;
+        };
+        CoreSpend: {
+            committed: number;
+            calculated: number;
+            measurementClass: string;
+        };
+        CoreRunVisibility: {
+            waitingForApproval: boolean;
+            unresolved: boolean;
+            /** @enum {string} */
+            externalAction: "unknown" | "none_recorded" | "recorded";
+            detail?: string | null;
+        };
         /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
         /** @enum {string} */
@@ -3109,11 +3137,28 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    approvalId: string;
+                    actionHash: string;
+                };
+            };
+        };
         responses: {
+            /** @description The approval was consumed once and the continuation finished or became uncertain */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreTurnResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description Confirm is unused until WP-AGENT-1 */
+            /** @description The approval was already consumed, expired, or did not match */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3131,11 +3176,28 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    approvalId: string;
+                    actionHash: string;
+                };
+            };
+        };
         responses: {
+            /** @description The approval was rejected and no consequential action ran */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreTurnResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description Reject is unused until WP-AGENT-1 */
+            /** @description The approval was not pending */
             409: {
                 headers: {
                     [name: string]: unknown;

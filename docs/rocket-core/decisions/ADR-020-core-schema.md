@@ -72,3 +72,13 @@ Rules:
 1. Reports distinguish actual usage (provider-reported), calculated costs, estimates and unavailable measurements, and state the classes they mixed.
 2. Compatibility with `strategy/TASK_HISTORY_TELEMETRY_REPORTING.md` §3: its "reported" is Provider-reported. Its "estimated" is Calculated where the value is derived from measured usage and a documented pricing basis, and Estimated where it depends on assumptions or incomplete measurements. Its "allocated" (shared infrastructure cost) is not accepted as a value by this amendment and is not used in WP-RC-A′. A later amendment may add it.
 3. In WP-RC-A′: browser seconds come from Core's own start and stop timestamps and are Estimated. Steps are recorded as measured counts on the execution. A deterministic execution has no AI step, so its token fields are NULL with class Unavailable and the report shows "n/a (deterministic)". Cost is NULL with class Unavailable, because no documented pricing basis applies to a local synthetic run.
+
+## AM-14 — Approval pause, spend commitments, and execution context (WP-AGENT-1 S1)
+
+This amendment is appended. The text above is unchanged.
+
+WP-AGENT-1 S1 adds `awaiting_approval` to the status checks on `core_request` and `core_execution`, and `browser-ai` to the execution method check. It adds `core_approval` for one bound approval: actor, organization, expiry, permissions hash, action hash, and the material target (origin, path, selector, element identity, accessible name, form action, form method, and payload hash). The summary is a derived phrase, not page text.
+
+Spend commitments reuse `core_usage_record`. Nullable columns record commitment state (`outstanding`, `settled`, `released`, `uncertain`) and the call sequence and class that make a reservation idempotent. There is no new spend table.
+
+Nullable columns on `core_execution` record model provider and model id, a context digest, a reference manifest (`context_refs`: ids, revisions, pins, homes, and the source base; no instruction text), and continuation ownership. No raw instruction text column is added. AM-2 conditions 2, 6, and 7 stay in force. This amendment does not create the Core-only database role and does not authorize hosted execution.

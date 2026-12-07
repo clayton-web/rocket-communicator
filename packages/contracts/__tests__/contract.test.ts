@@ -982,4 +982,47 @@ describe('contracts package', () => {
     );
     expect(ownerFacing).toEqual([]);
   });
+
+  it('describes CoreRunVisibility and optional visibility without a commitment field', () => {
+    const doc = parseYaml(
+      readFileSync(path.join(root, 'openapi/components/schemas/core.yaml'), 'utf8'),
+    ) as {
+      components: {
+        schemas: Record<
+          string,
+          {
+            required?: string[];
+            properties?: Record<string, { $ref?: string; enum?: string[]; type?: unknown }>;
+          }
+        >;
+      };
+    };
+    const schemas = doc.components.schemas;
+    const visibility = schemas.CoreRunVisibility;
+    expect(visibility).toBeDefined();
+    expect(Object.keys(visibility?.properties ?? {}).sort()).toEqual([
+      'detail',
+      'externalAction',
+      'unresolved',
+      'waitingForApproval',
+    ]);
+    expect([...(visibility?.required ?? [])].sort()).toEqual([
+      'externalAction',
+      'unresolved',
+      'waitingForApproval',
+    ]);
+    expect(visibility?.properties?.externalAction?.enum).toEqual([
+      'unknown',
+      'none_recorded',
+      'recorded',
+    ]);
+    expect(visibility?.properties?.detail?.type).toEqual(['string', 'null']);
+    expect(schemas.CoreTurnResponse?.properties?.visibility?.$ref).toBe(
+      '#/components/schemas/CoreRunVisibility',
+    );
+    expect(schemas.CoreStateResponse?.properties?.visibility?.$ref).toBe(
+      '#/components/schemas/CoreRunVisibility',
+    );
+    expect(schemas.CoreSpend?.properties?.commitments).toBeUndefined();
+  });
 });

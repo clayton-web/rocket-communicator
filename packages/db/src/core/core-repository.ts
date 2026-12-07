@@ -1,12 +1,15 @@
 import { randomBytes } from 'node:crypto';
 
-import type { DbClient } from '../client/create-prisma-client.js';
-import { idempotencyKeyConflict, notFound } from '../errors/persistence-errors.js';
+import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
+import { idempotencyKeyConflict, invalidState, notFound } from '../errors/persistence-errors.js';
 import { Prisma } from '../generated/client/index.js';
+
+export type CoreDb = DbClient | DbTransaction;
 
 export const CORE_STATUSES = [
   'pending',
   'running',
+  'awaiting_approval',
   'completed',
   'failed',
   'cancelled',
@@ -14,6 +17,25 @@ export const CORE_STATUSES = [
 ] as const;
 
 export type CoreStatus = (typeof CORE_STATUSES)[number];
+
+export const CORE_METHODS = ['browser-deterministic', 'browser-ai'] as const;
+export type CoreMethod = (typeof CORE_METHODS)[number];
+
+const TRANSITIONS: Record<CoreStatus, readonly CoreStatus[]> = {
+  pending: ['running', 'cancelled', 'failed', 'completed'],
+  running: ['awaiting_approval', 'completed', 'failed', 'cancelled', 'outcome_uncertain'],
+  awaiting_approval: ['running', 'cancelled', 'failed', 'outcome_uncertain'],
+  completed: [],
+  failed: [],
+  cancelled: [],
+  outcome_uncertain: [],
+};
+
+export function canTransitionCoreStatus(from: CoreStatus, to: CoreStatus): boolean {
+  return TRANSITIONS[from].includes(to);
+}
+
+const WRITABLE_EXECUTION_STATUSES: readonly CoreStatus[] = ['running', 'awaiting_approval'];
 
 export const CORE_MEASUREMENT_CLASSES = [
   'provider_reported',
@@ -41,13 +63,18 @@ export interface CreateCoreRequestInput {
 export interface CreateCoreExecutionInput {
   requestId: string;
   organizationId: string;
-  method: 'browser-deterministic';
+  method: CoreMethod;
   engine: string;
   status: CoreStatus;
   attempt: number;
   isRetry: boolean;
   startedAt: Date;
   stepCount?: number;
+  modelProvider?: string | null;
+  modelId?: string | null;
+  contextDigest?: string | null;
+  contextRefs?: Prisma.InputJsonValue | null;
+  continuationOwner?: string | null;
 }
 
 export interface FinishCoreExecutionInput {
@@ -74,6 +101,10 @@ export interface CreateCoreUsageInput {
   currency: string | null;
   pricingVersion: string | null;
   measurementClass: CoreMeasurementClass;
+  commitmentState?: 'outstanding' | 'settled' | 'released' | 'uncertain' | null;
+  callSequence?: number | null;
+  callClass?: string | null;
+  recordedAt?: Date;
 }
 
 export interface CreateCoreAuditInput {
@@ -109,7 +140,7 @@ function isUniqueConflict(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
 
-export async function createCoreRequest(db: DbClient, input: CreateCoreRequestInput) {
+export async function createCoreRequest(db: CoreDb, input: CreateCoreRequestInput) {
   const data = {
     id: newId('cr'),
     organizationId: input.organizationId,
@@ -161,32 +192,34 @@ export async function createCoreRequest(db: DbClient, input: CreateCoreRequestIn
 }
 
 export async function markCoreRequestStatus(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   requestId: string,
   status: CoreStatus,
-  options?: { onlyIfCurrentStatus?: CoreStatus },
+  options?: { onlyIfCurrentStatus?: CoreStatus; onlyIfCurrentStatusIn?: readonly CoreStatus[] },
 ) {
+  const current = await getCoreRequest(db, organizationId, requestId);
+  const currentStatus = current.status as CoreStatus;
+  const guard =
+    options?.onlyIfCurrentStatusIn ??
+    (options?.onlyIfCurrentStatus === undefined ? null : [options.onlyIfCurrentStatus]);
+  if (guard && !guard.includes(currentStatus)) {
+    return current;
+  }
+  if (!canTransitionCoreStatus(currentStatus, status)) {
+    throw invalidState(`Core request cannot move from ${currentStatus} to ${status}.`);
+  }
   const updated = await db.coreRequest.updateMany({
-    where: {
-      id: requestId,
-      organizationId,
-      ...(options?.onlyIfCurrentStatus === undefined
-        ? {}
-        : { status: options.onlyIfCurrentStatus }),
-    },
+    where: { id: requestId, organizationId, status: currentStatus },
     data: { status },
   });
   if (updated.count !== 1) {
-    if (options?.onlyIfCurrentStatus !== undefined) {
-      return getCoreRequest(db, organizationId, requestId);
-    }
-    throw notFound('Core request was not found in this organization.');
+    return getCoreRequest(db, organizationId, requestId);
   }
   return getCoreRequest(db, organizationId, requestId);
 }
 
-export async function getCoreRequest(db: DbClient, organizationId: string, requestId: string) {
+export async function getCoreRequest(db: CoreDb, organizationId: string, requestId: string) {
   const record = await db.coreRequest.findFirst({
     where: { id: requestId, organizationId },
   });
@@ -197,7 +230,7 @@ export async function getCoreRequest(db: DbClient, organizationId: string, reque
 }
 
 export async function listCoreRequests(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   options: { limit: number; cursor?: CoreHistoryCursor | null },
 ) {
@@ -225,7 +258,7 @@ export async function listCoreRequests(
   return { items: page, nextCursor };
 }
 
-export async function createCoreExecution(db: DbClient, input: CreateCoreExecutionInput) {
+export async function createCoreExecution(db: CoreDb, input: CreateCoreExecutionInput) {
   return db.coreExecution.create({
     data: {
       id: newId('cx'),
@@ -238,13 +271,22 @@ export async function createCoreExecution(db: DbClient, input: CreateCoreExecuti
       isRetry: input.isRetry,
       startedAt: input.startedAt,
       stepCount: input.stepCount ?? 0,
+      modelProvider: input.modelProvider ?? null,
+      modelId: input.modelId ?? null,
+      contextDigest: input.contextDigest ?? null,
+      contextRefs: input.contextRefs ?? undefined,
+      continuationOwner: input.continuationOwner ?? null,
     },
   });
 }
 
-export async function finishCoreExecution(db: DbClient, input: FinishCoreExecutionInput) {
+export async function finishCoreExecution(db: CoreDb, input: FinishCoreExecutionInput) {
   const updated = await db.coreExecution.updateMany({
-    where: { id: input.executionId, organizationId: input.organizationId },
+    where: {
+      id: input.executionId,
+      organizationId: input.organizationId,
+      status: { in: [...WRITABLE_EXECUTION_STATUSES] },
+    },
     data: {
       status: input.status,
       completedAt: input.completedAt,
@@ -258,7 +300,13 @@ export async function finishCoreExecution(db: DbClient, input: FinishCoreExecuti
     },
   });
   if (updated.count !== 1) {
-    throw notFound('Core execution was not found in this organization.');
+    const existing = await db.coreExecution.findFirst({
+      where: { id: input.executionId, organizationId: input.organizationId },
+    });
+    if (!existing) {
+      throw notFound('Core execution was not found in this organization.');
+    }
+    return existing;
   }
   const record = await db.coreExecution.findFirst({
     where: { id: input.executionId, organizationId: input.organizationId },
@@ -270,7 +318,7 @@ export async function finishCoreExecution(db: DbClient, input: FinishCoreExecuti
 }
 
 export async function getCoreExecutionForRequest(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   requestId: string,
 ) {
@@ -280,7 +328,7 @@ export async function getCoreExecutionForRequest(
   });
 }
 
-export async function createCoreUsageRecords(db: DbClient, rows: CreateCoreUsageInput[]) {
+export async function createCoreUsageRecords(db: CoreDb, rows: CreateCoreUsageInput[]) {
   if (rows.length === 0) {
     return [];
   }
@@ -299,6 +347,10 @@ export async function createCoreUsageRecords(db: DbClient, rows: CreateCoreUsage
           currency: row.currency,
           pricingVersion: row.pricingVersion,
           measurementClass: row.measurementClass,
+          commitmentState: row.commitmentState ?? null,
+          callSequence: row.callSequence ?? null,
+          callClass: row.callClass ?? null,
+          ...(row.recordedAt ? { recordedAt: row.recordedAt } : {}),
         },
       }),
     );
@@ -306,7 +358,7 @@ export async function createCoreUsageRecords(db: DbClient, rows: CreateCoreUsage
   return created;
 }
 
-export async function createCoreAuditEvent(db: DbClient, input: CreateCoreAuditInput) {
+export async function createCoreAuditEvent(db: CoreDb, input: CreateCoreAuditInput) {
   return db.coreAuditEvent.create({
     data: {
       id: newId('ca'),
@@ -324,7 +376,7 @@ export async function createCoreAuditEvent(db: DbClient, input: CreateCoreAuditI
 }
 
 export async function listCoreExecutionsInWindow(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   from: Date,
   to: Date,
@@ -339,7 +391,7 @@ export async function listCoreExecutionsInWindow(
 }
 
 export async function listCoreUsageInWindow(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   from: Date,
   to: Date,
@@ -354,7 +406,7 @@ export async function listCoreUsageInWindow(
 }
 
 export async function countCoreRequestsInWindow(
-  db: DbClient,
+  db: CoreDb,
   organizationId: string,
   from: Date,
   to: Date,
