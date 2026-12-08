@@ -117,6 +117,24 @@ export const CANCEL_CAPABILITY: AgentCapability = {
   delegates: false,
 };
 
+/**
+ * Organizations allowed to run the local S2 evaluation.
+ * Production tenants are not listed. The runner may pass a narrower list.
+ */
+export const LOCAL_S2_EVALUATION_ORGANIZATIONS = [
+  'org_s2_local',
+  'org_ai',
+  'org_eval',
+  'org_chrome',
+] as const;
+
+export function s2EvaluationOrganizationAllowed(
+  organizationId: string,
+  allowlist: readonly string[] = LOCAL_S2_EVALUATION_ORGANIZATIONS,
+): boolean {
+  return allowlist.includes(organizationId);
+}
+
 /** The only registry. Adding an entry is a reviewed code change. */
 export const CORE_CAPABILITY_REGISTRY: readonly AgentCapability[] = [
   SYNTHETIC_PAGE_READ_CAPABILITY,

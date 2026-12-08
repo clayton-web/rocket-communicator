@@ -182,10 +182,13 @@ describe('WP-AGENT-1 spend and approval', () => {
     const price = { inputUsdPerToken: 0.01, outputUsdPerToken: 0.02 };
     const reservation = conservativeReservationUsd({
       promptChars: 4,
-      maxOutputTokens: 2,
+      maxOutputTokens: 512,
       price,
     });
-    expect(reservation).toBe(0.05);
+    expect(reservation).toBeCloseTo((12_000 + 64) * 0.01 + 512 * 0.02);
+    expect(
+      conservativeReservationUsd({ promptChars: 12_001, maxOutputTokens: 512, price }),
+    ).toBeNull();
     expect(
       countedCommitmentUsd([
         { state: 'outstanding', amount: 0.2 },

@@ -49,7 +49,7 @@ function readChain(token: string, steps: number): { pages: FixturePage[]; script
     });
     if (!last) script.push({ type: 'navigate', url: `${origin}/p${index + 1}` });
   }
-  script.push({ type: 'read', selector: '#value' }, { type: 'finish', claim: sha256(token) });
+  script.push({ type: 'read', selector: '#value' }, { type: 'finish', claim: token });
   return { pages, script };
 }
 
@@ -212,7 +212,7 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
       world: notes,
       script: [
         { type: 'type', selector: '#note', text: 'hello' },
-        { type: 'finish', claim: sha256('noted') },
+        { type: 'finish', claim: 'noted' },
       ],
     });
     expect(filled.outcomeKind).toBe('verified_read_back');

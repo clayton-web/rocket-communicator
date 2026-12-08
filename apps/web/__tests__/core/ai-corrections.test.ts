@@ -7,6 +7,7 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
+import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
 import { confirmTurn, performTurn, type TurnPresentation } from '@/lib/core/turn-service';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { buildCoreReport } from '@/lib/core/rules';
@@ -783,18 +784,17 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   it('settles a session failure after consume inside the recovery try', async () => {
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
     const paused = await run('consume-gap', world, [{ type: 'click', selector: '#submit' }]);
+    const execution = await db.prisma.coreExecution.findFirstOrThrow({
+      where: { requestId: paused.requestId },
+    });
+    dropHeldApprovalSession(execution.id);
     const confirmed = await confirmTurn(
       owner,
       {
         approvalId: paused.pendingApproval?.approvalId ?? '',
         actionHash: paused.pendingApproval?.actionHash ?? '',
       },
-      {
-        db: db.prisma,
-        sessionFor: () => {
-          throw new Error('injected after consume');
-        },
-      },
+      { db: db.prisma },
     );
     expect('conflict' in confirmed).toBe(false);
     if ('conflict' in confirmed) return;
@@ -802,7 +802,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     const stored = await rows(paused.requestId);
     expect(stored.request?.status).toBe('outcome_uncertain');
     expect(stored.execution?.status).toBe('outcome_uncertain');
-    expect(stored.execution?.errorClass).toBe('interrupted_after_approval');
+    expect(stored.execution?.errorClass).toBe('session_lost');
     expect(world.submitCount).toBe(0);
     expect(stored.audits.some((row) => row.action === 'approval_consumed')).toBe(true);
   });

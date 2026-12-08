@@ -224,6 +224,11 @@ export interface TurnPorts {
   approvalTtlMs?: number;
   now?: () => Date;
   liveEndpoint?: string | null;
+  sourceCommit?: string | null;
+  fixtureId?: string | null;
+  fixtureContentHash?: string | null;
+  ceilings?: import('./rules').SpendCeilings;
+  evaluationAllowlist?: readonly string[];
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -427,6 +432,11 @@ export async function performTurn(
         now: options?.now,
         registry: options?.registry,
         liveEndpoint: options?.liveEndpoint,
+        sourceCommit: options?.sourceCommit,
+        fixtureId: options?.fixtureId,
+        fixtureContentHash: options?.fixtureContentHash,
+        ceilings: options?.ceilings,
+        evaluationAllowlist: options?.evaluationAllowlist,
       },
       (requestId, created, result) =>
         present(db, command.organizationId, requestId, created, result),
@@ -771,6 +781,7 @@ export async function confirmTurn(
       modelId: options?.modelId,
       registry: options?.registry,
       now: options?.now,
+      evaluationAllowlist: options?.evaluationAllowlist,
     },
     now: options?.now,
   });

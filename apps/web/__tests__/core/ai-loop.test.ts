@@ -122,7 +122,7 @@ describe('WP-AGENT-1 mocked AI loop', () => {
       key: 'ai-read-0001',
       url: `${origin}/read`,
       world,
-      script: [{ type: 'finish', claim: sha256('alpha') }],
+      script: [{ type: 'finish', claim: 'alpha' }],
       prompts,
     });
     expect(result.status).toBe('completed');
