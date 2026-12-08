@@ -339,3 +339,54 @@ Append-only security/workflow record. For capability actions: truthful capabilit
 ### Version One / MVP
 
 Ship boundaries in [MILESTONES.md](MILESTONES.md).
+
+---
+
+## Colliding identifiers and terms
+
+These names are not interchangeable. The ID convention is recorded once in [rocket-core/DECISION_REGISTER.md](rocket-core/DECISION_REGISTER.md) §1: new identifiers are document-prefixed.
+
+### M1–M3, M-1–M-8, and M2
+
+- **GOV-M1…GOV-M11** are governance controls ([rocket-core/DECISION_REGISTER.md](rocket-core/DECISION_REGISTER.md) §1). Bare M1–M7 in that governance sense means GOV-M1–GOV-M7. Bare M8–M11 in that sense means GOV-M8–GOV-M11.
+- **PR2-M1 and PR2-M2** are the closed PR #2 merge conditions (RCA#314). Bare M1 or M2 in that ruling is not a GOV-M control.
+- **M-1–M-8**, written with a hyphen, is not a live series in the active documents. Do not read it as GOV-M or as PR2-M.
+
+### S1 and S2
+
+- **S1-A…S1-F** are Stage 1 decision letters (DECISION_REGISTER §7).
+- **S1G1…S1G8** are Stage 1 operational gates.
+- **WP-S1-0…WP-S1-6** are Stage 1 work-package identifiers.
+- **Stage 1, Stage 2, and Stage 3** are the implementation stages in [rocket-core/MASTER_ARCHITECTURE.md](rocket-core/MASTER_ARCHITECTURE.md). Write them as words. S2 is not an identifier for Stage 2, for a work package, or for an S1 gate.
+
+### D-IDs
+
+- **D001–D184**, a D and three digits, are communicator decisions in [DECISIONS.md](DECISIONS.md). No new D plus three-digit token is created.
+- **P0-D, DEV-D, OPA-D, and PR7ADM-D** are qualified phase decisions (DECISION_REGISTER §1).
+- **D-A…D-E** are the director letter series for Stage 1. They are not communicator D-records.
+- **OD-n** are owner decisions.
+
+### Capability
+
+Three meanings. They are not interchangeable (DECISION_REGISTER §1).
+
+1. **Capability** — the communicator authorization grant bound to a Task and an Assignment, defined above.
+2. **TaskCapability** — the communicator term for that task-bound grant record.
+3. **AgentCapability** — the Core registry record. It is not a communicator Capability.
+
+### Principle 14
+
+The words "Principle 14" are ambiguous. Use the qualified name.
+
+- [rocket-core/MASTER_ARCHITECTURE.md](rocket-core/MASTER_ARCHITECTURE.md) §14 is Knowledge Quality and Provenance.
+- FINAL GOVERNING PRINCIPLES item 14 in that file is "Production changes require explicit authorization."
+- The communication principle is only **FP-COMMUNICATION-PRECISION**. Do not call it Principle 14.
+
+### Interval terms
+
+No document in this repository defines "protected interval." Do not attach that name to any term below. The name is unresolved.
+
+- **Follow-up interval** — the retired A8.0 preset and Phase 2 interval (D095, superseded in part). Handoff confirms no follow-up interval (D102).
+- **Reminder occurrence** — 09:00 organization-local on a local calendar date (D103). It is not a fixed 24-hour interval.
+- **Scheduler wake-up interval** — how often an external scheduler invokes the application. It is not the reminder schedule ([DEPLOYMENT.md](DEPLOYMENT.md)).
+- **Gmail polling interval** — A5 polling every five minutes (D065). It is not a reminder interval.

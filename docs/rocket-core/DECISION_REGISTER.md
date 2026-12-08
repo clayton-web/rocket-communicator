@@ -33,6 +33,8 @@ Source records keep their IDs. New documents use the qualified form. No new `D` 
 | Execution record                  | —             | `BrowserExecutionEngine.execute` returns an `ExecutorObservation`. The execution record is Core's (`ExecutionRecord` and CoreExecution). ADR-022 is not amended (t247u A1.7)                                      | t247u A1.7                                  |
 | EDD-40…53                         | —             | Director formulation t247u; owner ratification (DOC-1); not operational authorization (§2d). EDD-53 records the S1 budget proposal and requires owner confirmation at AG2                                         | t247u; (DOC-1); (AG1)                       |
 
+ID convention. A new identifier is document-prefixed, for example FA-M1, STOP-M1, and AUD-E. A bare M, S, D, R, G, or A number is not an identifier. The collisions are defined in `docs/GLOSSARY.md`.
+
 The director-issued letter series (D-A…D-E, S1-A…S1-F, IDEM, U-1…U-5, R-A…R-D, K1…K9, W1…W5) keep their form. In handover text, always qualify bare "R5", "E2", "C5", "G1" and "D1".
 
 ## 2. Director decisions recorded from t5u (EDD-n)
