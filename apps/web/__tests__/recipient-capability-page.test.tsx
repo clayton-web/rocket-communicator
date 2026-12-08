@@ -52,17 +52,13 @@ function baseTask(overrides: Partial<TaskDto> = {}): TaskDto {
     dueAt: null,
     waitingUntil: null,
     priority: 'normal',
-    derivedUrgency: 'normal',
+    derivedUrgency: null,
     notes: [],
     reminder: {
       nextReminderAt: null,
-      reminderStage: 0,
-      waitingPaused: false,
+      paused: false,
     },
-    retention: {
-      deleteAfter: '2026-08-12T19:00:00.000Z',
-      policy: 'active_task',
-    },
+    retention: {},
     version: 2,
     etag: '"task-task_ui_1-v2"',
     createdAt: '2026-07-13T19:00:00.000Z',
@@ -486,7 +482,7 @@ describe('Recipient summary point presentation', () => {
             createdAt: '2026-07-13T19:05:00.000Z',
             attribution: { kind: 'owner', ownerUserId: 'owner_ui' },
           },
-        ] as TaskDto['notes'],
+        ] as unknown as TaskDto['notes'],
       },
     );
 
@@ -505,7 +501,7 @@ describe('Recipient summary point presentation', () => {
           createdAt: '2026-08-01T21:30:00.000Z',
           attribution: { kind: 'owner', ownerUserId: 'owner_ui' },
         },
-      ] as TaskDto['notes'],
+      ] as unknown as TaskDto['notes'],
     });
 
     // Notes render their body only. Recorded so a future note timestamp is a deliberate
@@ -645,7 +641,7 @@ describe('Recipient timestamp presentation (P1.5)', () => {
           createdAt: '2026-07-14T19:00:00.000Z',
           attribution: { kind: 'owner', ownerUserId: 'owner_ui' },
         },
-      ] as TaskDto['notes'],
+      ] as unknown as TaskDto['notes'],
     });
 
     expect(screen.getByText('Follow up with the customer')).toBeInTheDocument();

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { asOrganizationId, asOwnerId } from '@aicaa/domain';
 
 vi.mock('@/lib/owner/require-owner-page', () => ({
   requireOwnerPage: vi.fn(),
@@ -72,7 +73,11 @@ describe('A7.8 Owner Task pages auth gate', () => {
     cleanup();
     vi.mocked(requireOwnerPage).mockResolvedValue({
       user: { id: 'owner_1' } as never,
-      actor: { kind: 'owner', ownerId: 'owner_1', organizationId: 'org_1' },
+      actor: {
+        kind: 'owner',
+        ownerId: asOwnerId('owner_1'),
+        organizationId: asOrganizationId('org_1'),
+      },
       session: {
         ownerId: 'owner_1',
         organizationId: 'org_1',
@@ -131,8 +136,8 @@ describe('A7.8 Owner Task pages auth gate', () => {
       priority: 'normal',
       derivedUrgency: null,
       notes: [],
-      reminder: { nextReminderAt: null, reminderStage: 0, waitingPaused: false },
-      retention: { deleteAfter: '2026-08-18T00:00:00.000Z', policy: 'active_task' },
+      reminder: { nextReminderAt: null, paused: false },
+      retention: {},
       version: 1,
       etag: '"task-task_1-v1"',
       createdAt: '2026-07-18T00:00:00.000Z',
@@ -213,8 +218,8 @@ describe('A7.8 Owner Task pages auth gate', () => {
               },
             },
           },
-          reminder: { nextReminderAt: null, reminderStage: 0, waitingPaused: false },
-          retention: { deleteAfter: '2026-08-18T00:00:00.000Z', policy: 'active_task' },
+          reminder: { nextReminderAt: null, paused: false },
+          retention: {},
           version: 5,
           etag: '"task-task_notes_1-v5"',
           createdAt: '2026-07-28T18:00:00.000Z',
@@ -252,7 +257,11 @@ describe('Owner Task pages surface database failures', () => {
   beforeEach(() => {
     vi.mocked(requireOwnerPage).mockResolvedValue({
       user: { id: 'owner_1' } as never,
-      actor: { kind: 'owner', ownerId: 'owner_1', organizationId: 'org_1' },
+      actor: {
+        kind: 'owner',
+        ownerId: asOwnerId('owner_1'),
+        organizationId: asOrganizationId('org_1'),
+      },
       session: {
         ownerId: 'owner_1',
         organizationId: 'org_1',

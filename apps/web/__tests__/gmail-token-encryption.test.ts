@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { asProcessEnv } from './helpers/process-env';
 import {
   CIPHERTEXT_PURPOSE,
   decryptToken,
@@ -109,10 +110,12 @@ describe('Gmail token encryption (AES-256-GCM, purpose-bound)', () => {
 
   it('rejects an invalid key length at config time', () => {
     expect(() =>
-      getEncryptionKeyMaterial({
-        GMAIL_TOKEN_ENCRYPTION_KEY: 'too-short',
-        GMAIL_TOKEN_ENCRYPTION_KEY_VERSION: '1',
-      }),
+      getEncryptionKeyMaterial(
+        asProcessEnv({
+          GMAIL_TOKEN_ENCRYPTION_KEY: 'too-short',
+          GMAIL_TOKEN_ENCRYPTION_KEY_VERSION: '1',
+        }),
+      ),
     ).toThrow(GmailConfigError);
   });
 

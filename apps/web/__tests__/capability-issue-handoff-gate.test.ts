@@ -64,7 +64,7 @@ function uniqueTokenHash(): string {
 function requestFingerprint(taskId: string, recipientId: string): string {
   return computeHandoffRequestFingerprint(
     {
-      organizationId: org,
+      organizationId: asOrganizationId(org),
       taskId: asTaskId(taskId),
       recipientId: asRecipientId(recipientId),
       acknowledgement: HANDOFF_ACKNOWLEDGEMENT_V1,

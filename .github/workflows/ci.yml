@@ -191,6 +191,9 @@ jobs:
           OWNER_WORKSPACE_DOMAIN: example.com
           OWNER_ORGANIZATION_ID: org_ci_test
 
+      - name: Web test typecheck
+        run: pnpm typecheck:web:tests
+
       - name: Web production build
         run: pnpm build:web
         env:

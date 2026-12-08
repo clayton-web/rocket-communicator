@@ -541,16 +541,18 @@ describe('POST /api/v1/tasks/{taskId}/capabilities (Phase 4C)', () => {
       const task = await seedAssignedTask();
       // submit_work_request may not be on create-assignment default; pick an action beyond assignment
       const allowed = new Set(task.assignment.allowedCapabilityActions);
-      const disallowed = [
-        'view_assigned_task',
-        'complete_task',
-        'mark_task_waiting',
-        'add_task_note',
-        'record_completion_outcome',
-        'return_task_to_owner',
-        'request_clarification',
-        'submit_work_request',
-      ].find((a) => !allowed.has(a));
+      const disallowed = (
+        [
+          'view_assigned_task',
+          'complete_task',
+          'mark_task_waiting',
+          'add_task_note',
+          'record_completion_outcome',
+          'return_task_to_owner',
+          'request_clarification',
+          'submit_work_request',
+        ] as const
+      ).find((action) => !allowed.has(action));
       expect(disallowed).toBeTruthy();
 
       const response = await issueCapability(

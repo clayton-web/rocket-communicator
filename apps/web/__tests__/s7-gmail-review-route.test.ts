@@ -39,6 +39,7 @@ import {
   upsertTemporaryCommunicationExcerpt,
 } from '@aicaa/db';
 import {
+  asCommunicationEventId,
   asOrganizationId,
   asOwnerId,
   ownerActor,
@@ -216,7 +217,7 @@ async function seedEligible(input: {
     organizationId: input.organizationId,
     accountId: input.accountId,
     message: inboxMessage({
-      eventId: input.eventId,
+      eventId: asCommunicationEventId(input.eventId),
       providerMessageId: input.providerMessageId,
       ...input.extras,
     }),
@@ -467,7 +468,10 @@ describe('S7 POST /api/v1/gmail/reviews', () => {
     await upsertCommunicationEvent(db.prisma, {
       organizationId: ORG,
       accountId: 'acct_s7_review',
-      message: inboxMessage({ eventId: 'evt_review_ok', providerMessageId: 'msg_review_ok' }),
+      message: inboxMessage({
+        eventId: asCommunicationEventId('evt_review_ok'),
+        providerMessageId: 'msg_review_ok',
+      }),
     });
     await upsertTemporaryCommunicationExcerpt(db.prisma, {
       organizationId: ORG,

@@ -5,11 +5,11 @@ import {
   DOCUMENTED_DEFAULT_CAPABILITY_TTL_MS,
   MAX_CAPABILITY_TTL_MS,
   MIN_CAPABILITY_TTL_MS,
-  CapabilityTokenError,
   assertValidCapabilityTtlMs,
   getCapabilityTokenConfig,
   parseCapabilityTtlMs,
 } from '@/lib/capability/config';
+import { CapabilityTokenError } from '@/lib/capability/errors';
 
 const ORIGINAL_ENV = { ...process.env };
 

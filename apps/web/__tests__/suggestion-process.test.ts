@@ -86,7 +86,11 @@ async function seedEvent(
   await upsertCommunicationEvent(db.prisma, {
     organizationId: org,
     accountId,
-    message: inboxMessage({ eventId, providerMessageId, ...overrides }),
+    message: inboxMessage({
+      eventId: asCommunicationEventId(eventId),
+      providerMessageId,
+      ...overrides,
+    }),
   });
   if (withExcerpt) {
     await upsertTemporaryCommunicationExcerpt(db.prisma, {

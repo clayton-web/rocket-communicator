@@ -21,7 +21,12 @@ const task: TaskDto = {
       value: 'Call the vendor',
     },
   ],
-  sourceReference: { sourceType: 'manual' },
+  sourceReference: {
+    id: 'src_manual',
+    sourceType: 'manual',
+    dedupeKey: 'dedupe_manual',
+    capturedAt: '2026-07-18T00:00:00.000Z',
+  },
   dueAt: null,
   waitingUntil: null,
   priority: 'normal',
@@ -29,13 +34,9 @@ const task: TaskDto = {
   notes: [],
   reminder: {
     nextReminderAt: null,
-    reminderStage: 0,
-    waitingPaused: false,
+    paused: false,
   },
-  retention: {
-    deleteAfter: '2026-08-18T00:00:00.000Z',
-    policy: 'active_task',
-  },
+  retention: {},
   version: 1,
   etag: '"task-task_handoff_ui_1-v1"',
   createdAt: '2026-07-18T00:00:00.000Z',
@@ -46,7 +47,12 @@ const gmailTask: TaskDto = {
   ...task,
   id: 'task_handoff_ui_gmail',
   etag: '"task-task_handoff_ui_gmail-v1"',
-  sourceReference: { sourceType: 'gmail' },
+  sourceReference: {
+    id: 'src_gmail',
+    sourceType: 'gmail',
+    dedupeKey: 'dedupe_gmail',
+    capturedAt: '2026-07-18T00:00:00.000Z',
+  },
 };
 
 const recipient = {

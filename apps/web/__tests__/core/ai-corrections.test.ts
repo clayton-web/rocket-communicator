@@ -401,7 +401,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
           const session = observe.open();
           return {
             origin: session.origin,
-            trustedOutcome: () => session.trustedOutcome(),
+            trustedOutcome: () => session.trustedOutcome!(),
             observe: () => Promise.reject(new Error('injected observe')),
             act: (action) => session.act(action),
             close: () => session.close(),
@@ -481,7 +481,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
           const session = read.open();
           return {
             origin: session.origin,
-            trustedOutcome: () => session.trustedOutcome(),
+            trustedOutcome: () => session.trustedOutcome!(),
             observe: () => session.observe(),
             act: () => Promise.reject(new Error('injected act')),
             close: () => session.close(),

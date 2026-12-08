@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": false,
+    "plugins": []
+  },
+  "include": ["__tests__/**/*.ts", "__tests__/**/*.tsx", "vitest.setup.ts", "vitest.env.ts"],
+  "exclude": ["node_modules"]
+}
