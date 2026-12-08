@@ -1,6 +1,6 @@
 # Governance and Security
 
-> **Level 1 (always load).** Pinned to main `e7496600`. Director decisions EDD-n (DECISION_REGISTER §2) are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`), as ruled in t184u R3; items marked "in principle" or "proposed" keep that status. Each rule has one authoritative home; a line here is a pointer summary, and the named Level 2 file or source controls.
+> **Level 1 (always load).** Responsibility: the authorization and security controls every task loads. Pinned to main `e7496600`. Director decisions EDD-n (DECISION_REGISTER §2) are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`), as ruled in t184u R3; items marked "in principle" or "proposed" keep that status. Each rule has one authoritative home; a line here is a pointer summary, and the named Level 2 file or source controls.
 
 ## 0. Loading and retrieval (EDD-02; Level 1 = A, Level 2 = B, Level 3 = C)
 

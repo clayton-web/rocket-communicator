@@ -4,6 +4,8 @@ Master Architecture, Implementation Plan and Agent Development Standards
 
 (Authored by Clayton's architecture director; received 2026-11-28. Governing document.)
 
+Responsibility: Rocket Core authority, as named in docs/PROJECT_CONSTITUTION.md.
+
 1. Purpose of This Document
 
 This document establishes the architectural direction, implementation sequence, engineering principles and review standards for the Rocket Core ecosystem.

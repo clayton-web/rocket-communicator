@@ -1,6 +1,6 @@
 # Decision Register
 
-> **Level 2.** Load to check a decision's status, ID or source. WP-GOV-2 Phase G draft, pinned to `e7496600`. An index and reconciliation layer: operative wording stays in the cited source. `docs/DECISIONS.md` and the decision harness (D165) are referenced, never edited by WP-GOV-2. `RCA#n` resolves through `reference/RCA_CITATION_MAP.md`. Execution state is in PROJECT_STATE; open items in `reference/OPEN_ITEMS.md`. Where a `strategy/` annex differs from a decision recorded here, the decision governs.
+> **Level 2.** Responsibility: index of decision status, IDs, and sources. Operative wording stays in the cited source. Load to check a decision's status, ID or source. WP-GOV-2 Phase G draft, pinned to `e7496600`. An index and reconciliation layer: operative wording stays in the cited source. `docs/DECISIONS.md` and the decision harness (D165) are referenced, never edited by WP-GOV-2. `RCA#n` resolves through `reference/RCA_CITATION_MAP.md`. Execution state is in PROJECT_STATE; open items in `reference/OPEN_ITEMS.md`. Where a `strategy/` annex differs from a decision recorded here, the decision governs.
 
 ## 1. ID qualifier scheme (EDD-28: qualified IDs where ambiguous)
 

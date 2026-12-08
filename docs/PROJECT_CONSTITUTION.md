@@ -140,6 +140,8 @@ Binding engineering principles for stack, hosting, and infrastructure choices (D
 
 The list is exhaustive: every active document sits at one of these ranks, and a document not named here is **below authority**.
 
+Unresolved items are recorded in [rocket-core/reference/OPEN_ITEMS.md](rocket-core/reference/OPEN_ITEMS.md). [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) points there.
+
 Conflict resolution:
 
 - A lower-rank document may **describe and enforce** higher-rank law. It may **not originate contradictory product law**; where it does, the lower-rank document is wrong.

@@ -186,6 +186,6 @@ Documentation changes before behaviour, and documentation wins over implementati
 
 - **Committing and pushing happen only when the user explicitly asks for them in the session.** A push to `main` is a Production action: Vercel builds and promotes it automatically with no inspection gate, so a push is never a deployment mechanism ([DEPLOYMENT.md](DEPLOYMENT.md)). When a commit is requested, make one coherent checkpoint whose message names the authorized milestone from [MILESTONES.md](MILESTONES.md).
 - **A8 operational enablement remains separately gated and unauthorized**, step by step. Owner Acceptance Week is deferred (D159) and is not the active next gate; [MILESTONES.md § Forward sequence](MILESTONES.md#forward-sequence) owns current sequencing.
-- Work outside the authorized scope — including drive-by refactoring — **stops** and is parked in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) or a future milestone rather than absorbed quietly.
+- Work outside the authorized scope — including drive-by refactoring — **stops** and is parked in [rocket-core/reference/OPEN_ITEMS.md](rocket-core/reference/OPEN_ITEMS.md) (the open-item home; [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) points there) or a future milestone rather than absorbed quietly.
 - Do not connect cloud resources "while we are here".
 - Do not resolve OPEN_QUESTIONS by inventing answers in code.
