@@ -359,7 +359,7 @@ Buckets: **S** sequencing change accepted · **R** existing control retained · 
 
 - The t136u = RCA#797 and t137u = RCA#813 mapping is **inferred** (RCA#813 l.169; RCA#820 §1). WP-S1-0 confirms it before transcription.
 - Other closed execution rulings (RCA#151–RCA#759) are E and are indexed in `RCA_CITATION_MAP.md`.
-- Transcript-only rulings are preserved as byte copies of the hashed WP-GOV-2 Phase A extracts in `rulings/transcript/RCA-NNNN.md` (hashes in `RCA_CITATION_MAP.md`). Extract-to-transcript fidelity is as reported by that extraction; the hash check is not independent verification against the original transcript (EDD-38).
+- Transcript-only rulings were byte copies of the hashed WP-GOV-2 Phase A extracts. Those copies were removed from the active tree. Each path and its blob SHA at base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f` is in §9. Extract hashes remain in `RCA_CITATION_MAP.md`. Extract-to-transcript fidelity is as reported by that extraction; the hash check is not independent verification against the original transcript (EDD-38).
 
 ## 6. ADRs (`docs/rocket-core/decisions/`; A unless noted)
 
@@ -424,3 +424,109 @@ Buckets: **S** sequencing change accepted · **R** existing control retained · 
   - in-process accept versus HTTP (only if ADR-019's recommendation is rejected);
   - the PM security review (`evidence/production-pm.md`) before any production PM access;
   - the private `rocket-pm-dashboard-app` repository (do not modify or delete).
+
+## 9. Archive rows (removed from the active tree)
+
+These files were removed from the active tree by WP-S2REC-ABC Track B. Each blob SHA is the git blob of that path at base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`. No tag was created. Recover a file with `git cat-file -p <blob>`. Phase 0 ruling files and deliverables 07 and 09 stay in the active tree.
+
+| Path                                                                        | Blob SHA at base                           |
+| --------------------------------------------------------------------------- | ------------------------------------------ |
+| `docs/rocket-core/rulings/transcript/RCA-0003.md`                           | `52a6b0182c16a972f3b54d275394f4ec86ca3c97` |
+| `docs/rocket-core/rulings/transcript/RCA-0151.md`                           | `817c1928cd52c79af0967b5b90ef08a3104e6de5` |
+| `docs/rocket-core/rulings/transcript/RCA-0216.md`                           | `b4fcbe88e11319a4150a80c444188ed88dc38913` |
+| `docs/rocket-core/rulings/transcript/RCA-0228.md`                           | `fc0b58e79990668980165c050f66be11418ef635` |
+| `docs/rocket-core/rulings/transcript/RCA-0247.md`                           | `76c3ff0059022ae1e841175c005a7ce1696b6755` |
+| `docs/rocket-core/rulings/transcript/RCA-0258.md`                           | `7bc391c8ff123e0caa74aa8becd85d7dc31ee71c` |
+| `docs/rocket-core/rulings/transcript/RCA-0277.md`                           | `503b4bf497772660cfb02937b95f38fc93e8fe87` |
+| `docs/rocket-core/rulings/transcript/RCA-0296.md`                           | `3d813cf2626328cfbbd09c76656a958fb8e80a50` |
+| `docs/rocket-core/rulings/transcript/RCA-0309.md`                           | `4373c0f6f23fad23314f48f2577167006b24e8d1` |
+| `docs/rocket-core/rulings/transcript/RCA-0314.md`                           | `2a95ea61f11a8c16a0812bba0bd43004160e7e68` |
+| `docs/rocket-core/rulings/transcript/RCA-0327.md`                           | `83f651221e1a8adb8271f5a80b3be7a6a09c64ac` |
+| `docs/rocket-core/rulings/transcript/RCA-0333.md`                           | `9eb5b604d0daa26a44b0db3609c764b10dbce97a` |
+| `docs/rocket-core/rulings/transcript/RCA-0340.md`                           | `3ce6351552e3f7124f1ca4cd31b0e746f9a30e9b` |
+| `docs/rocket-core/rulings/transcript/RCA-0356.md`                           | `5ec3938fb02edb71e57b18a823427cb5782274d9` |
+| `docs/rocket-core/rulings/transcript/RCA-0374.md`                           | `93a5707cc07a01e92e409a55e7d7b0a623656ccd` |
+| `docs/rocket-core/rulings/transcript/RCA-0386.md`                           | `6d79c6502f04b94cbefd6f7ccdcdbb3738331db8` |
+| `docs/rocket-core/rulings/transcript/RCA-0406.md`                           | `5a42a931bf56ae2541dee3304c825451768394c1` |
+| `docs/rocket-core/rulings/transcript/RCA-0414.md`                           | `2fc64d839cdfaac4393b5d1070d2618b64e7598e` |
+| `docs/rocket-core/rulings/transcript/RCA-0424.md`                           | `1f2625ca51444b7596dec24d2b3707dcf6c013ad` |
+| `docs/rocket-core/rulings/transcript/RCA-0440.md`                           | `1f392faa1176d4e6a1f3eeb77c7ffbe78d18c37a` |
+| `docs/rocket-core/rulings/transcript/RCA-0465.md`                           | `24aa2c59ec6bab5871dfa626a3fa04c4f45999da` |
+| `docs/rocket-core/rulings/transcript/RCA-0469.md`                           | `21b25ecfc87b5f46617090a42cc08bd2474d36c9` |
+| `docs/rocket-core/rulings/transcript/RCA-0496.md`                           | `d97f7387b2c4a1639260913351cdbbe8716114b9` |
+| `docs/rocket-core/rulings/transcript/RCA-0517.md`                           | `b47a517a47d8bb398a7a976625dad4781c997183` |
+| `docs/rocket-core/rulings/transcript/RCA-0527.md`                           | `692b7d06b62b88b7e12abf2d938a0fe59b21d965` |
+| `docs/rocket-core/rulings/transcript/RCA-0532.md`                           | `44a644087f010abac2c011207f001863180f432a` |
+| `docs/rocket-core/rulings/transcript/RCA-0538.md`                           | `c7cba7b30e576458a5c2b9768bdf9c0ea6fe9ab4` |
+| `docs/rocket-core/rulings/transcript/RCA-0545.md`                           | `a515bf5f3c2ca515a84df3cd79e646f7b3ae022d` |
+| `docs/rocket-core/rulings/transcript/RCA-0572.md`                           | `4902f08b32c4dc556ba8d403ae74e7005fda9492` |
+| `docs/rocket-core/rulings/transcript/RCA-0588.md`                           | `1c88b6f43d22b0899d4c5474af076a13a07206bf` |
+| `docs/rocket-core/rulings/transcript/RCA-0606.md`                           | `8b3203b3e7debe6907245bbe0b84174a08e83bb6` |
+| `docs/rocket-core/rulings/transcript/RCA-0615.md`                           | `f7e28f2c2ed990b622cc2d91a4035260d380c265` |
+| `docs/rocket-core/rulings/transcript/RCA-0627.md`                           | `e9f676bb4ea06dc361e8e6661a4b7d9794cd4a37` |
+| `docs/rocket-core/rulings/transcript/RCA-0637.md`                           | `cd4003690a9712a198ea1bc8635ec0e3d8d0aa0c` |
+| `docs/rocket-core/rulings/transcript/RCA-0643.md`                           | `2cc185ea6e4d73b12217a2edb70899e4e2f042e6` |
+| `docs/rocket-core/rulings/transcript/RCA-0659.md`                           | `848ca719d2b21c7c58b9425b376e0f9bea918b4b` |
+| `docs/rocket-core/rulings/transcript/RCA-0663.md`                           | `a99233a97d0bd1b80f0fcf8f2ee11fc8f81bc7cd` |
+| `docs/rocket-core/rulings/transcript/RCA-0670.md`                           | `fd2688f6506606d4dfbc0ce2acab0081a0d1a6f4` |
+| `docs/rocket-core/rulings/transcript/RCA-0707.md`                           | `162ce44f8ac6f37bd472ed3ac824a5c4d01c03ea` |
+| `docs/rocket-core/rulings/transcript/RCA-0737.md`                           | `989bdbb8e493e17190c570638879e4ff503a97b1` |
+| `docs/rocket-core/rulings/transcript/RCA-0759.md`                           | `3a82daa3b23cf09d00d8d1f2ea7eaa1a3f3465e7` |
+| `docs/rocket-core/rulings/transcript/RCA-0782.md`                           | `28f238f03e6b000fe316efe7f1f24c1ec477240a` |
+| `docs/rocket-core/rulings/transcript/RCA-0792.md`                           | `5123e6acbe993df68aeb2ca982adc53379b9a9bd` |
+| `docs/rocket-core/rulings/transcript/RCA-0793.md`                           | `8277c035b21ecbcf978a7fd88ab0669d9ab3abf5` |
+| `docs/rocket-core/rulings/transcript/RCA-0797.md`                           | `79bac590fbaac244fc659f11652c03da99308900` |
+| `docs/rocket-core/rulings/transcript/RCA-0813.md`                           | `5cd55a96c07cebc4a376b03612a52ac9217591e8` |
+| `docs/rocket-core/rulings/transcript/RCA-0820.md`                           | `4cc61ce2213fd1a6ff79f6d86765fddf3257ffb9` |
+| `docs/rocket-core/rulings/transcript/RCA-0828.md`                           | `b81da68f270f27553653fd8049f9de7e9923c20c` |
+| `docs/rocket-core/rulings/transcript/RCA-0848.md`                           | `7f96fa8e2fd79485f4db6220c76dbf87d257be8c` |
+| `docs/rocket-core/rulings/transcript/RCA-0865.md`                           | `55c8dd446c59d71fd80ed4ffb0c69b893ef3e8db` |
+| `docs/rocket-core/rulings/transcript/RCA-0905.md`                           | `2d15cd2f6f6d4e89f185dc9425521b0d7a3f3af5` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_E_SCENARIOS.md`                     | `80e621bcda5839cc3fc1b5bcee425f202b40401a` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_ACTIVE_DEVELOPMENT_PLAN.md`       | `cf27ff41ef097ab093d6035f07e4e3064305ee89` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_ARCHITECTURE_GUIDE.md`            | `9ec9ef938b2a415b66e4e9fa0e594abc7eba9cbd` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_CHANGELOG.md`                     | `7ce842c334916bbef7dfd5cef2e0e41389f8dc43` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_CLARIFICATION_REQUEST.md`         | `dc67db7d7a800ec1e3b70f78a71159e8c06fba42` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_DECISION_REGISTER.md`             | `f2612a95208c36cfccf4c3362cde5f58886140cd` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_FINDINGS_DISPOSITIONS.md`         | `276d9555a47d6d168a01b94629e3905d9e5a1811` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_GOVERNANCE_AND_SECURITY.md`       | `c3bc5a1fcf6dd46287fd577eaf2911e557fbce34` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_OPEN_QUESTIONS.md`                | `0dfd25e607460abd238cc7ea316fa891a5a5a008` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_PRODUCT_ROADMAP.md`               | `647f8eab77226669b7d0152b4df1d26fc46d3dbe` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_PROJECT_STATE.md`                 | `4bb79484a9c3aea72c8eedb8467ce069e7dab06a` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_SCENARIO_RESULTS.md`              | `8325d0aedcbe15cc57de989c5a27f2dec05202ce` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_TOKEN_MEASUREMENTS.md`            | `8f31460b175c9ee20cd2a8017075fa1c5dd6f0e8` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_WP-S1-0_RECONCILIATION.md`        | `a1bd9d1d13f136e83f233245bfd68b8cca6b7fc1` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_token_after_revision.md`          | `133230300471cf34d8e04f8bf1fa4e43adf1c589` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_traceability_matrix.csv`          | `b1f7009e7b408b8db75212f6433895347b90332d` |
+| `docs/rocket-core/audits/wp-gov-2/PHASE_F_traceability_matrix.md`           | `aba5a8be00b6acf88c736dd03c9fea40e8960cef` |
+| `docs/rocket-core/audits/wp-gov-2/README.md`                                | `ee9fbc24bbe1ecb4cd89f144c29d373cfa17397b` |
+| `docs/rocket-core/audits/wp-gov-2/findings/PHASE_E_adversarial_findings.md` | `e9da35db49c98df7fe64b2bf251f650b51e6ecf6` |
+| `docs/rocket-core/audits/wp-gov-2/findings/PHASE_E_coordinator_gaps.md`     | `028c6c65f1db73bed4821839a7ed45b663564bb8` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R1_architecture_findings.md`     | `a1047c1837dc0ed6f7945fe435457356c699934c` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R1_governance_findings.md`       | `b036e5885b4654c6215fb006799cf420db345d4b` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R1_ops_findings.md`              | `bb0a18da21968cc6b38efc0bdfa089076f07cd16` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R1_traceability_findings.md`     | `fffd74609e64d39c0620f72c077d1d50df6e6233` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R2_architecture_findings.md`     | `192c55f5d76db6723e7c8ed78580e0e9795af5aa` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R2_governance_findings.md`       | `97dd4ccb620adf96f65600867d3b7008753e2a8e` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R2_ops_findings.md`              | `27e50d5ebd90bf783bfd322405690486a0eeb47d` |
+| `docs/rocket-core/audits/wp-gov-2/findings/R2_traceability_findings.md`     | `26644856d474eb3e5a73c73fa091be70ea5ddb11` |
+| `docs/rocket-core/deliverables/01-revised-system-architecture.md`           | `f1dab6ca59ce1ba3519ee5c5e244ee64e8a8c43f` |
+| `docs/rocket-core/deliverables/02-capability-matrix.md`                     | `2a082d4d92395f9387b45a9d54ddfa15ab435ce8` |
+| `docs/rocket-core/deliverables/03-repository-inventory.md`                  | `2673b910322605c1b2e683e75635166d0d34444f` |
+| `docs/rocket-core/deliverables/04-service-and-module-boundaries.md`         | `511a365766383cf33b6695ffa27897e70efb606e` |
+| `docs/rocket-core/deliverables/05-database-entities.md`                     | `bc4361c05d051b3a0f590f07e91e90f07ebbb0ab` |
+| `docs/rocket-core/deliverables/06-source-of-truth.md`                       | `4a4949179af523391bca4293f34f3655e640dbb0` |
+| `docs/rocket-core/deliverables/08-ai-versus-software.md`                    | `34889dfab467738fbfc617842af05a5946882595` |
+| `docs/rocket-core/deliverables/10-permissions-autonomy.md`                  | `448379065df5c89500be1081d14735f6b9f816cd` |
+| `docs/rocket-core/deliverables/11-workflow-recovery.md`                     | `8796c6d8030374fc2613e703c93843ea10ee904a` |
+| `docs/rocket-core/deliverables/12-reminders-notifications.md`               | `7ca529dd3f5a7e51da180353b3ccfb139c00d03f` |
+| `docs/rocket-core/deliverables/13-android-pwa.md`                           | `c19fb7af4ff6ad90f0d6b48a93488d6918ec9cc5` |
+| `docs/rocket-core/deliverables/14-security-privacy.md`                      | `8486ba72e7b451b9c78ec9e4d40a0ec3d15bc9ae` |
+| `docs/rocket-core/deliverables/15-multi-tenancy.md`                         | `28850bc86d12f09999e577ce39703f366b3f3229` |
+| `docs/rocket-core/deliverables/16-production-safeguards.md`                 | `eef11338523375774b6b4a24b640d287273dde10` |
+| `docs/rocket-core/deliverables/17-phased-plan.md`                           | `931aea64615affd13d334b3f1a755d2f8536632b` |
+| `docs/rocket-core/deliverables/18-acceptance-criteria.md`                   | `b09cdf6b9ac4109d99c8517f5286463fb5089afb` |
+| `docs/rocket-core/deliverables/19-testing-strategy.md`                      | `23ef212dfb04f0f58f1f2fbada5931e9b0b40560` |
+| `docs/rocket-core/deliverables/20-complexity-dependencies.md`               | `cd18a2674b8c2146427f90939c64092ad6ec5408` |
+| `docs/rocket-core/deliverables/21-outstanding-decisions.md`                 | `6a972a5c0008d5468750e7414936189ca0de3591` |
+| `docs/rocket-core/deliverables/22-risks-assumptions-limitations.md`         | `96ea500000993e52dfbc4bef842e1b3a988cd506` |

@@ -19,7 +19,7 @@
 | WP-S1-n work; PR review                                                                        | the Stage 1 scope docs; REVIEW_CHECKLIST                                         |
 | edit the docs themselves; doc budgets; lifecycle                                               | `reference/CONTEXT_AND_LIFECYCLE.md`                                             |
 
-**Level 3, on demand only:** `audits/wp-gov-2/`, `rulings/` verbatim files, MASTER_ARCHITECTURE, closed rulings and transcripts. Load them for a conflict, an incident, an architectural change or evidence verification. A summary never outranks its source.
+**Level 3, on demand only:** `rulings/` verbatim files, MASTER_ARCHITECTURE, and closed rulings. The transcript copies and `audits/wp-gov-2/` were removed from the active tree; paths and base blob SHAs are in DECISION_REGISTER §9. Load Level 3 for a conflict, an incident, an architectural change or evidence verification. A summary never outranks its source.
 
 ## 1. Authority
 

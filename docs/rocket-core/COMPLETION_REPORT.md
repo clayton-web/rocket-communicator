@@ -18,7 +18,7 @@ Consolidated recommendation: approve ADR-001, ADR-006, ADR-014, and ADR-015. The
 
 ## 4. Files changed
 
-Added the master document, `decisions/ADR-001` through `ADR-017`, `deliverables/01` through `22`, and `47-current-state-verification.md`. Replaced `docs/rocket-core/README.md`. Removed the previous `01`–`10` drafts so they cannot contradict the governing document. Added one `.prettierignore` entry so formatting cannot reflow the verbatim master document. No application code.
+Added the master document, `decisions/ADR-001` through `ADR-017`, `deliverables/01` through `22`, and `47-current-state-verification.md`. Deliverables other than 07 and 09 were later removed from the active tree; DECISION_REGISTER §9 lists each path and its base blob SHA. Replaced `docs/rocket-core/README.md`. Removed the previous `01`–`10` drafts so they cannot contradict the governing document. Added one `.prettierignore` entry so formatting cannot reflow the verbatim master document. No application code.
 
 ## 5. Architectural decisions made
 
