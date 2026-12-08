@@ -28,17 +28,22 @@ export function assertS1MockPlanner(input: {
 export function createS1Planner(input: {
   readonly liveEndpoint?: string | null;
   readonly liveAuthorized?: boolean;
-  readonly script: (prompt: string) => Promise<unknown> | unknown;
+  readonly script: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   readonly usage?: { readonly inputTokens: number; readonly outputTokens: number } | null;
-}): (prompt: string) => Promise<{
+}): (
+  prompt: string,
+  signal?: AbortSignal,
+) => Promise<{
   action: unknown;
   usage: { inputTokens: number; outputTokens: number; source?: 'provider' | 'estimated' } | null;
   model: string | null;
 }> {
   assertS1MockPlanner(input);
   const usage = input.usage === undefined ? null : input.usage;
-  return async (prompt: string) => {
-    const action = await input.script(prompt);
+  return async (prompt: string, signal?: AbortSignal) => {
+    if (signal?.aborted) throw new Error('provider_timeout');
+    const action = await input.script(prompt, signal);
+    if (signal?.aborted) throw new Error('provider_timeout');
     if (
       action !== null &&
       typeof action === 'object' &&

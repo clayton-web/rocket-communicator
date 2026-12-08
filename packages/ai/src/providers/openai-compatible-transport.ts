@@ -120,6 +120,40 @@ export interface OpenAiCompatibleJsonCompletion {
  *
  * Job-specific system/user payloads and validators remain with each provider.
  */
+export const PLANNER_SYSTEM_CONTENT = 'Return one JSON object and nothing else.';
+
+/** The Chat Completions body actually sent. Tests serialize this with no network call. */
+export function buildChatCompletionBody(input: {
+  readonly model: string;
+  readonly systemContent: string;
+  readonly userContent: string;
+  readonly maxTokens?: number;
+  readonly maxCompletionTokens?: number;
+  readonly omitTemperature?: boolean;
+  readonly reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: input.model,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: input.systemContent },
+      { role: 'user', content: input.userContent },
+    ],
+  };
+  if (input.omitTemperature !== true) {
+    body.temperature = 0;
+  }
+  if (input.maxCompletionTokens !== undefined) {
+    body.max_completion_tokens = input.maxCompletionTokens;
+  } else if (input.maxTokens !== undefined) {
+    body.max_tokens = input.maxTokens;
+  }
+  if (input.reasoningEffort) {
+    body.reasoning_effort = input.reasoningEffort;
+  }
+  return body;
+}
+
 export async function completeOpenAiCompatibleJsonObject(params: {
   config: ResolvedOpenAiCompatibleTransportConfig;
   systemContent: string;
@@ -135,31 +169,15 @@ export async function completeOpenAiCompatibleJsonObject(params: {
   config.signal?.addEventListener('abort', onExternalAbort);
   if (config.signal?.aborted) controller.abort();
 
-  const body: Record<string, unknown> = {
+  const body = buildChatCompletionBody({
     model: config.model,
-    response_format: { type: 'json_object' },
-    messages: [
-      {
-        role: 'system',
-        content: systemContent,
-      },
-      {
-        role: 'user',
-        content: userContent,
-      },
-    ],
-  };
-  if (config.omitTemperature !== true) {
-    body.temperature = 0;
-  }
-  if (config.maxCompletionTokens !== undefined) {
-    body.max_completion_tokens = config.maxCompletionTokens;
-  } else {
-    body.max_tokens = config.maxTokens;
-  }
-  if (config.reasoningEffort) {
-    body.reasoning_effort = config.reasoningEffort;
-  }
+    systemContent,
+    userContent,
+    maxTokens: config.maxTokens,
+    maxCompletionTokens: config.maxCompletionTokens,
+    omitTemperature: config.omitTemperature,
+    reasoningEffort: config.reasoningEffort,
+  });
 
   try {
     const response = await fetchImpl(url, {
@@ -171,6 +189,9 @@ export async function completeOpenAiCompatibleJsonObject(params: {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    if (controller.signal.aborted) {
+      throw new AiProviderError('AI_TIMEOUT', 'retryable', 'AI provider request timed out.');
+    }
 
     if (response.status === 429) {
       const bodyText = await response.text().catch(() => '');
@@ -383,7 +404,7 @@ export async function completePlannerTransportRequest(input: {
   );
   return completeOpenAiCompatibleJsonObject({
     config,
-    systemContent: 'Return one JSON object and nothing else.',
+    systemContent: PLANNER_SYSTEM_CONTENT,
     userContent: input.prompt,
   });
 }

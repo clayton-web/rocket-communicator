@@ -18,11 +18,15 @@ export const MAX_PROMPT_BYTES = 12_000;
 /** Sent as max_completion_tokens and reserved on every call. */
 export const MAX_COMPLETION_TOKENS = 512;
 /**
- * Fixed allowance for provider message framing above the prompt bytes.
- * Input tokens cannot exceed UTF-8 bytes, so the reservation is
- * MAX_PROMPT_BYTES plus this allowance. There is no estimated-token margin.
+ * Bytes in the maximal gpt-6-luna planner request that are not the user prompt.
+ * Measured from the serialized Chat Completions body: 230 bytes of JSON framing
+ * and the system message. A BPE token is at least one UTF-8 byte, so tokens of
+ * the message text cannot exceed those bytes. The JSON structure that is not
+ * message text is larger than the chat template's special tokens for this
+ * two-message request, so reserving the whole body byte count is an upper bound
+ * on input tokens. There is no estimated-token margin.
  */
-export const PROVIDER_FRAMING_TOKENS = 64;
+export const PROVIDER_FRAMING_TOKENS = 230;
 export const PROVIDER_CALL_TIMEOUT_MS = 20_000;
 export const BROWSER_ACTION_TIMEOUT_MS = 10_000;
 export const PRICING_VERSION = 'openai-2026-12-07';

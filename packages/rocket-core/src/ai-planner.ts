@@ -147,7 +147,7 @@ export function classifyAction(action: PlannerAction, element: PlannerElement | 
   if (action.type === 'click') {
     if (isFormSubmit(element)) return 'consequential';
     const role = element.role.trim().toLowerCase();
-    if (role === 'button' || role === 'submit') return 'consequential';
+    if (role === 'button' || role === 'submit' || role === 'custom') return 'consequential';
     if (
       (role === 'link' || role === 'text') &&
       normalizeFormMethod(element.formMethod) === null &&

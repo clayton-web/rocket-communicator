@@ -7,10 +7,12 @@ import { logOperationalFailure } from '@/lib/observability/failure';
 
 import { runBrowserLoop, type BrowserSession, type StepRecord } from './ai-browser-adapter';
 import { createS1Planner } from './ai-planner-transport';
+import { openProductExecutionSession } from './confined-session';
 import { sha256Hex } from './digest';
 import { loadInstructionText } from './instruction-loader';
 import {
   AI_BROWSER_BUDGET,
+  BROWSER_ACTION_TIMEOUT_MS,
   CORE_CAPABILITY_REGISTRY,
   CORE_INSTRUCTION_CATALOG,
   CURRENT_INSTRUCTION_REVISION,
@@ -66,8 +68,10 @@ export interface ObjectiveTurnCommand {
 
 export interface ObjectiveTurnPorts {
   db: DbClient;
-  planner?: (prompt: string) => Promise<unknown> | unknown;
+  planner?: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   sessionFor?: (targetUrl: string) => BrowserSession | Promise<BrowserSession>;
+  /** When set, the run builds its session with the product confined constructor. */
+  productBrowser?: import('playwright-core').Browser;
   prices?: Readonly<Record<string, ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
@@ -89,35 +93,35 @@ interface HeldApprovalSession {
 
 const heldSessions = new Map<string, HeldApprovalSession>();
 
-export function holdApprovalSession(
+export async function holdApprovalSession(
   executionId: string,
   session: BrowserSession,
   expiresAtMs: number,
-): void {
+): Promise<void> {
   const previous = heldSessions.get(executionId);
   if (previous && previous.session !== session) {
-    void previous.session.close();
+    await previous.session.close().catch(() => undefined);
   }
   heldSessions.set(executionId, { session, expiresAtMs });
 }
 
-export function dropHeldApprovalSession(executionId: string): void {
+export async function dropHeldApprovalSession(executionId: string): Promise<void> {
   const held = heldSessions.get(executionId);
   if (!held) return;
   heldSessions.delete(executionId);
-  void held.session.close();
+  await held.session.close().catch(() => undefined);
 }
 
 /** Missing or expired is fail-closed. The session is not rebuilt. */
-export function takeHeldApprovalSession(
+export async function takeHeldApprovalSession(
   executionId: string,
   nowMs: number,
-): BrowserSession | 'missing' | 'expired' {
+): Promise<BrowserSession | 'missing' | 'expired'> {
   const held = heldSessions.get(executionId);
   if (!held) return 'missing';
   heldSessions.delete(executionId);
   if (held.expiresAtMs <= nowMs) {
-    void held.session.close();
+    await held.session.close().catch(() => undefined);
     return 'expired';
   }
   return held.session;
@@ -212,6 +216,8 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
   ).markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
   const startedAt = now();
   let executionId: string | null = null;
+  let browserSession: BrowserSession | undefined;
+  let sessionHeld = false;
   try {
     const texts = instructionTexts(
       capability ?? registry.find((entry) => entry.id === 'synthetic-ai-browse')!,
@@ -613,7 +619,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         outcomeKind: 'unsupported-capability',
       });
     }
-    if (!command.targetUrl || !ports.sessionFor || !ports.planner) {
+    if (!command.targetUrl || (!ports.sessionFor && !ports.productBrowser) || !ports.planner) {
       await commitTerminal(db, {
         organizationId: command.organizationId,
         requestId: created.record.id,
@@ -665,7 +671,17 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       });
     }
 
-    const session = await Promise.resolve(ports.sessionFor(command.targetUrl));
+    const session = ports.productBrowser
+      ? await openProductExecutionSession({
+          targetUrl: command.targetUrl,
+          browser: ports.productBrowser,
+          actionTimeoutMs: Math.min(
+            BROWSER_ACTION_TIMEOUT_MS,
+            Math.max(1, active.budget.maxDurationMs),
+          ),
+        })
+      : await Promise.resolve(ports.sessionFor!(command.targetUrl));
+    browserSession = session;
     const perms = permissionsHash(
       {
         capabilityId: active.id,
@@ -711,14 +727,25 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         const timeoutMs = providerTimeoutMs(
           active.budget.maxDurationMs - (now().getTime() - startedAt.getTime()),
         );
+        const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const abort = () => controller.abort();
+        const planned = planner!(prompt, controller.signal).then((value) => {
+          if (controller.signal.aborted) throw new Error('provider_timeout');
+          return value;
+        });
+        void planned.catch(() => undefined);
         try {
           const result = await Promise.race([
-            planner!(prompt),
+            planned,
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error('provider_timeout')), timeoutMs);
+              timer = setTimeout(() => {
+                abort();
+                reject(new Error('provider_timeout'));
+              }, timeoutMs);
             }),
           ]);
+          if (controller.signal.aborted) throw new Error('provider_timeout');
           noteClass(lastClass);
           sequence += 1;
           lastModel = result.model;
@@ -779,13 +806,15 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       },
     });
     if (loop.kind === 'pause') {
-      holdApprovalSession(
+      await holdApprovalSession(
         execution.id,
         session,
         now().getTime() + (ports.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS),
       );
+      sessionHeld = true;
     } else {
       await session.close();
+      browserSession = undefined;
     }
     await writeSteps(db, {
       organizationId: command.organizationId,
@@ -978,6 +1007,10 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       outcomeKind: judgment.outcomeKind,
     });
   } catch (error) {
+    if (sessionHeld && executionId) await dropHeldApprovalSession(executionId);
+    else await browserSession?.close().catch(() => undefined);
+    sessionHeld = false;
+    browserSession = undefined;
     await settleObjectiveFailure(db, command, created.record.id, executionId, correlationId);
     throw error;
   }
@@ -1316,7 +1349,7 @@ export async function confirmAndContinue(input: {
         outcomeKind: 'outcome_uncertain',
       };
     }
-    const held = takeHeldApprovalSession(consumed.executionId, now().getTime());
+    const held = await takeHeldApprovalSession(consumed.executionId, now().getTime());
     if (held === 'missing' || held === 'expired') {
       await commitTerminal(input.db, {
         organizationId: input.organizationId,
@@ -1522,7 +1555,42 @@ export async function confirmAndContinue(input: {
         outcomeKind: 'outcome_uncertain',
       };
     }
-    await session.act({ type: 'click', selector: effect.selector });
+    const segmentStart = now().getTime();
+    const remaining = Math.max(0, (capability?.budget.maxDurationMs ?? 120_000) - priorActive);
+    const actBudget = Math.min(BROWSER_ACTION_TIMEOUT_MS, remaining);
+    let actTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        session.act({ type: 'click', selector: effect.selector }),
+        new Promise<never>((_, reject) => {
+          actTimer = setTimeout(() => reject(new Error('active_budget')), actBudget);
+        }),
+      ]);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'active_budget') {
+        await commitTerminal(input.db, {
+          organizationId: input.organizationId,
+          requestId: consumed.requestId,
+          executionId: consumed.executionId,
+          status: 'outcome_uncertain',
+          completedAt: now(),
+          durationMs: priorActive,
+          outcomeKind: 'outcome_uncertain',
+          verificationReference: null,
+          errorClass: 'budget_duration',
+          stepCount: approval.stepIndex,
+        });
+        return {
+          outcome: 'continued',
+          requestId: consumed.requestId,
+          outcomeKind: 'outcome_uncertain',
+        };
+      }
+      throw error;
+    } finally {
+      if (actTimer) clearTimeout(actTimer);
+    }
+    const continuedActive = priorActive + Math.max(0, now().getTime() - segmentStart);
     const observed = (await session.observe()).verificationText;
     const expected = session.trustedOutcome?.() ?? null;
     const matched = observed !== null && expected !== null && observed === expected;
@@ -1533,7 +1601,7 @@ export async function confirmAndContinue(input: {
       executionId: consumed.executionId,
       status: matched ? 'completed' : 'outcome_uncertain',
       completedAt: now(),
-      durationMs: priorActive,
+      durationMs: continuedActive,
       outcomeKind: matched ? 'verified_read_back' : 'outcome_uncertain',
       verificationReference: digest,
       errorClass: matched ? null : 'verification_uncertain',
@@ -1607,7 +1675,7 @@ export async function rejectAndStop(input: {
     now: (input.now ?? (() => new Date()))(),
   });
   if (result.outcome !== 'rejected') return { outcome: 'conflict' };
-  dropHeldApprovalSession(result.executionId);
+  await dropHeldApprovalSession(result.executionId);
   await (
     await loadCoreIndex()
   ).createCoreAuditEvent(input.db, {

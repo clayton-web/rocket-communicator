@@ -24,7 +24,12 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
-import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import {
+  confirmAndContinue,
+  dropHeldApprovalSession,
+  rejectAndStop,
+  runObjectiveTurn,
+} from './ai-turn';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
@@ -212,12 +217,13 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
-  planner?: (prompt: string) => Promise<unknown> | unknown;
+  planner?: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   sessionFor?: (
     targetUrl: string,
   ) =>
     | import('./ai-browser-adapter').BrowserSession
     | Promise<import('./ai-browser-adapter').BrowserSession>;
+  productBrowser?: import('playwright-core').Browser;
   prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
@@ -425,6 +431,7 @@ export async function performTurn(
         db,
         planner: options?.planner,
         sessionFor: options?.sessionFor,
+        productBrowser: options?.productBrowser,
         prices: options?.prices,
         modelProvider: options?.modelProvider,
         modelId: options?.modelId,
@@ -531,13 +538,19 @@ export async function performTurn(
     if (command.kind === 'cancel') {
       if (decision.coreStatus === 'completed' && command.parentRequestId) {
         try {
-          await (
+          const closed = await (
             await loadCoreIndex()
           ).closeCancelledRun(db, {
             organizationId: command.organizationId,
             requestId: command.parentRequestId,
             now: new Date(),
           });
+          if (closed.closed) {
+            const execution = await (
+              await loadCoreIndex()
+            ).getCoreExecutionForRequest(db, command.organizationId, command.parentRequestId);
+            if (execution) await dropHeldApprovalSession(execution.id);
+          }
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
             throw error;

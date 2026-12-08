@@ -61,6 +61,20 @@ describe('S2 gates', () => {
       'read_only',
     );
     expect(classifyAction({ type: 'click', selector: '#missing' }, null)).toBe('ambiguous');
+    expect(
+      classifyAction(
+        { type: 'click', selector: '#custom' },
+        {
+          selector: '#custom',
+          role: 'custom',
+          accessibleName: 'Go',
+          identity: 'custom-1',
+          formAction: null,
+          formMethod: null,
+          consequential: false,
+        },
+      ),
+    ).toBe('consequential');
   });
 
   it('refuses an off-port origin', () => {
@@ -76,9 +90,9 @@ describe('S2 gates', () => {
     const quote = quoteReservation({ prompt: 'hello', price: price?.price ?? null });
     expect(quote.ok).toBe(true);
     if (!quote.ok) return;
-    expect(quote.inputTokens).toBe(12_064);
+    expect(quote.inputTokens).toBe(12_230);
     expect(quote.outputTokens).toBe(512);
-    expect(quote.usd).toBeCloseTo((12_064 * 0.1 + 512 * 0.5) / 1_000_000);
+    expect(quote.usd).toBeCloseTo((12_230 * 0.1 + 512 * 0.5) / 1_000_000);
     expect(quoteReservation({ prompt: 'x'.repeat(12_001), price: price?.price ?? null })).toEqual({
       ok: false,
       reason: 'prompt_bound',

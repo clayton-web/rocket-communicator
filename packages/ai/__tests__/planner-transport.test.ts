@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PLANNER_SYSTEM_CONTENT,
+  buildChatCompletionBody,
   completeOpenAiCompatibleJsonObject,
   resolveOpenAiCompatibleTransportConfig,
 } from '../src/providers/openai-compatible-transport.js';
@@ -69,5 +71,70 @@ describe('S2 planner transport request shape', () => {
     expect(auth).toBe('Bearer injected-not-a-key');
     expect(result.model).toBe('gpt-6-luna');
     expect(result.usage).toEqual({ inputTokens: 3, outputTokens: 1 });
+  });
+
+  it('aborts the fetch and ignores a response that arrives after the timeout', async () => {
+    let sawAbort = false;
+    const config = resolveOpenAiCompatibleTransportConfig(
+      {
+        apiKey: 'injected-not-a-key',
+        model: 'gpt-6-luna',
+        timeoutMs: 30,
+        maxCompletionTokens: 512,
+        omitTemperature: true,
+        reasoningEffort: 'none',
+        fetchImpl: (_url, init) =>
+          new Promise((resolve) => {
+            const signal = init?.signal;
+            const finish = () => {
+              sawAbort = Boolean(signal?.aborted);
+              resolve(
+                jsonResponse({
+                  choices: [
+                    { message: { content: '{"type":"finish","claim":"late-and-ignored"}' } },
+                  ],
+                  model: 'gpt-6-luna',
+                  usage: { prompt_tokens: 9, completion_tokens: 9 },
+                }),
+              );
+            };
+            if (signal?.aborted) finish();
+            else signal?.addEventListener('abort', finish, { once: true });
+          }),
+      },
+      { maxTokens: 512, maxInputChars: 12_000, policyVersion: 'rocket-core-s2' },
+    );
+    await expect(
+      completeOpenAiCompatibleJsonObject({
+        config,
+        systemContent: PLANNER_SYSTEM_CONTENT,
+        userContent: 'plan',
+      }),
+    ).rejects.toMatchObject({ code: 'AI_TIMEOUT' });
+    expect(sawAbort).toBe(true);
+  });
+
+  it('reserves at least the serialized gpt-6-luna request body', () => {
+    const prompt = 'a'.repeat(12_000);
+    const body = buildChatCompletionBody({
+      model: 'gpt-6-luna',
+      systemContent: PLANNER_SYSTEM_CONTENT,
+      userContent: prompt,
+      maxCompletionTokens: 512,
+      omitTemperature: true,
+      reasoningEffort: 'none',
+    });
+    const serialized = JSON.stringify(body);
+    const total = Buffer.byteLength(serialized);
+    const framing = total - 12_000;
+    const systemBytes = Buffer.byteLength(PLANNER_SYSTEM_CONTENT);
+    const structural = framing - systemBytes;
+    expect(framing).toBe(230);
+    expect(structural).toBeGreaterThanOrEqual(32);
+    expect(total).toBe(12_230);
+    expect(serialized.includes(prompt)).toBe(true);
+    expect(body.temperature).toBeUndefined();
+    expect(body.max_completion_tokens).toBe(512);
+    expect(body.reasoning_effort).toBe('none');
   });
 });
