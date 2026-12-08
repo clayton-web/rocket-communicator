@@ -384,7 +384,7 @@ The words "Principle 14" are ambiguous. Use the qualified name.
 
 ### Interval terms
 
-No document in this repository defines "protected interval." Do not attach that name to any term below. The name is unresolved.
+**Protected interval.** From the moment an approval for one consequential action becomes usable until that action's dispatch has settled. During it, only the single attributed request covered by the approval may produce the approved effect. Any other request, in any context and including one with an identical digest or a redirect hop, produces no effect and voids the approval. Where attribution cannot be established, the run fails closed. An interfered or unverified dispatch is outcome-uncertain, never completed, and is never retried automatically. Source: OR-S2_R1_Final_Authorization.txt A2(5)–(6); OR-S2_R1_CYCLE2_AUTHORIZATION_20261208.txt R1 (DECISION_REGISTER §2e). Synonyms in records: action window, protected window, armed window, protected dispatch; code `armed`/`settle`. The implementation mechanism is not part of the term.
 
 - **Follow-up interval** — the retired A8.0 preset and Phase 2 interval (D095, superseded in part). Handoff confirms no follow-up interval (D102).
 - **Reminder occurrence** — 09:00 organization-local on a local calendar date (D103). It is not a fixed 24-hour interval.
