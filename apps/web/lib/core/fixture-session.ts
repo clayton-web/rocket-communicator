@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from 'node:crypto';
+
 import type { BrowserObservation, BrowserSession } from './ai-browser-adapter';
 import type { PlannerAction, PlannerElement } from '@/lib/core/rules';
 
@@ -48,8 +50,12 @@ export class FixtureWorld {
 
   open(): BrowserSession {
     const world = this;
+    const key = randomBytes(32);
+    const conceal = (text: string) =>
+      createHmac('sha256', key).update(text).digest('hex').slice(0, 16);
     return {
       origin: world.origin,
+      conceal,
       trustedOutcome: () => world.trustedOutcome(),
       async observe(): Promise<BrowserObservation> {
         const page = world.pages.get(world.path);
@@ -91,7 +97,9 @@ export class FixtureWorld {
           return;
         }
       },
-      async close(): Promise<void> {},
+      async close(): Promise<void> {
+        key.fill(0);
+      },
     };
   }
 }

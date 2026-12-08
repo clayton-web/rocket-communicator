@@ -62,7 +62,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   let db: TestDatabase;
 
   beforeEach(async () => {
-    db = await createTestDatabase();
+    db = await openLoopbackDatabase();
     setDbForTests(db.prisma);
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
@@ -831,3 +831,27 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
 });
 
 void SYNTHETIC_AI_BROWSE_CAPABILITY;
+
+async function openLoopbackDatabase(): Promise<TestDatabase> {
+  const raw = process.env.AICAA_PG_CONCURRENCY_URL;
+  if (!raw) return createTestDatabase();
+  const host = new URL(raw).hostname.toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('AICAA_PG_CONCURRENCY_URL must be loopback');
+  }
+  const { createPrismaClient } = await import('@aicaa/db');
+  const prisma = createPrismaClient(raw);
+  await prisma.$executeRawUnsafe(
+    `DO $$ DECLARE row record; BEGIN
+      FOR row IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'
+      LOOP EXECUTE 'TRUNCATE TABLE ' || quote_ident(row.tablename) || ' CASCADE'; END LOOP;
+    END $$;`,
+  );
+  return {
+    prisma,
+    pglite: null as unknown as TestDatabase['pglite'],
+    close: async () => {
+      await prisma.$disconnect();
+    },
+  };
+}

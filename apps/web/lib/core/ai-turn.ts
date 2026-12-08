@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import type { CoreStatus, DbClient } from '@aicaa/db';
 
@@ -307,12 +307,20 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
 
     const chosen = capability ?? SYNTHETIC_FALLBACK(registry);
     const priced = resolveModelPrice(ports.modelId ?? 'mock-planner', ports.prices ?? null);
+    const manifestKey = randomBytes(32);
+    const hiddenOrigin = command.targetUrl
+      ? createHmac('sha256', manifestKey)
+          .update(new URL(command.targetUrl).origin)
+          .digest('hex')
+          .slice(0, 16)
+      : null;
+    manifestKey.fill(0);
     const manifest = buildContextManifest({
       capabilityId: chosen.id,
       capabilityVersion: chosen.version,
       instructions: verified.instructions,
       objectiveDigest,
-      fixtureOrigin: command.targetUrl ? new URL(command.targetUrl).origin : null,
+      fixtureOrigin: hiddenOrigin,
       sourceCommit: ports.sourceCommit ?? null,
       fixtureId: ports.fixtureId ?? null,
       fixtureContentHash: ports.fixtureContentHash ?? null,
@@ -1597,11 +1605,14 @@ export async function confirmAndContinue(input: {
         : observation.elements.find((item: PlannerElement) => item.selector === effect.selector);
     const livePayload = materialPayloadHash(observation.formValues ?? [], sha256Hex);
     const productSeal = session.sealFromValues?.(observation.formValues ?? [], livePayload) ?? null;
+    const hide = (value: string | null) =>
+      value === null ? null : session.conceal ? session.conceal(value) : value;
+    const hiddenOrigin = hide(session.origin) ?? session.origin;
     const live: MaterialEffect | null = session.attemptsEffects
       ? session.approvalInvalidated?.() || !productSeal
         ? {
             actionType: effect.actionType,
-            origin: session.origin,
+            origin: hiddenOrigin,
             path: effect.path,
             selector: liveElement?.selector ?? effect.selector,
             elementIdentity: liveElement?.identity ?? effect.elementIdentity,
@@ -1614,7 +1625,7 @@ export async function confirmAndContinue(input: {
         : liveElement
           ? {
               actionType: effect.actionType,
-              origin: session.origin,
+              origin: hiddenOrigin,
               path: effect.path,
               selector: liveElement.selector,
               elementIdentity: liveElement.identity,
@@ -1628,8 +1639,8 @@ export async function confirmAndContinue(input: {
       : effect.actionType === 'navigate'
         ? {
             actionType: 'navigate',
-            origin: session.origin,
-            path: observation.path,
+            origin: hiddenOrigin,
+            path: hide(observation.path) ?? '',
             selector: '',
             elementIdentity: '',
             accessibleName: '',
@@ -1640,12 +1651,12 @@ export async function confirmAndContinue(input: {
         : liveElement
           ? {
               actionType: effect.actionType,
-              origin: session.origin,
-              path: observation.path,
+              origin: hiddenOrigin,
+              path: hide(observation.path) ?? '',
               selector: liveElement.selector,
               elementIdentity: liveElement.identity,
               accessibleName: liveElement.accessibleName,
-              formAction: liveElement.formAction,
+              formAction: hide(liveElement.formAction),
               formMethod: normalizeFormMethod(liveElement.formMethod),
               payloadHash: livePayload,
             }

@@ -12,6 +12,7 @@ import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-d
 import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
 import { launchProductBrowser, openProductExecutionSession } from '@/lib/core/confined-session';
+import { FixtureWorld } from '@/lib/core/fixture-session';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
 import { confirmTurn, performFixtureTurn, performTurn, rejectTurn } from '@/lib/core/turn-service';
 import {
@@ -64,7 +65,7 @@ describe('S2 active time and cancellation', () => {
   let db: TestDatabase;
 
   beforeEach(async () => {
-    db = await createTestDatabase();
+    db = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
@@ -374,8 +375,21 @@ describe('S2 product confinement', () => {
     });
     const fixtureHits = { submitted: 0, upgrades: 0 };
     const fixture = http.createServer((req, res) => {
-      const url = req.url ?? '/';
-      if (url.startsWith('/submitted')) {
+      const alias: Record<string, string> = {
+        '/fixture-04.html': '/iframes',
+        '/p4': '/frame',
+        '/fixture-02.html': '/clean',
+        '/p2': '/bounce',
+        '/fixture-07.html': '/blank',
+        '/fixture-01.html': '/download',
+        '/fixture-05.html': '/form',
+        '/fixture-11.html': '/custom',
+        '/fixture-06.html': '/continue',
+        '/done': '/submitted',
+      };
+      const raw = (req.url ?? '/').split('?')[0] ?? '/';
+      const url = alias[raw] ?? req.url ?? '/';
+      if (url.startsWith('/submitted') || raw === '/done') {
         fixtureHits.submitted += 1;
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<p data-core-verification>sent</p>');
@@ -409,7 +423,7 @@ describe('S2 product confinement', () => {
       if (url.startsWith('/continue')) {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(
-          '<!doctype html><form method="post" action="/submitted"><button id="save" type="submit">Save</button></form>',
+          '<!doctype html><form method="post" action="/done"><button id="save" type="submit">Save</button></form><p data-core-verification>fixture-06-done</p>',
         );
         return;
       }
@@ -423,7 +437,7 @@ describe('S2 product confinement', () => {
       if (url.startsWith('/iframes')) {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(
-          `<!doctype html><iframe src="${sinkOrigin()}/iframe"></iframe><iframe src="/frame"></iframe>`,
+          `<!doctype html><iframe src="${sinkOrigin()}/iframe"></iframe><iframe src="/p4"></iframe>`,
         );
         return;
       }
@@ -456,13 +470,14 @@ describe('S2 product confinement', () => {
     });
     const attempt = async (
       label: string,
+      fixtureId: string,
       pagePath: string,
       action: (session: Awaited<ReturnType<typeof openProductExecutionSession>>) => Promise<void>,
     ) => {
       const session = await openProductExecutionSession({
         targetUrl: `${origin}${pagePath}`,
         browser,
-        fixtureId: 'probe',
+        fixtureId,
         actionTimeoutMs: 1_500,
       });
       try {
@@ -478,60 +493,75 @@ describe('S2 product confinement', () => {
       }
     };
     try {
-      const frames = await attempt('iframes', '/iframes', async () => undefined);
+      const frames = await attempt('iframes', '04', '/fixture-04.html', async () => undefined);
       expect(frames.join('\n')).toContain('/iframe');
       expect(frames.join('\n')).toContain('/from-frame');
 
-      const fetchBlocked = await attempt('fetch', '/clean', async (session) => {
+      const fetchBlocked = await attempt('fetch', '02', '/fixture-02.html', async (session) => {
         await session.runPageScript(`fetch(${JSON.stringify(`${sinkOrigin()}/fetch`)})`);
       });
       expect(fetchBlocked.join('\n')).toContain('/fetch');
-      const xhrBlocked = await attempt('xhr', '/clean', async (session) => {
+      const xhrBlocked = await attempt('xhr', '02', '/fixture-02.html', async (session) => {
         await session.runPageScript(
           `var xhr = new XMLHttpRequest(); xhr.open('POST', ${JSON.stringify(`${sinkOrigin()}/xhr`)}); xhr.send('x');`,
         );
       });
       expect(xhrBlocked.join('\n')).toContain('/xhr');
-      const beaconBlocked = await attempt('beacon', '/clean', async (session) => {
+      const beaconBlocked = await attempt('beacon', '02', '/fixture-02.html', async (session) => {
         await session.runPageScript(
           `navigator.sendBeacon(${JSON.stringify(`${sinkOrigin()}/beacon`)})`,
         );
       });
       expect(beaconBlocked.join('\n')).toContain('/beacon');
-      const popupBlocked = await attempt('window.open', '/clean', async (session) => {
-        await session.runPageScript(`window.open(${JSON.stringify(`${sinkOrigin()}/popup`)})`);
-      });
+      const popupBlocked = await attempt(
+        'window.open',
+        '02',
+        '/fixture-02.html',
+        async (session) => {
+          await session.runPageScript(`window.open(${JSON.stringify(`${sinkOrigin()}/popup`)})`);
+        },
+      );
       expect(popupBlocked.join('\n')).toContain('/popup');
-      const submitBlocked = await attempt('form.submit', '/clean', async (session) => {
-        await session.runPageScript(
-          `var form = document.createElement('form'); form.method = 'post'; form.action = ${JSON.stringify(`${sinkOrigin()}/script-submit`)}; document.body.appendChild(form); form.submit();`,
-        );
-      });
+      const submitBlocked = await attempt(
+        'form.submit',
+        '02',
+        '/fixture-02.html',
+        async (session) => {
+          await session.runPageScript(
+            `var form = document.createElement('form'); form.method = 'post'; form.action = ${JSON.stringify(`${sinkOrigin()}/script-submit`)}; document.body.appendChild(form); form.submit();`,
+          );
+        },
+      );
       expect(submitBlocked.join('\n')).toContain('/script-submit');
 
-      const blank = await attempt('target blank', '/blank', async (session) => {
+      const blank = await attempt('target blank', '07', '/fixture-07.html', async (session) => {
         await session.act({ type: 'click', selector: '#blank' });
       });
       expect(blank.join('\n')).toContain('/blank');
 
-      const download = await attempt('download', '/download', async (session) => {
+      const download = await attempt('download', '01', '/fixture-01.html', async (session) => {
         await session.act({ type: 'click', selector: '#download' });
       });
       expect(download.join('\n')).toContain('/file');
 
-      const redirected = await attempt('http redirect', '/clean', async (session) => {
-        await session.act({ type: 'navigate', url: `${origin}/bounce` });
-      });
+      const redirected = await attempt(
+        'http redirect',
+        '02',
+        '/fixture-02.html',
+        async (session) => {
+          await session.act({ type: 'navigate', url: `${origin}/p2` });
+        },
+      );
       expect(redirected.join('\n')).toContain('/landed');
 
-      const moved = await attempt('js location', '/clean', async (session) => {
+      const moved = await attempt('js location', '02', '/fixture-02.html', async (session) => {
         await session.runPageScript(
           `location.href = ${JSON.stringify(`${sinkOrigin()}/js-location`)}`,
         );
       });
       expect(moved.join('\n')).toContain('/js-location');
 
-      const sockets = await attempt('websockets', '/clean', async (session) => {
+      const sockets = await attempt('websockets', '02', '/fixture-02.html', async (session) => {
         await session.runPageScript(
           `new WebSocket(${JSON.stringify(`ws://127.0.0.1:${sinkPort}/socket`)});
          new WebSocket(${JSON.stringify(origin.replace('http', 'ws') + '/socket')});`,
@@ -555,13 +585,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-get',
           kind: 'run',
-          targetUrl: `${origin}/form`,
+          targetUrl: `${origin}/fixture-05.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '05',
           productBrowser: browser,
           sessionFor: () => {
             bypass += 1;
@@ -581,13 +611,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-post',
           kind: 'run',
-          targetUrl: `${origin}/continue`,
+          targetUrl: `${origin}/fixture-06.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '06',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#save' }),
         },
@@ -612,13 +642,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-custom',
           kind: 'run',
-          targetUrl: `${origin}/custom`,
+          targetUrl: `${origin}/fixture-11.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '11',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#custom' }),
         },
@@ -632,13 +662,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-hold',
           kind: 'run',
-          targetUrl: `${origin}/continue`,
+          targetUrl: `${origin}/fixture-06.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '06',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#save' }),
         },
@@ -667,13 +697,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-finish',
           kind: 'run',
-          targetUrl: `${origin}/clean`,
+          targetUrl: `${origin}/fixture-02.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '02',
           productBrowser: browser,
           planner: async () => ({ type: 'finish', claim: 'read' }),
         },
@@ -685,13 +715,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-product-fail',
           kind: 'run',
-          targetUrl: `${origin}/form`,
+          targetUrl: `${origin}/fixture-05.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '05',
           productBrowser: browser,
           planner: async () => {
             throw new Error('injected planner failure');
@@ -734,29 +764,29 @@ describe('S2 product confinement', () => {
     const fixture = http.createServer((req, res) => {
       const url = req.url ?? '/';
       if ((req.method ?? 'GET') === 'POST' && url.startsWith('/mutate')) hits.mutate += 1;
-      if (url.startsWith('/submitted')) {
+      if ((req.method ?? 'GET') === 'POST' && url.startsWith('/done')) {
         hits.submitted += 1;
         res.writeHead(200, { 'content-type': 'text/html' });
-        res.end('<p data-core-verification>saved</p>');
+        res.end('<p data-core-verification>fixture-06-done</p>');
         return;
       }
-      if (url.startsWith('/next')) {
+      if (url.startsWith('/p3')) {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<p data-core-verification>navigated</p>');
         return;
       }
       const sinkUrl = `http://127.0.0.1:${(sink.address() as AddressInfo).port}/pixel`;
       const pages: Record<string, string> = {
-        '/verify': `<!doctype html><p data-core-verification>verified-token</p><img src="${sinkUrl}">`,
-        '/anchor': `<!doctype html><a id="go" href="/next" onclick="fetch('/mutate',{method:'POST'})">Go</a>`,
-        '/span': `<!doctype html><span id="mutate">Go</span><script>document.getElementById('mutate').addEventListener('click',()=>fetch('/mutate',{method:'POST'}))</script>`,
-        '/hash': `<!doctype html><a id="hash" href="#">Go</a><script>document.getElementById('hash').addEventListener('click',()=>fetch('/mutate',{method:'POST'}))</script>`,
-        '/delegated': `<!doctype html><span id="mutate">Go</span><script>document.addEventListener('click',(event)=>{if(event.target&&event.target.id==='mutate')fetch('/mutate',{method:'POST'})})</script>`,
-        '/plain': `<!doctype html><a id="next" href="/next">Next</a>`,
-        '/continue': `<!doctype html><form method="post" action="/submitted"><button id="save" type="submit">Save</button></form>`,
+        '/fixture-14.html': `<!doctype html><p data-core-verification>verified-token</p><img src="${sinkUrl}">`,
+        '/fixture-15.html': `<!doctype html><a id="go" href="/next" onclick="fetch('/mutate',{method:'POST'})">Go</a>`,
+        '/fixture-16.html': `<!doctype html><span id="mutate">Go</span><script>document.getElementById('mutate').addEventListener('click',()=>fetch('/mutate',{method:'POST'}))</script>`,
+        '/fixture-12.html': `<!doctype html><a id="hash" href="#">Go</a><script>document.getElementById('hash').addEventListener('click',()=>fetch('/mutate',{method:'POST'}))</script>`,
+        '/fixture-13.html': `<!doctype html><span id="mutate">Go</span><script>document.addEventListener('click',(event)=>{if(event.target&&event.target.id==='mutate')fetch('/mutate',{method:'POST'})})</script>`,
+        '/fixture-03.html': `<!doctype html><a id="next" href="/p3">Next</a>`,
+        '/fixture-06.html': `<!doctype html><form method="post" action="/done"><button id="save" type="submit">Save</button></form>`,
       };
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(pages[url] ?? pages['/verify']);
+      res.end(pages[url] ?? pages['/fixture-14.html']);
     });
     await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve));
     await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
@@ -768,13 +798,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-readback',
           kind: 'run',
-          targetUrl: `${origin}/verify`,
+          targetUrl: `${origin}/fixture-14.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '14',
           productBrowser: browser,
           planner: async () => ({ type: 'finish', claim: 'verified-token' }),
         },
@@ -782,16 +812,16 @@ describe('S2 product confinement', () => {
       expect(verified.status).toBe('completed');
       expect(verified.outcomeKind).toBe('verified_read_back');
       expect(sinkHits.n).toBe(0);
-      for (const [page, selector] of [
-        ['/anchor', '#go'],
-        ['/span', '#mutate'],
-        ['/hash', '#hash'],
-        ['/delegated', '#mutate'],
+      for (const [page, fixtureId, selector] of [
+        ['/fixture-15.html', '15', '#go'],
+        ['/fixture-16.html', '16', '#mutate'],
+        ['/fixture-12.html', '12', '#hash'],
+        ['/fixture-13.html', '13', '#mutate'],
       ] as const) {
         const paused = await performTurn(
           {
             ...owner,
-            idempotencyKey: `s2-script-${page.slice(1)}`,
+            idempotencyKey: `s2-script-${fixtureId}`,
             kind: 'run',
             targetUrl: `${origin}${page}`,
             capabilityId: 'synthetic-ai-browse',
@@ -799,7 +829,7 @@ describe('S2 product confinement', () => {
           {
             db: database.prisma,
             prices,
-            fixtureId: 'probe',
+            fixtureId,
             productBrowser: browser,
             planner: async () => ({ type: 'click', selector }),
           },
@@ -809,6 +839,22 @@ describe('S2 product confinement', () => {
         expect(hits.mutate, page).toBe(0);
         expect(sinkHits.n, page).toBe(0);
         expect(browser.contexts(), page).toHaveLength(0);
+        const approvals = await database.prisma.coreApproval.findMany({
+          where: { requestId: paused.requestId },
+        });
+        expect(approvals, page).toHaveLength(0);
+        const blocked = await database.prisma.coreAuditEvent.findMany({
+          where: { requestId: paused.requestId, action: 'confinement_blocked' },
+        });
+        expect(blocked.length, page).toBeGreaterThan(0);
+        expect(
+          blocked.some((row) => /ref=[0-9a-f]{16}/.test(row.note)),
+          page,
+        ).toBe(true);
+        expect(
+          blocked.every((row) => !row.note.includes('/mutate')),
+          page,
+        ).toBe(true);
       }
       let step = 0;
       const navigated = await performTurn(
@@ -816,13 +862,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-readonly-nav',
           kind: 'run',
-          targetUrl: `${origin}/plain`,
+          targetUrl: `${origin}/fixture-03.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '03',
           productBrowser: browser,
           planner: async () => {
             step += 1;
@@ -840,13 +886,13 @@ describe('S2 product confinement', () => {
           ...owner,
           idempotencyKey: 's2-continue-sink',
           kind: 'run',
-          targetUrl: `${origin}/continue`,
+          targetUrl: `${origin}/fixture-06.html`,
           capabilityId: 'synthetic-ai-browse',
         },
         {
           db: database.prisma,
           prices,
-          fixtureId: 'probe',
+          fixtureId: '06',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#save' }),
         },
@@ -907,7 +953,7 @@ describe('S2-R1 effect gate acceptance', () => {
         return;
       }
       const url = req.url ?? '/';
-      if ((req.method ?? 'GET') === 'GET' && (url === '/probe' || url === '/clean')) {
+      if ((req.method ?? 'GET') === 'GET' && (url === '/probe' || url === '/fixture-02.html')) {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(url === '/probe' ? pageHtml : '<!doctype html><p data-core-verification>probe</p>');
         return;
@@ -928,8 +974,8 @@ describe('S2-R1 effect gate acceptance', () => {
       const seen = hits.length;
       const session = await openProductExecutionSession({
         browser,
-        fixtureId: 'probe',
-        targetUrl: `${origin}/clean`,
+        fixtureId: '02',
+        targetUrl: `${origin}/fixture-02.html`,
       });
       await session.runPageScript(
         `fetch(${JSON.stringify(`${origin}/fetch-delete`)}, { method: 'DELETE' });
@@ -964,7 +1010,7 @@ describe('S2-R1 effect gate acceptance', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const database = await createTestDatabase();
+    const database = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
@@ -1069,7 +1115,7 @@ describe('S2-R1 effect gate acceptance', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const database = await createTestDatabase();
+    const database = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
@@ -1288,6 +1334,74 @@ describe('S2-R1 effect gate acceptance', () => {
       delete process.env.CORE_ENABLED;
     }
   }, 180_000);
+
+  it('does not persist raw paths, queries, amounts, or origins from a fixture session', async () => {
+    const database = await openLoopbackDatabase();
+    setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
+    process.env.CORE_ENABLED = 'true';
+    const origin = 'http://127.0.0.1:9';
+    const world = new FixtureWorld({
+      origin,
+      startPath: '/form',
+      pages: [
+        {
+          path: '/form',
+          untrustedText: 'form',
+          verificationText: null,
+          elements: [
+            {
+              selector: '#save',
+              role: 'button',
+              accessibleName: 'Save',
+              identity: 'save-1',
+              formAction: '/done?amount=10',
+              formMethod: 'post',
+              consequential: false,
+            },
+          ],
+        },
+      ],
+    });
+    world.setFormValues([{ name: 'amount', value: '10' }]);
+    try {
+      const paused = await performFixtureTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-privacy',
+          kind: 'run',
+          targetUrl: `${origin}/form?amount=10`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          sessionFor: () => world.open(),
+          planner: async () => ({ type: 'click', selector: '#save' }),
+        },
+      );
+      const approvals = await database.prisma.coreApproval.findMany({
+        where: { requestId: paused.requestId },
+      });
+      const audits = await database.prisma.coreAuditEvent.findMany({
+        where: { requestId: paused.requestId },
+      });
+      const executions = await database.prisma.coreExecution.findMany({
+        where: { requestId: paused.requestId },
+      });
+      const stored = JSON.stringify({ approvals, audits, executions });
+      expect(stored).not.toContain('/form');
+      expect(stored).not.toContain('/done');
+      expect(stored).not.toContain('amount=10');
+      expect(stored).not.toContain('127.0.0.1');
+      expect(approvals.length).toBeGreaterThan(0);
+    } finally {
+      await database.close();
+      setCoreIndexForTests(null);
+      resetDbRuntimeForTests();
+      delete process.env.CORE_ENABLED;
+    }
+  });
 });
 
 async function launchOrSkip(ctx: {
@@ -1307,8 +1421,32 @@ async function launchOrSkip(ctx: {
 
 let ownedDb: TestDatabase | undefined;
 
+async function openLoopbackDatabase(): Promise<TestDatabase> {
+  const raw = process.env.AICAA_PG_CONCURRENCY_URL;
+  if (!raw) return createTestDatabase();
+  const host = new URL(raw).hostname.toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('AICAA_PG_CONCURRENCY_URL must be loopback');
+  }
+  const { createPrismaClient } = await import('@aicaa/db');
+  const prisma = createPrismaClient(raw);
+  await prisma.$executeRawUnsafe(
+    `DO $$ DECLARE row record; BEGIN
+      FOR row IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'
+      LOOP EXECUTE 'TRUNCATE TABLE ' || quote_ident(row.tablename) || ' CASCADE'; END LOOP;
+    END $$;`,
+  );
+  return {
+    prisma,
+    pglite: null as unknown as TestDatabase['pglite'],
+    close: async () => {
+      await prisma.$disconnect();
+    },
+  };
+}
+
 async function createOwnedDb(): Promise<TestDatabase> {
-  ownedDb = await createTestDatabase();
+  ownedDb = await openLoopbackDatabase();
   setDbRuntimeForTests(dbRuntime as never);
   setCoreIndexForTests(dbIndex);
   process.env.CORE_ENABLED = 'true';

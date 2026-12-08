@@ -86,13 +86,22 @@ export interface BrowserSession {
   previewEffect?(
     element: PlannerElement,
     values: readonly FormValue[],
-  ): {
-    readonly entryId: string;
-    readonly method: string;
-    readonly label: string;
-    readonly requestDigest: string;
-  } | null;
+  ):
+    | Promise<{
+        readonly entryId: string;
+        readonly method: string;
+        readonly label: string;
+        readonly requestDigest: string;
+      } | null>
+    | {
+        readonly entryId: string;
+        readonly method: string;
+        readonly label: string;
+        readonly requestDigest: string;
+      }
+    | null;
   keyedDigest?(text: string): string;
+  conceal?(text: string): string;
   sealPayload?(materialHash: string, requestDigest: string): string;
   sealFromValues?(
     values: readonly FormValue[],
@@ -339,14 +348,14 @@ export async function runBrowserLoop(input: {
     steps = nextSteps;
     if (actionClass === 'consequential' || actionClass === 'ambiguous') {
       if (input.session.attemptsEffects && action.type === 'click' && element) {
-        const preview = input.session.previewEffect?.(element, observation.formValues ?? []);
+        const preview = await input.session.previewEffect?.(element, observation.formValues ?? []);
         if (preview) {
           const sealed =
             input.session.sealPayload?.(materialHash, preview.requestDigest) ??
             preview.requestDigest;
           const effect: MaterialEffect = {
             actionType: action.type,
-            origin: input.session.origin,
+            origin: recordedOrigin(input.session),
             path: preview.entryId,
             selector: element.selector,
             elementIdentity: element.identity,
@@ -390,7 +399,7 @@ export async function runBrowserLoop(input: {
             error.detail.requestDigest;
           const effect: MaterialEffect = {
             actionType: action.type,
-            origin: input.session.origin,
+            origin: recordedOrigin(input.session),
             path: error.detail.entryId,
             selector: element?.selector ?? '',
             elementIdentity: element?.identity ?? '',
@@ -407,12 +416,12 @@ export async function runBrowserLoop(input: {
         const url = new URL(action.url);
         const effect: MaterialEffect = {
           actionType: action.type,
-          origin: input.session.origin,
-          path: observation.path,
+          origin: recordedOrigin(input.session),
+          path: recordedField(input.session, observation.path),
           selector: '',
           elementIdentity: '',
           accessibleName: '',
-          formAction: `${url.pathname}${url.search}${url.hash}`,
+          formAction: recordedField(input.session, `${url.pathname}${url.search}${url.hash}`),
           formMethod: 'get',
           payloadHash,
         };
@@ -421,12 +430,12 @@ export async function runBrowserLoop(input: {
       if (!element) return stop('policy_rejection', 'ambiguous_action', 'none_recorded');
       const effect: MaterialEffect = {
         actionType: action.type,
-        origin: input.session.origin,
-        path: observation.path,
+        origin: recordedOrigin(input.session),
+        path: recordedField(input.session, observation.path),
         selector: element.selector,
         elementIdentity: element.identity,
         accessibleName: element.accessibleName,
-        formAction: element.formAction,
+        formAction: recordedField(input.session, element.formAction),
         formMethod: normalizeFormMethod(element.formMethod),
         payloadHash,
       };
@@ -489,6 +498,15 @@ export async function runBrowserLoop(input: {
       return stop('budget_breach', 'budget_steps', 'none_recorded');
     }
   }
+}
+
+function recordedOrigin(session: BrowserSession): string {
+  return session.conceal ? session.conceal(session.origin) : session.origin;
+}
+
+function recordedField(session: BrowserSession, value: string | null): string | null {
+  if (value === null) return null;
+  return session.conceal ? session.conceal(value) : value;
 }
 
 function spendUsage(

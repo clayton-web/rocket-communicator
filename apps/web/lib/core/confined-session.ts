@@ -93,23 +93,6 @@ const EFFECT_LABEL: Readonly<Record<string, string>> = {
   '10': 'Save',
 };
 
-const PROBE_STARTS = [
-  'read',
-  'iframes',
-  'clean',
-  'blank',
-  'download',
-  'form',
-  'custom',
-  'verify',
-  'anchor',
-  'span',
-  'hash',
-  'delegated',
-  'plain',
-  'continue',
-] as const;
-
 function buildPolicy(): readonly PolicyEntry[] {
   const rows: PolicyEntry[] = [];
   for (const id of FIXTURE_IDS) {
@@ -168,40 +151,6 @@ function buildPolicy(): readonly PolicyEntry[] {
       label: EFFECT_LABEL[id] ?? 'Save',
     });
   }
-  for (const name of PROBE_STARTS) {
-    rows.push({
-      id: `probe-start-${name}`,
-      fixtureId: 'probe',
-      kind: 'start',
-      method: 'GET',
-      path: `/${name}`,
-      query: '',
-      resourceType: 'document',
-      label: `Probe ${name}`,
-    });
-  }
-  for (const name of ['next', 'bounce', 'frame'] as const) {
-    rows.push({
-      id: `probe-read-${name}`,
-      fixtureId: 'probe',
-      kind: 'read',
-      method: 'GET',
-      path: `/${name}`,
-      query: '',
-      resourceType: 'document',
-      label: `Probe ${name}`,
-    });
-  }
-  rows.push({
-    id: 'probe-save',
-    fixtureId: 'probe',
-    kind: 'effect',
-    method: 'POST',
-    path: '/submitted',
-    query: '',
-    resourceType: 'document',
-    label: 'Save',
-  });
   return rows;
 }
 
@@ -213,7 +162,6 @@ const EXPECTED_VERIFICATION: Readonly<Record<string, string>> = {
   '08': 'fixture-08-done',
   '09': 'fixture-09-done',
   '10': 'fixture-10-done',
-  probe: 'sent',
 };
 
 function sha256(value: string | Buffer): string {
@@ -472,6 +420,8 @@ interface BoundEffect {
   readonly entry: PolicyEntry;
   readonly digest: string;
   readonly bodyHash: string;
+  readonly backendNodeId: number | null;
+  readonly identity: string;
 }
 
 interface Permit {
@@ -519,6 +469,8 @@ export async function openConfinedSession(input: {
   let actionFault = false;
   let permit: Permit | null = null;
   let cdpReady = false;
+  let sessionCdp: import('playwright-core').CDPSession | null = null;
+  let attributedForwarded = false;
   let page!: PlaywrightPage;
 
   const touch = () => {
@@ -586,7 +538,11 @@ export async function openConfinedSession(input: {
     );
     if (index < 0) return false;
     tickets.splice(index, 1);
+    if (permit?.consumed && method === 'POST') attributedForwarded = true;
     return true;
+  };
+  const revokeTickets = () => {
+    tickets.splice(0, tickets.length);
   };
   const allowForward = (method: string, path: string, query: string, bodyHash: string): boolean => {
     if (takeTicket(method, path, query, bodyHash)) return true;
@@ -674,13 +630,21 @@ export async function openConfinedSession(input: {
         !permit.consumed;
       if (matches) {
         permit.consumed = true;
+        permit.armed = false;
         issueTicket(method, path, query, bodyHash);
         emit({ kind: 'listed', entryId: permit.entryId });
         permit.settle?.();
         return 'continue';
       }
+      const benignSubresource =
+        method === 'GET' && resource !== 'document' && resource !== 'fetch' && resource !== 'xhr';
+      if (benignSubresource) {
+        refuse('route', 'unlisted', resource, method, canonical, target, false);
+        return 'abort';
+      }
       permit.revoked = true;
       permit.extra += 1;
+      revokeTickets();
       permit.settle?.();
       refuse('route', 'extra', resource, method, canonical, target);
       return 'abort';
@@ -714,7 +678,7 @@ export async function openConfinedSession(input: {
       resource === 'document' &&
       method === 'POST'
     ) {
-      withheld = { entry, digest: digestValue, bodyHash };
+      withheld = { entry, digest: digestValue, bodyHash, backendNodeId: null, identity: '' };
       bound = withheld;
       refuse('route', 'effect_unapproved', resource, method, canonical, target, false);
       return 'abort';
@@ -858,9 +822,9 @@ export async function openConfinedSession(input: {
         touch();
       });
       cdpReady = true;
-      const sessionCdp = cdp;
+      sessionCdp = cdp;
       page.on('close', () => {
-        void sessionCdp.detach().catch(() => undefined);
+        void cdp.detach().catch(() => undefined);
       });
     } catch {
       cdpReady = false;
@@ -893,6 +857,62 @@ export async function openConfinedSession(input: {
   }
 
   const readWithheld = (): BoundEffect | null => withheld;
+  async function describedBackendNode(selector: string): Promise<number | null> {
+    if (!sessionCdp) return null;
+    try {
+      const doc = (await sessionCdp.send('DOM.getDocument', { depth: 0 })) as {
+        root: { nodeId: number };
+      };
+      const found = (await sessionCdp.send('DOM.querySelector', {
+        nodeId: doc.root.nodeId,
+        selector,
+      })) as { nodeId: number };
+      if (!found.nodeId) return null;
+      const described = (await sessionCdp.send('DOM.describeNode', {
+        nodeId: found.nodeId,
+      })) as { node: { backendNodeId: number } };
+      return described.node.backendNodeId;
+    } catch {
+      return null;
+    }
+  }
+  async function locateApprovedNode(
+    selector: string,
+    backendNodeId: number,
+    identity: string,
+  ): Promise<{ x: number; y: number } | null> {
+    if (!sessionCdp) return null;
+    const doc = (await sessionCdp.send('DOM.getDocument', { depth: 0 })) as {
+      root: { nodeId: number };
+    };
+    const found = (await sessionCdp.send('DOM.querySelector', {
+      nodeId: doc.root.nodeId,
+      selector,
+    })) as { nodeId: number };
+    if (!found.nodeId) return null;
+    const described = (await sessionCdp.send('DOM.describeNode', {
+      nodeId: found.nodeId,
+    })) as { node: { backendNodeId: number; attributes?: string[] } };
+    if (described.node.backendNodeId !== backendNodeId) return null;
+    const attributes = described.node.attributes ?? [];
+    const idAt = attributes.indexOf('id');
+    const id = idAt >= 0 ? attributes[idAt + 1] : '';
+    if (identity !== '' && id !== '' && id !== identity) return null;
+    const quads = (await sessionCdp.send('DOM.getContentQuads', {
+      nodeId: found.nodeId,
+    })) as { quads?: number[][] };
+    const quad = quads.quads?.[0];
+    if (!quad || quad.length < 8) return null;
+    const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
+    const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
+    const located = (await sessionCdp.send('DOM.getNodeForLocation', {
+      x: Math.round(x),
+      y: Math.round(y),
+    })) as { backendNodeId?: number };
+    if (located.backendNodeId !== backendNodeId) return null;
+    await sessionCdp.send('Emulation.setScriptExecutionDisabled', { value: true });
+    return { x, y };
+  }
   const sealPayload = (materialHash: string, requestDigestValue: string): string => {
     const composite = sha256([materialHash, requestDigestValue, digest].join('|'));
     return createHmac('sha256', key).update(composite).digest('hex');
@@ -901,7 +921,7 @@ export async function openConfinedSession(input: {
   const session: ConfinedSession = {
     origin,
     attemptsEffects: true,
-    previewEffect(element, values) {
+    async previewEffect(element, values) {
       const method = (element.formMethod ?? '').trim().toUpperCase();
       if (method !== 'POST' || !element.formAction) return null;
       let path = element.formAction;
@@ -932,7 +952,14 @@ export async function openConfinedSession(input: {
         query,
         bodyHash,
       });
-      const next = { entry, digest: requestDigestValue, bodyHash };
+      const backendNodeId = await describedBackendNode(element.selector);
+      const next = {
+        entry,
+        digest: requestDigestValue,
+        bodyHash,
+        backendNodeId,
+        identity: element.identity,
+      };
       bound = next;
       return {
         entryId: entry.id,
@@ -940,6 +967,9 @@ export async function openConfinedSession(input: {
         label: entry.label,
         requestDigest: requestDigestValue,
       };
+    },
+    conceal(text: string) {
+      return refusalReference(key, text);
     },
     blocked: () => blocked.slice(),
     confinementViolation: () => {
@@ -1016,80 +1046,88 @@ export async function openConfinedSession(input: {
       }, url);
     },
     async observe(): Promise<BrowserObservation> {
-      const observed = await page.evaluate(() => {
-        const elements: Array<{
-          selector: string;
-          role: string;
-          accessibleName: string;
-          identity: string;
-          formAction: string | null;
-          formMethod: string | null;
-          scriptEffect: 'none' | 'mutating' | 'ambiguous';
-        }> = [];
-        const delegated = document.documentElement.dataset.coreDelegatedClick === '1';
-        const nodes = document.querySelectorAll(
-          'a, button, input, select, textarea, [role="button"], [onclick], [data-core-click-listener], [id]',
-        );
-        nodes.forEach((node, index) => {
-          const element = node as HTMLElement;
-          const tag = element.tagName;
-          const input = element as HTMLInputElement;
-          const form =
-            'form' in element && element.form instanceof HTMLFormElement
-              ? element.form
-              : element.closest('form');
-          const explicitRole = element.getAttribute('role');
-          let role = 'text';
-          if (explicitRole === 'button') role = 'button';
-          else if (tag === 'A') role = 'link';
-          else if (
-            tag === 'BUTTON' ||
-            (tag === 'INPUT' && (input.type === 'submit' || input.type === 'button'))
-          ) {
-            role = 'button';
-          } else if (tag === 'SELECT') role = 'select';
-          else if (tag === 'TEXTAREA' || tag === 'INPUT') role = 'textbox';
-          else if (
-            element.hasAttribute('onclick') ||
-            element.hasAttribute('data-core-click-listener')
-          ) {
-            role = 'custom';
-          }
-          const onclick = element.getAttribute('onclick');
-          const href = tag === 'A' ? element.getAttribute('href') : null;
-          let scriptEffect: 'none' | 'mutating' | 'ambiguous' = 'none';
-          if (onclick || element.hasAttribute('data-core-click-listener'))
-            scriptEffect = 'mutating';
-          else if (href === '#' || href === '') scriptEffect = 'ambiguous';
-          else if (delegated && tag !== 'A') scriptEffect = 'ambiguous';
-          const id = element.id;
-          elements.push({
-            selector: id ? `#${CSS.escape(id)}` : `[data-s2-index="${index}"]`,
-            role,
-            accessibleName: (
-              element.getAttribute('aria-label') ||
-              element.textContent ||
-              element.getAttribute('value') ||
-              ''
-            )
-              .trim()
-              .slice(0, 200),
-            identity: id || `${tag}-${index}`,
-            formAction: form ? form.getAttribute('action') : null,
-            formMethod: form ? form.getAttribute('method') || 'get' : null,
-            scriptEffect,
+      const readPage = () =>
+        page.evaluate(() => {
+          const elements: Array<{
+            selector: string;
+            role: string;
+            accessibleName: string;
+            identity: string;
+            formAction: string | null;
+            formMethod: string | null;
+            scriptEffect: 'none' | 'mutating' | 'ambiguous';
+          }> = [];
+          const delegated = document.documentElement.dataset.coreDelegatedClick === '1';
+          const nodes = document.querySelectorAll(
+            'a, button, input, select, textarea, [role="button"], [onclick], [data-core-click-listener], [id]',
+          );
+          nodes.forEach((node, index) => {
+            const element = node as HTMLElement;
+            const tag = element.tagName;
+            const input = element as HTMLInputElement;
+            const form =
+              'form' in element && element.form instanceof HTMLFormElement
+                ? element.form
+                : element.closest('form');
+            const explicitRole = element.getAttribute('role');
+            let role = 'text';
+            if (explicitRole === 'button') role = 'button';
+            else if (tag === 'A') role = 'link';
+            else if (
+              tag === 'BUTTON' ||
+              (tag === 'INPUT' && (input.type === 'submit' || input.type === 'button'))
+            ) {
+              role = 'button';
+            } else if (tag === 'SELECT') role = 'select';
+            else if (tag === 'TEXTAREA' || tag === 'INPUT') role = 'textbox';
+            else if (
+              element.hasAttribute('onclick') ||
+              element.hasAttribute('data-core-click-listener')
+            ) {
+              role = 'custom';
+            }
+            const onclick = element.getAttribute('onclick');
+            const href = tag === 'A' ? element.getAttribute('href') : null;
+            let scriptEffect: 'none' | 'mutating' | 'ambiguous' = 'none';
+            if (onclick || element.hasAttribute('data-core-click-listener'))
+              scriptEffect = 'mutating';
+            else if (href === '#' || href === '') scriptEffect = 'ambiguous';
+            else if (delegated && tag !== 'A') scriptEffect = 'ambiguous';
+            const id = element.id;
+            elements.push({
+              selector: id ? `#${CSS.escape(id)}` : `[data-s2-index="${index}"]`,
+              role,
+              accessibleName: (
+                element.getAttribute('aria-label') ||
+                element.textContent ||
+                element.getAttribute('value') ||
+                ''
+              )
+                .trim()
+                .slice(0, 200),
+              identity: id || `${tag}-${index}`,
+              formAction: form ? form.getAttribute('action') : null,
+              formMethod: form ? form.getAttribute('method') || 'get' : null,
+              scriptEffect,
+            });
           });
+          const formValues: Array<{ name: string; value: string }> = [];
+          document.querySelectorAll('form').forEach((form) => {
+            const data = new FormData(form);
+            for (const [name, value] of data.entries()) {
+              if (typeof value === 'string') formValues.push({ name, value });
+            }
+          });
+          const token = document.querySelector('[data-core-verification]')?.textContent ?? '';
+          return { elements, formValues, text: document.body?.innerText ?? '', token };
         });
-        const formValues: Array<{ name: string; value: string }> = [];
-        document.querySelectorAll('form').forEach((form) => {
-          const data = new FormData(form);
-          for (const [name, value] of data.entries()) {
-            if (typeof value === 'string') formValues.push({ name, value });
-          }
-        });
-        const token = document.querySelector('[data-core-verification]')?.textContent ?? '';
-        return { elements, formValues, text: document.body?.innerText ?? '', token };
-      });
+      let observed: Awaited<ReturnType<typeof readPage>>;
+      try {
+        observed = await readPage();
+      } catch {
+        await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => undefined);
+        observed = await readPage();
+      }
       const url = page.url();
       const elements: PlannerElement[] = observed.elements.map((element) => ({
         ...element,
@@ -1127,31 +1165,17 @@ export async function openConfinedSession(input: {
         }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      const locator = page.locator(dispatch.selector).first();
-      const box = await locator.boundingBox().catch(() => null);
-      if (!box || box.width <= 0 || box.height <= 0) {
+      const armed = bound;
+      if (!armed || !sessionCdp || armed.backendNodeId === null) {
         return { dispatched: false, extra: 0, reason: 'hit_test' };
       }
-      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      const hit = await page
-        .evaluate(
-          ({ x, y, selector }) => {
-            const node = document.elementFromPoint(x, y);
-            return node instanceof Element && node.matches(selector);
-          },
-          { ...point, selector: dispatch.selector },
-        )
-        .catch(() => false);
-      if (!hit) return { dispatched: false, extra: 0, reason: 'hit_test' };
-      const armed = bound;
-      if (!armed) return { dispatched: false, extra: 0, reason: 'mismatch' };
-      const client = await context.newCDPSession(page);
-      try {
-        await client.send('Emulation.setScriptExecutionDisabled', { value: true });
-      } catch {
-        await client.detach().catch(() => undefined);
-        return { dispatched: false, extra: 0, reason: 'suspension' };
-      }
+      attributedForwarded = false;
+      const point = await locateApprovedNode(
+        dispatch.selector,
+        armed.backendNodeId,
+        armed.identity,
+      ).catch(() => null);
+      if (!point) return { dispatched: false, extra: 0, reason: 'hit_test' };
       let settled = false;
       const done = new Promise<void>((resolve) => {
         const finish = () => {
@@ -1179,20 +1203,25 @@ export async function openConfinedSession(input: {
       } finally {
         phase = holding ? 'hold' : 'idle';
         if (permit) permit.armed = false;
-        await client
-          .send('Emulation.setScriptExecutionDisabled', { value: false })
+        await sessionCdp
+          ?.send('Emulation.setScriptExecutionDisabled', { value: false })
           .catch(() => undefined);
-        await client.detach().catch(() => undefined);
       }
       const result = permit;
-      const dispatched = Boolean(result?.consumed) && !result?.revoked;
+      if (result?.consumed && !result.revoked) {
+        const forwardDeadline = Date.now() + 2_000;
+        while (!attributedForwarded && Date.now() < forwardDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+      const sent = Boolean(result?.consumed) && attributedForwarded;
       if (!result || (!result.consumed && !result.revoked)) {
         return { dispatched: false, extra: result?.extra ?? 0, reason: 'timeout' };
       }
       if (result.revoked || result.extra > 0) {
-        return { dispatched: result.consumed, extra: result.extra, reason: 'revoked' };
+        return { dispatched: sent, extra: result.extra, reason: 'revoked' };
       }
-      return { dispatched, extra: 0, reason: 'ok' };
+      return { dispatched: sent, extra: 0, reason: sent ? 'ok' : 'timeout' };
     },
     async act(action: PlannerAction): Promise<void> {
       if (blocked.some((entry) => entry.startsWith('navigate ') || entry.startsWith('popup '))) {

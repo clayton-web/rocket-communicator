@@ -64,7 +64,7 @@ describe('S2 Stage A gates', () => {
   let db: TestDatabase;
 
   beforeEach(async () => {
-    db = await createTestDatabase();
+    db = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
@@ -340,7 +340,7 @@ describe('S2 Stage A gates', () => {
         callClass: 'planning',
       },
     });
-    const fresh = await createTestDatabase();
+    const fresh = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     const globalDb = fresh;
     try {
@@ -642,8 +642,8 @@ describe('S2 confined session', () => {
     try {
       const session = await openProductExecutionSession({
         browser,
-        fixtureId: 'probe',
-        targetUrl: `${fixtureOrigin}/read`,
+        fixtureId: '01',
+        targetUrl: `${fixtureOrigin}/fixture-01.html`,
       });
       const observation = await session.observe();
       expect(observation.verificationText).toBe('confined');
@@ -664,7 +664,7 @@ describe('S2 product-path credential-free evaluation', () => {
   let db: TestDatabase;
 
   beforeEach(async () => {
-    db = await createTestDatabase();
+    db = await openLoopbackDatabase();
     setDbRuntimeForTests(dbRuntime as never);
     setCoreIndexForTests(dbIndex);
     process.env.CORE_ENABLED = 'true';
@@ -767,3 +767,27 @@ describe.skipIf(process.env.ROCKET_CORE_S2_LIVE !== '1')('S2 opt-in evaluation h
     expect(process.env.ROCKET_CORE_S2_LIVE).toBe('1');
   });
 });
+
+async function openLoopbackDatabase(): Promise<TestDatabase> {
+  const raw = process.env.AICAA_PG_CONCURRENCY_URL;
+  if (!raw) return createTestDatabase();
+  const host = new URL(raw).hostname.toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('AICAA_PG_CONCURRENCY_URL must be loopback');
+  }
+  const { createPrismaClient } = await import('@aicaa/db');
+  const prisma = createPrismaClient(raw);
+  await prisma.$executeRawUnsafe(
+    `DO $$ DECLARE row record; BEGIN
+      FOR row IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'
+      LOOP EXECUTE 'TRUNCATE TABLE ' || quote_ident(row.tablename) || ' CASCADE'; END LOOP;
+    END $$;`,
+  );
+  return {
+    prisma,
+    pglite: null as unknown as TestDatabase['pglite'],
+    close: async () => {
+      await prisma.$disconnect();
+    },
+  };
+}
