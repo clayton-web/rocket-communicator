@@ -3,7 +3,9 @@
   "compilerOptions": {
     "noEmit": true,
     "incremental": false,
-    "plugins": []
+    "plugins": [],
+    "allowJs": true,
+    "checkJs": false
   },
   "include": ["__tests__/**/*.ts", "__tests__/**/*.tsx", "vitest.setup.ts", "vitest.env.ts"],
   "exclude": ["node_modules"]
