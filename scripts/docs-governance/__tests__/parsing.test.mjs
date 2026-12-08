@@ -13,7 +13,7 @@ import {
 } from '../lib/normalize.mjs';
 import { parseRegister } from '../lib/parse-register.mjs';
 import { REGISTER_PATH } from '../paths.mjs';
-import { censusRegisterFile } from './register-census.mjs';
+import { EXPECTED_FLOOR_ID, assertRegisterIdentity, formatDecisionId } from './register-census.mjs';
 
 const FIXTURES = path.join(import.meta.dirname, 'fixtures');
 const fixture = (name) => readFileSync(path.join(FIXTURES, name), 'utf8');
@@ -202,15 +202,80 @@ test('both representations can coexist in one file during the transition', () =>
   assert.equal(records.find((record) => record.id === 'D005').representation, 'table-row');
 });
 
+function syntheticRegister(ids) {
+  return ids
+    .map((id) => `### ${id} — Synthetic\n\n**Status:** Approved\n\n**Decision:** text\n`)
+    .join('\n');
+}
+
+function idsThrough(last, { drop = [], duplicate = [] } = {}) {
+  const ids = [];
+  for (let number = 1; number <= last; number += 1) {
+    const id = formatDecisionId(number);
+    if (!drop.includes(id)) ids.push(id);
+  }
+  return ids.concat(duplicate);
+}
+
 test('the real register parses in its fully converted representation with no problems', () => {
-  const census = censusRegisterFile(REGISTER_PATH);
+  const identity = assertRegisterIdentity(readFileSync(REGISTER_PATH, 'utf8'));
   const { records, problems, representations } = parseRegister(readFileSync(REGISTER_PATH, 'utf8'));
 
   assert.deepEqual(problems, []);
   assert.deepEqual(representations, ['heading']);
-  assert.equal(census.headingCount, census.uniqueCount);
-  assert.equal(records.length, census.headingCount);
-  assert.equal(new Set(records.map((record) => record.id)).size, census.headingCount);
+  assert.deepEqual(
+    records.map((record) => record.id),
+    identity.expected,
+  );
+});
+
+test('a missing middle id is named', () => {
+  const error = (() => {
+    try {
+      assertRegisterIdentity(syntheticRegister(idsThrough(184, { drop: ['D100'] })));
+      return null;
+    } catch (caught) {
+      return caught;
+    }
+  })();
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /missing ids: D100/);
+});
+
+test('dropping the last record below the D184 floor names D184', () => {
+  assert.equal(EXPECTED_FLOOR_ID, 'D184');
+  const error = (() => {
+    try {
+      assertRegisterIdentity(syntheticRegister(idsThrough(183)));
+      return null;
+    } catch (caught) {
+      return caught;
+    }
+  })();
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /missing ids: D184/);
+  assert.match(error.message, /below floor D184/);
+});
+
+test('a duplicate id is named', () => {
+  const error = (() => {
+    try {
+      assertRegisterIdentity(syntheticRegister(idsThrough(184, { duplicate: ['D100'] })));
+      return null;
+    } catch (caught) {
+      return caught;
+    }
+  })();
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /duplicate ids: D100/);
+});
+
+test('a contiguous D185 passes without raising the floor', () => {
+  const identity = assertRegisterIdentity(syntheticRegister(idsThrough(185)));
+  assert.equal(EXPECTED_FLOOR_ID, 'D184');
+  assert.equal(identity.expected.at(-1), 'D185');
+  assert.equal(identity.missing.length, 0);
+  assert.equal(identity.duplicates.length, 0);
 });
 
 /**
