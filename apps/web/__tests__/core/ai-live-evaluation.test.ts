@@ -684,7 +684,12 @@ describe('S2 product-path credential-free evaluation', () => {
     }
     const posts = { n: 0 };
     const server = http.createServer((req, res) => {
-      if ((req.method ?? 'GET') !== 'GET') posts.n += 1;
+      if (req.headers['user-agent'] === 'cursor-port-probe') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if ((req.method ?? 'GET') === 'POST') posts.n += 1;
       const name = path.basename(req.url ?? '');
       const file = path.join(fixtureDir, name);
       try {
