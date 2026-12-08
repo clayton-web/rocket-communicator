@@ -330,6 +330,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build domain and db packages
+        run: |
+          pnpm build:domain
+          pnpm build:db
+
       - name: DB tests
         run: pnpm test:db
 
@@ -353,6 +358,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build domain package
+        run: pnpm build:domain
 
       - name: AI tests
         run: pnpm test:ai
