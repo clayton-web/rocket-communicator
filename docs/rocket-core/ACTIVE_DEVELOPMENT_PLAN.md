@@ -1,6 +1,6 @@
 # Active Development Plan
 
-> **Level 2 (load to plan or sequence work, at a WP transition or a handover).** Responsibility: sequencing of work; it authorizes nothing. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Sequencing only; it authorizes nothing. Authorization: GOVERNANCE_AND_SECURITY §5. Facts and gate states: PROJECT_STATE. Estimates and their assumptions: Phase G resolution package §7 (moves to `strategy/FIRST_MILESTONE_AND_ESTIMATES.md` at implementation).
+> **Level 2 (load to plan or sequence work, at a WP transition or a handover).** Responsibility: sequencing of work; it authorizes nothing. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Sequencing only; it authorizes nothing. Authorization: GOVERNANCE_AND_SECURITY §5. Facts and gate states: PROJECT_STATE. Estimates and their assumptions: Phase G resolution package §7 (moves to `strategy/FIRST_MILESTONE_AND_ESTIMATES.md` at implementation).
 
 ## 1. Work packages
 

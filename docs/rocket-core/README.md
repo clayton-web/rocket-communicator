@@ -1,6 +1,6 @@
 # Rocket Core architecture set
 
-> Pinned to main `e7496600`. Rocket Core authority is named in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) (authority model). The six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
+> Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). Rocket Core authority is named in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) (authority model). The six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
 
 **Governing documents, in order:**
 

@@ -1,6 +1,6 @@
 # Open Items (Level 2)
 
-> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. Pinned to main `e7496600`.
+> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`).
 
 ## 1. Owner decisions (t5u §12; only those that need the owner)
 

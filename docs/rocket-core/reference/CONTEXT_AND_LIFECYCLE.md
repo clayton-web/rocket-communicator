@@ -1,6 +1,6 @@
 # Context, Lifecycle and Documentation Budgets (Level 2)
 
-> **Level 2.** Load to edit the Rocket Core docs, change a loading rule, or close a WP. Phase G draft (t7u efficiency directive, verbatim at `rulings/WP_GOV_2_EFFICIENCY_DIRECTIVE_VERBATIM.md` and `director/t7u_efficiency_directive_verbatim.md`; t5u EDD-02, EDD-28). Pinned to main `e7496600`. This is a reference file, not a new master.
+> **Level 2.** Load to edit the Rocket Core docs, change a loading rule, or close a WP. Phase G draft (t7u efficiency directive, verbatim at `rulings/WP_GOV_2_EFFICIENCY_DIRECTIVE_VERBATIM.md` and `director/t7u_efficiency_directive_verbatim.md`; t5u EDD-02, EDD-28). Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). This is a reference file, not a new master.
 
 ## 1. One rule, one home
 

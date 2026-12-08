@@ -1,6 +1,6 @@
 # Containment, Residual Risks and WP Restrictions (Level 2)
 
-> **Level 2.** Load for any production, containment, residual-risk or work-package-restriction question. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Sources govern over this index.
+> **Level 2.** Load for any production, containment, residual-risk or work-package-restriction question. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Sources govern over this index.
 
 ## 1. Containment (C) and work-package restrictions (D)
 

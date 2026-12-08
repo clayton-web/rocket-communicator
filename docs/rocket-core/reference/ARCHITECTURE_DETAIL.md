@@ -1,6 +1,6 @@
 # Architecture Detail (Level 2)
 
-> **Level 2.** Load for code, schema or contract work. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Rocket Core authority is named in PROJECT_CONSTITUTION.md (authority model). This file is an index, not a second architecture description: MASTER_ARCHITECTURE.md and ARCHITECTURE_GUIDE.md remain. It indexes constraints and the decisions that narrow them; the source controls.
+> **Level 2.** Load for code, schema or contract work. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Rocket Core authority is named in PROJECT_CONSTITUTION.md (authority model). This file is an index, not a second architecture description: MASTER_ARCHITECTURE.md and ARCHITECTURE_GUIDE.md remain. It indexes constraints and the decisions that narrow them; the source controls.
 
 ## 1. Constraints
 

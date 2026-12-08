@@ -1,6 +1,6 @@
 # Continuous optimization strategy (t3u §11)
 
-> **DRAFT (WP-GOV-2 Phase D).** Pinned to main `e7496600`. This document is conceptual. Optimization _recommends_ changes and never applies them by itself (t3u §11 last paragraph; Rocket Dev boundary, `docs/rocket-core/ROCKET-DEV.md`: no automated edits or deploys; ADR-008 autonomy ≤ 2). ⚠ Using operational telemetry as optimization input conflicts with the rule that it is never promoted into learning input (D113) and with observation-only learning (D155). D113, D155 and D184 remain binding; nothing here is in force.
+> **DRAFT (WP-GOV-2 Phase D).** Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). This document is conceptual. Optimization _recommends_ changes and never applies them by itself (t3u §11 last paragraph; Rocket Dev boundary, `docs/rocket-core/ROCKET-DEV.md`: no automated edits or deploys; ADR-008 autonomy ≤ 2). ⚠ Using operational telemetry as optimization input conflicts with the rule that it is never promoted into learning input (D113) and with observation-only learning (D155). D113, D155 and D184 remain binding; nothing here is in force.
 
 ## 1. Signals and how each is derived (deterministic queries over TASK_HISTORY_TELEMETRY_REPORTING records)
 
