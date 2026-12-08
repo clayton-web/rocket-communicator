@@ -381,6 +381,12 @@ jobs:
       - name: Decision harness tests
         run: pnpm docs:decisions:test
 
+      - name: Protected acceptance check
+        run: |
+          node scripts/protected-acceptance/check-protected-acceptance.mjs
+          node scripts/protected-acceptance/check-protected-acceptance.mjs --self-test
+          node --test scripts/protected-acceptance/__tests__/check-protected-acceptance.test.mjs
+
   # C1c. Not a required check.
   #
   # Skip mechanisms this job turns off:
