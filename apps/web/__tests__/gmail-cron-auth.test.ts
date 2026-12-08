@@ -22,7 +22,7 @@ function requestWithAuth(header: string | null | undefined, extra?: HeadersInit)
 
 describe('A5.5 cron auth', () => {
   it('reads CRON_SECRET and rejects empty/missing', () => {
-    expect(getCronSecretFromEnv(asProcessEnv(asProcessEnv({ CRON_SECRET: SECRET })))).toBe(SECRET);
+    expect(getCronSecretFromEnv(asProcessEnv({ CRON_SECRET: SECRET }))).toBe(SECRET);
     expect(getCronSecretFromEnv(asProcessEnv({ CRON_SECRET: '' }))).toBeNull();
     expect(getCronSecretFromEnv(asProcessEnv())).toBeNull();
   });
