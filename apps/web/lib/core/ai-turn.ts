@@ -5,9 +5,20 @@ import type { CoreStatus, DbClient } from '@aicaa/db';
 import { loadCoreIndex } from './core-db';
 import { logOperationalFailure } from '@/lib/observability/failure';
 
-import { runBrowserLoop, type BrowserSession, type StepRecord } from './ai-browser-adapter';
+import {
+  runBrowserLoop,
+  UnattributedEffect,
+  type BrowserSession,
+  type StepRecord,
+} from './ai-browser-adapter';
 import { createS1Planner } from './ai-planner-transport';
-import { openProductExecutionSession } from './confined-session';
+import {
+  assessTrustedStart,
+  openProductExecutionSession,
+  refusalReference,
+  requestCanonical,
+  type ConfinedSession,
+} from './confined-session';
 import { sha256Hex } from './digest';
 import { loadInstructionText } from './instruction-loader';
 import {
@@ -170,7 +181,7 @@ async function writeSteps(
       requestId: input.requestId,
       executionId: input.executionId,
       correlationId: input.correlationId,
-      note: `step=${step.stepIndex} action=${step.actionType} path=${step.path} selector=${step.selector || '-'} payload=${step.payloadHash}`,
+      note: `step=${step.stepIndex} action=${step.actionType} selector=${step.selector || '-'} payload=${step.payloadHash}`,
     });
   }
 }
@@ -701,18 +712,152 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     let session: BrowserSession;
+    if (ports.productBrowser) {
+      const start = assessTrustedStart(ports.fixtureId ?? null, command.targetUrl);
+      if (!start.ok) {
+        const failure = start.reason === 'origin' ? 'confinement_invalid' : 'policy_rejection';
+        const errorClass = start.reason === 'origin' ? 'confinement_invalid' : 'untrusted_start';
+        if (start.reason === 'untrusted_start') {
+          const refusalKey = randomBytes(32);
+          let listed = false;
+          try {
+            const target = new URL(command.targetUrl);
+            const canonical = requestCanonical({
+              origin: target.origin,
+              method: 'GET',
+              path: target.pathname,
+              query: target.search.startsWith('?') ? target.search.slice(1) : '',
+              bodyHash: sha256Hex(''),
+            });
+            const ref = refusalReference(refusalKey, canonical);
+            await (
+              await loadCoreIndex()
+            ).createCoreAuditEvent(db, {
+              organizationId: command.organizationId,
+              actorKind: 'system',
+              ownerId: command.actorId,
+              action: 'confinement_blocked',
+              outcome: 'refused',
+              requestId: created.record.id,
+              executionId: execution.id,
+              correlationId,
+              note: `layer=start reason=untrusted_start resource=document method=GET ref=${ref}`,
+            });
+            listed = true;
+          } catch {
+            listed = false;
+          } finally {
+            refusalKey.fill(0);
+          }
+          if (!listed) {
+            await commitTerminal(db, {
+              organizationId: command.organizationId,
+              requestId: created.record.id,
+              executionId: execution.id,
+              status: 'outcome_uncertain',
+              completedAt: now(),
+              durationMs: now().getTime() - startedAt.getTime(),
+              outcomeKind: 'outcome_uncertain',
+              verificationReference: null,
+              errorClass: 'audit_unavailable',
+              stepCount: 0,
+            });
+            return present(created.record.id, true, {
+              verificationReference: null,
+              outcomeKind: 'outcome_uncertain',
+            });
+          }
+        }
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: failure,
+          verificationReference: null,
+          errorClass,
+          stepCount: 0,
+        });
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: failure,
+        });
+      }
+    }
     try {
       session = ports.productBrowser
         ? await openProductExecutionSession({
             targetUrl: command.targetUrl,
             browser: ports.productBrowser,
+            fixtureId: ports.fixtureId ?? null,
             actionTimeoutMs: Math.min(
               BROWSER_ACTION_TIMEOUT_MS,
               Math.max(1, active.budget.maxDurationMs),
             ),
           })
         : await Promise.resolve(ports.sessionFor!(command.targetUrl));
+      if (ports.productBrowser) {
+        const product = session as ConfinedSession;
+        product.setAuditor(async (event) => {
+          const note =
+            event.kind === 'listed'
+              ? `entry=${event.entryId}`
+              : `layer=${event.layer} reason=${event.reason} resource=${event.resource} method=${event.methodClass} ref=${event.ref}`;
+          await (
+            await loadCoreIndex()
+          ).createCoreAuditEvent(db, {
+            organizationId: command.organizationId,
+            actorKind: 'system',
+            ownerId: command.actorId,
+            action: event.kind === 'listed' ? 'request_observed' : 'confinement_blocked',
+            outcome: event.kind === 'listed' ? 'recorded' : 'refused',
+            requestId: created.record.id,
+            executionId: execution.id,
+            correlationId,
+            note,
+          });
+        });
+        await product.flushAudits?.();
+      }
     } catch (error) {
+      if (error instanceof Error && error.message === 'untrusted_start') {
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'policy_rejection',
+          verificationReference: null,
+          errorClass: 'untrusted_start',
+          stepCount: 0,
+        });
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'policy_rejection',
+        });
+      }
+      if (error instanceof UnattributedEffect && error.auditFailed) {
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'outcome_uncertain',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: 'outcome_uncertain',
+          verificationReference: null,
+          errorClass: 'audit_unavailable',
+          stepCount: 0,
+        });
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: 'outcome_uncertain',
+        });
+      }
       if (!(error instanceof Error) || error.message !== 'origin') throw error;
       await commitTerminal(db, {
         organizationId: command.organizationId,
@@ -861,6 +1006,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     const needsReadBack = loop.kind !== 'pause' && loop.kind !== 'stop';
     const verificationText = needsReadBack ? (await session.observe()).verificationText : null;
     if (loop.kind === 'pause') {
+      session.markHold?.();
       await holdApprovalSession(
         execution.id,
         session,
@@ -1302,6 +1448,34 @@ export async function confirmAndContinue(input: {
   { outcome: 'conflict' } | { outcome: 'continued'; requestId: string; outcomeKind: string }
 > {
   const now = input.now ?? (() => new Date());
+  const preview = await (
+    await loadCoreIndex()
+  )
+    .getCoreApproval(input.db, input.organizationId, input.approvalId)
+    .catch(() => null);
+  if (preview && preview.decision === 'pending' && preview.expiresAt.getTime() <= now().getTime()) {
+    await dropHeldApprovalSession(preview.executionId);
+    const prior = await (
+      await loadCoreIndex()
+    ).getCoreExecutionForRequest(input.db, input.organizationId, preview.requestId);
+    await commitTerminal(input.db, {
+      organizationId: input.organizationId,
+      requestId: preview.requestId,
+      executionId: preview.executionId,
+      status: 'failed',
+      completedAt: now(),
+      durationMs: prior?.durationMs ?? 0,
+      outcomeKind: 'approval_expired',
+      verificationReference: null,
+      errorClass: 'approval_expired',
+      stepCount: preview.stepIndex,
+    });
+    return {
+      outcome: 'continued',
+      requestId: preview.requestId,
+      outcomeKind: 'approval_expired',
+    };
+  }
   const lease = leaseId();
   const consumed = await (
     await loadCoreIndex()
@@ -1404,7 +1578,7 @@ export async function confirmAndContinue(input: {
         status: 'outcome_uncertain',
         completedAt: now(),
         durationMs: 0,
-        outcomeKind: 'outcome_uncertain',
+        outcomeKind: held === 'expired' ? 'approval_expired' : 'outcome_uncertain',
         verificationReference: null,
         errorClass: held === 'expired' ? 'approval_expired' : 'session_lost',
         stepCount: approval.stepIndex,
@@ -1412,7 +1586,7 @@ export async function confirmAndContinue(input: {
       return {
         outcome: 'continued',
         requestId: consumed.requestId,
-        outcomeKind: 'outcome_uncertain',
+        outcomeKind: held === 'expired' ? 'approval_expired' : 'outcome_uncertain',
       };
     }
     session = held;
@@ -1422,8 +1596,36 @@ export async function confirmAndContinue(input: {
         ? null
         : observation.elements.find((item: PlannerElement) => item.selector === effect.selector);
     const livePayload = materialPayloadHash(observation.formValues ?? [], sha256Hex);
-    const live: MaterialEffect | null =
-      effect.actionType === 'navigate'
+    const productSeal = session.sealFromValues?.(observation.formValues ?? [], livePayload) ?? null;
+    const live: MaterialEffect | null = session.attemptsEffects
+      ? session.approvalInvalidated?.() || !productSeal
+        ? {
+            actionType: effect.actionType,
+            origin: session.origin,
+            path: effect.path,
+            selector: liveElement?.selector ?? effect.selector,
+            elementIdentity: liveElement?.identity ?? effect.elementIdentity,
+            accessibleName: liveElement?.accessibleName ?? effect.accessibleName,
+            formAction: effect.formAction,
+            formMethod: effect.formMethod,
+            payloadHash: 'mismatch',
+            label: effect.label,
+          }
+        : liveElement
+          ? {
+              actionType: effect.actionType,
+              origin: session.origin,
+              path: effect.path,
+              selector: liveElement.selector,
+              elementIdentity: liveElement.identity,
+              accessibleName: liveElement.accessibleName,
+              formAction: effect.formAction,
+              formMethod: effect.formMethod,
+              payloadHash: productSeal.sealed,
+              label: effect.label,
+            }
+          : null
+      : effect.actionType === 'navigate'
         ? {
             actionType: 'navigate',
             origin: session.origin,
@@ -1606,13 +1808,131 @@ export async function confirmAndContinue(input: {
     const remaining = Math.max(0, (capability?.budget.maxDurationMs ?? 120_000) - priorActive);
     const actBudget = Math.min(BROWSER_ACTION_TIMEOUT_MS, remaining);
     let actTimer: ReturnType<typeof setTimeout> | undefined;
+    let gateDispatched = false;
     try {
-      await Promise.race([
-        session.act({ type: 'click', selector: effect.selector }),
-        new Promise<never>((_, reject) => {
-          actTimer = setTimeout(() => reject(new Error('active_budget')), actBudget);
-        }),
-      ]);
+      if (session.dispatchApproved) {
+        const sealed = session.sealFromValues?.(observation.formValues ?? [], livePayload) ?? null;
+        if (!sealed) {
+          await commitTerminal(input.db, {
+            organizationId: input.organizationId,
+            requestId: consumed.requestId,
+            executionId: consumed.executionId,
+            status: 'outcome_uncertain',
+            completedAt: now(),
+            durationMs: 0,
+            outcomeKind: 'approval_invalidated',
+            verificationReference: null,
+            errorClass: 'approval_invalidated',
+            stepCount: approval.stepIndex,
+          });
+          return {
+            outcome: 'continued',
+            requestId: consumed.requestId,
+            outcomeKind: 'approval_invalidated',
+          };
+        }
+        try {
+          await (
+            await loadCoreIndex()
+          ).createCoreAuditEvent(input.db, {
+            organizationId: input.organizationId,
+            actorKind: 'system',
+            ownerId: input.actorId,
+            action: 'effect_authorized',
+            outcome: 'recorded',
+            requestId: consumed.requestId,
+            executionId: consumed.executionId,
+            correlationId: null,
+            note: `entry=${effect.formAction ?? effect.path}`,
+          });
+        } catch {
+          await commitTerminal(input.db, {
+            organizationId: input.organizationId,
+            requestId: consumed.requestId,
+            executionId: consumed.executionId,
+            status: 'outcome_uncertain',
+            completedAt: now(),
+            durationMs: 0,
+            outcomeKind: 'outcome_uncertain',
+            verificationReference: null,
+            errorClass: 'audit_unavailable',
+            stepCount: approval.stepIndex,
+          });
+          return {
+            outcome: 'continued',
+            requestId: consumed.requestId,
+            outcomeKind: 'outcome_uncertain',
+          };
+        }
+        const dispatched = await Promise.race([
+          session.dispatchApproved({
+            selector: effect.selector,
+            entryId: effect.formAction ?? effect.path,
+            method: effect.formMethod ?? 'POST',
+            requestDigest: sealed.requestDigest,
+          }),
+          new Promise<never>((_, reject) => {
+            actTimer = setTimeout(() => reject(new Error('active_budget')), actBudget);
+          }),
+        ]);
+        gateDispatched = dispatched.dispatched;
+        if (gateDispatched) {
+          await (
+            await loadCoreIndex()
+          ).createCoreAuditEvent(input.db, {
+            organizationId: input.organizationId,
+            actorKind: 'system',
+            ownerId: input.actorId,
+            action: 'effect_dispatched',
+            outcome: 'recorded',
+            requestId: consumed.requestId,
+            executionId: consumed.executionId,
+            correlationId: null,
+            note: `entry=${effect.formAction ?? effect.path}`,
+          });
+        }
+        if (!dispatched.dispatched || dispatched.reason !== 'ok' || dispatched.extra > 0) {
+          const invalidated =
+            !dispatched.dispatched &&
+            (dispatched.reason === 'quiescence' ||
+              dispatched.reason === 'hit_test' ||
+              dispatched.reason === 'suspension' ||
+              dispatched.reason === 'mismatch');
+          if (invalidated) {
+            await (
+              await loadCoreIndex()
+            ).invalidateCoreApproval(input.db, {
+              organizationId: input.organizationId,
+              approvalId: input.approvalId,
+              now: now(),
+            });
+          }
+          await commitTerminal(input.db, {
+            organizationId: input.organizationId,
+            requestId: consumed.requestId,
+            executionId: consumed.executionId,
+            status: 'outcome_uncertain',
+            completedAt: now(),
+            durationMs: 0,
+            outcomeKind: invalidated ? 'approval_invalidated' : 'outcome_uncertain',
+            verificationReference: null,
+            errorClass: invalidated ? 'approval_invalidated' : 'unattributed',
+            stepCount: approval.stepIndex,
+          });
+          return {
+            outcome: 'continued',
+            requestId: consumed.requestId,
+            outcomeKind: invalidated ? 'approval_invalidated' : 'outcome_uncertain',
+          };
+        }
+      } else {
+        await Promise.race([
+          session.act({ type: 'click', selector: effect.selector }),
+          new Promise<never>((_, reject) => {
+            actTimer = setTimeout(() => reject(new Error('active_budget')), actBudget);
+          }),
+        ]);
+      }
     } catch (error) {
       if (error instanceof Error && error.message === 'active_budget') {
         const consumedMs = Math.max(actBudget, Date.now() - segmentRealStart);

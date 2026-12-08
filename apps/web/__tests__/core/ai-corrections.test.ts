@@ -251,7 +251,10 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
       },
       { db: db.prisma, sessionFor: () => world.open() },
     );
-    expect(confirmed).toEqual({ conflict: true });
+    expect('conflict' in confirmed).toBe(false);
+    if ('conflict' in confirmed) return;
+    expect(confirmed.outcomeKind).toBe('approval_expired');
+    expect(confirmed.status).not.toBe('completed');
     expect(world.submitCount).toBe(0);
   });
 

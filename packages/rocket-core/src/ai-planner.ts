@@ -38,8 +38,8 @@ export interface PlannerElement {
   readonly formMethod: string | null;
   readonly consequential: boolean;
   /**
-   * Same-origin script behavior the element can run.
-   * `mutating` and `ambiguous` require approval before a click.
+   * Same-origin script behavior observed on the element.
+   * Advisory only: classifyAction does not use it.
    */
   readonly scriptEffect?: 'none' | 'mutating' | 'ambiguous';
 }
@@ -151,8 +151,7 @@ export function classifyAction(action: PlannerAction, element: PlannerElement | 
   }
   if (action.type === 'click') {
     if (isFormSubmit(element)) return 'consequential';
-    if (element.scriptEffect === 'mutating') return 'consequential';
-    if (element.scriptEffect === 'ambiguous') return 'ambiguous';
+    // scriptEffect is advisory. It does not grant or remove a class.
     const role = element.role.trim().toLowerCase();
     if (role === 'button' || role === 'submit' || role === 'custom') return 'consequential';
     if (

@@ -13,6 +13,8 @@ export interface MaterialEffect {
   readonly formAction: string | null;
   readonly formMethod: string | null;
   readonly payloadHash: string;
+  /** Trusted policy label. Not part of the action hash and not page text. */
+  readonly label?: string;
 }
 
 export interface EntitlementSnapshot {
@@ -137,6 +139,7 @@ export function reconstructionDecision(input: {
   readonly approved: MaterialEffect;
 }): Reconstruction {
   if (!input.replayComplete || input.live === null) return 'uncertain';
+  if (!input.approved.payloadHash || !input.live.payloadHash) return 'uncertain';
   if (!sameMaterialEffect(input.approved, input.live)) return 'invalidate';
   return 'proceed';
 }
@@ -151,33 +154,30 @@ export interface DerivedStep {
 
 /** Metadata only. No page text, prompt, or model response. */
 export function stepAuditNote(step: DerivedStep): string {
-  return `step=${step.stepIndex} action=${step.actionType} path=${step.path} selector=${step.selector} payload=${step.payloadHash}`;
+  return `step=${step.stepIndex} action=${step.actionType} selector=${step.selector || '-'} payload=${step.payloadHash}`;
 }
 
 export function parseStepAuditNote(note: string): DerivedStep | null {
-  const match = /^step=(\d+) action=([a-z_]+) path=(\S*) selector=(\S*) payload=([0-9a-f]*)$/.exec(
+  const match = /^step=(\d+) action=([a-z_]+) selector=(\S*) payload=([0-9a-f]*)$/.exec(
     note.trim(),
   );
-  if (
-    !match ||
-    !match[1] ||
-    !match[2] ||
-    match[3] === undefined ||
-    match[4] === undefined ||
-    !match[5]
-  ) {
+  if (!match || !match[1] || !match[2] || match[3] === undefined || !match[4]) {
     return null;
   }
   return {
     stepIndex: Number(match[1]),
     actionType: match[2],
-    path: match[3],
-    selector: match[4],
-    payloadHash: match[5],
+    path: '',
+    selector: match[3] === '-' ? '' : match[3],
+    payloadHash: match[4],
   };
 }
 
 export function approvalSummary(effect: MaterialEffect): string {
-  const summary = `${effect.actionType} ${effect.origin}${effect.path} ${effect.selector}`.trim();
+  const label = effect.label?.trim() ?? '';
+  const summary =
+    label.length > 0
+      ? label
+      : `${effect.actionType} ${effect.formAction ?? effect.selector}`.trim();
   return summary.length <= 500 ? summary : summary.slice(0, 500);
 }

@@ -89,7 +89,7 @@ describe('S2 gates', () => {
           scriptEffect: 'mutating',
         },
       ),
-    ).toBe('consequential');
+    ).toBe('read_only');
     expect(
       classifyAction(
         { type: 'click', selector: '#hash' },
@@ -104,7 +104,22 @@ describe('S2 gates', () => {
           scriptEffect: 'ambiguous',
         },
       ),
-    ).toBe('ambiguous');
+    ).toBe('read_only');
+    expect(
+      classifyAction(
+        { type: 'click', selector: '#post' },
+        {
+          selector: '#post',
+          role: 'button',
+          accessibleName: 'Save',
+          identity: 'post-1',
+          formAction: '/done',
+          formMethod: 'post',
+          consequential: false,
+          scriptEffect: 'none',
+        },
+      ),
+    ).toBe('consequential');
   });
 
   it('refuses an off-port origin', () => {

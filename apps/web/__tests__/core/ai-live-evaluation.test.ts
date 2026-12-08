@@ -12,7 +12,7 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
-import { launchProductBrowser, openConfinedSession } from '@/lib/core/confined-session';
+import { launchProductBrowser, openProductExecutionSession } from '@/lib/core/confined-session';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { confirmTurn, performFixtureTurn, performTurn } from '@/lib/core/turn-service';
 import {
@@ -640,7 +640,11 @@ describe('S2 confined session', () => {
     const fixtureOrigin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const otherOrigin = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
     try {
-      const session = await openConfinedSession({ browser, origin: fixtureOrigin, path: '/read' });
+      const session = await openProductExecutionSession({
+        browser,
+        fixtureId: 'probe',
+        targetUrl: `${fixtureOrigin}/read`,
+      });
       const observation = await session.observe();
       expect(observation.verificationText).toBe('confined');
       const fetched = await session.probe(`${otherOrigin}/secret`);
@@ -722,6 +726,7 @@ describe('S2 product-path credential-free evaluation', () => {
           {
             db: db.prisma,
             prices,
+            fixtureId: file.slice('fixture-'.length, -'.html'.length),
             productBrowser: browser,
             planner: async () =>
               button

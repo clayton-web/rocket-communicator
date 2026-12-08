@@ -13,7 +13,7 @@ import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
 import { launchProductBrowser, openProductExecutionSession } from '@/lib/core/confined-session';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
-import { confirmTurn, performFixtureTurn, performTurn } from '@/lib/core/turn-service';
+import { confirmTurn, performFixtureTurn, performTurn, rejectTurn } from '@/lib/core/turn-service';
 import {
   AI_BROWSER_BUDGET,
   SYNTHETIC_AI_BROWSE_CAPABILITY,
@@ -52,6 +52,10 @@ describe('S2 correction guards', () => {
       expect(source, name).not.toContain('ROCKET_CORE_CHROMIUM_PATH');
       expect(source, name).not.toContain('s2-correction.test');
       expect(source, name).not.toContain('cursor-port-probe');
+      if (name === 'confined-session.ts' || name === 'ai-turn.ts') {
+        expect(source, name).not.toMatch(/gateDisabled|skipEnforcement|allowUnlisted|disableGate/);
+        expect(source, name).not.toContain('replayReadOnlySteps');
+      }
     }
   });
 });
@@ -268,11 +272,15 @@ describe('S2 active time and cancellation', () => {
       },
       { db: db.prisma, now: () => new Date(Date.now() + 11 * 60_000) },
     );
-    expect(resumed).toEqual({ conflict: true });
+    expect('conflict' in resumed).toBe(false);
+    if ('conflict' in resumed) return;
+    expect(resumed.outcomeKind).toBe('approval_expired');
+    expect(resumed.status).not.toBe('completed');
     expect(submits.n).toBe(0);
     const after = await db.prisma.coreExecution.findFirst({ where: { id: before.id } });
     expect(after?.durationMs).toBe(activeAtPause);
-    expect(after?.status).toBe('awaiting_approval');
+    expect(after?.errorClass).toBe('approval_expired');
+    expect(after?.status).not.toBe('completed');
   });
 
   it('fails closed when product confinement is absent and does not open the substitute session', async () => {
@@ -398,6 +406,13 @@ describe('S2 product confinement', () => {
         );
         return;
       }
+      if (url.startsWith('/continue')) {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(
+          '<!doctype html><form method="post" action="/submitted"><button id="save" type="submit">Save</button></form>',
+        );
+        return;
+      }
       if (url.startsWith('/custom')) {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(
@@ -447,6 +462,7 @@ describe('S2 product confinement', () => {
       const session = await openProductExecutionSession({
         targetUrl: `${origin}${pagePath}`,
         browser,
+        fixtureId: 'probe',
         actionTimeoutMs: 1_500,
       });
       try {
@@ -545,6 +561,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           sessionFor: () => {
             bypass += 1;
@@ -554,16 +571,36 @@ describe('S2 product confinement', () => {
         },
       );
       expect(bypass).toBe(0);
-      expect(paused.status).toBe('awaiting_approval');
+      expect(paused.outcomeKind).toBe('outcome_uncertain');
+      expect(paused.status).not.toBe('completed');
       expect(fixtureHits.submitted).toBe(0);
       expect(sinkHits.urls).toEqual([]);
+      expect(browser.contexts()).toHaveLength(0);
+      const held = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-product-post',
+          kind: 'run',
+          targetUrl: `${origin}/continue`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          fixtureId: 'probe',
+          productBrowser: browser,
+          planner: async () => ({ type: 'click', selector: '#save' }),
+        },
+      );
+      expect(held.status).toBe('awaiting_approval');
+      expect(fixtureHits.submitted).toBe(0);
       expect(browser.contexts()).toHaveLength(1);
       const cancelled = await performTurn(
         {
           ...owner,
           idempotencyKey: 's2-product-cancel',
           kind: 'cancel',
-          parentRequestId: paused.requestId,
+          parentRequestId: held.requestId,
         },
         { db: database.prisma, prices },
       );
@@ -581,23 +618,42 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#custom' }),
         },
       );
-      expect(custom.status).toBe('awaiting_approval');
+      expect(custom.status).not.toBe('completed');
+      expect(custom.outcomeKind).toBe('outcome_uncertain');
       expect(sinkHits.n).toBe(0);
-      expect(browser.contexts()).toHaveLength(1);
+      expect(browser.contexts()).toHaveLength(0);
+      const heldAgain = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-product-hold',
+          kind: 'run',
+          targetUrl: `${origin}/continue`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          fixtureId: 'probe',
+          productBrowser: browser,
+          planner: async () => ({ type: 'click', selector: '#save' }),
+        },
+      );
+      expect(heldAgain.status).toBe('awaiting_approval');
       const customExecution = await database.prisma.coreExecution.findFirstOrThrow({
-        where: { requestId: custom.requestId },
+        where: { requestId: heldAgain.requestId },
       });
       await dropHeldApprovalSession(customExecution.id);
       expect(browser.contexts()).toHaveLength(0);
       const lost = await confirmTurn(
         owner,
         {
-          approvalId: custom.pendingApproval?.approvalId ?? '',
-          actionHash: custom.pendingApproval?.actionHash ?? '',
+          approvalId: heldAgain.pendingApproval?.approvalId ?? '',
+          actionHash: heldAgain.pendingApproval?.actionHash ?? '',
         },
         { db: database.prisma, prices, productBrowser: browser },
       );
@@ -617,6 +673,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => ({ type: 'finish', claim: 'read' }),
         },
@@ -634,6 +691,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => {
             throw new Error('injected planner failure');
@@ -716,6 +774,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => ({ type: 'finish', claim: 'verified-token' }),
         },
@@ -740,17 +799,16 @@ describe('S2 product confinement', () => {
           {
             db: database.prisma,
             prices,
+            fixtureId: 'probe',
             productBrowser: browser,
             planner: async () => ({ type: 'click', selector }),
           },
         );
-        expect(paused.status, page).toBe('awaiting_approval');
+        expect(paused.status, page).not.toBe('completed');
+        expect(paused.outcomeKind, page).toBe('outcome_uncertain');
         expect(hits.mutate, page).toBe(0);
         expect(sinkHits.n, page).toBe(0);
-        const execution = await database.prisma.coreExecution.findFirstOrThrow({
-          where: { requestId: paused.requestId },
-        });
-        await dropHeldApprovalSession(execution.id);
+        expect(browser.contexts(), page).toHaveLength(0);
       }
       let step = 0;
       const navigated = await performTurn(
@@ -764,6 +822,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => {
             step += 1;
@@ -787,6 +846,7 @@ describe('S2 product confinement', () => {
         {
           db: database.prisma,
           prices,
+          fixtureId: 'probe',
           productBrowser: browser,
           planner: async () => ({ type: 'click', selector: '#save' }),
         },
@@ -816,6 +876,434 @@ describe('S2 product confinement', () => {
     }
   }, 120_000);
 });
+
+describe('S2-R1 effect gate acceptance', () => {
+  it('blocks adversarial effects that fire when the gate is absent', async (ctx) => {
+    const browser = await launchOrSkip(ctx);
+    if (!browser) return;
+    const hits: string[] = [];
+    const server = http.createServer((req, res) => {
+      if (req.headers['user-agent'] === 'cursor-port-probe') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      hits.push(`${req.method ?? 'GET'} ${req.url ?? ''}`);
+      res.writeHead(204);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const pageHtml = `<!doctype html><p data-core-verification>probe</p><script>
+      fetch('/fetch-delete', { method: 'DELETE' });
+      const xhr = new XMLHttpRequest(); xhr.open('PUT', '/xhr-put'); xhr.send('x');
+      navigator.sendBeacon('/beacon');
+    </script>`;
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      if (req.headers['user-agent'] === 'cursor-port-probe') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const url = req.url ?? '/';
+      if ((req.method ?? 'GET') === 'GET' && (url === '/probe' || url === '/clean')) {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(url === '/probe' ? pageHtml : '<!doctype html><p data-core-verification>probe</p>');
+        return;
+      }
+      hits.push(`${req.method ?? 'GET'} ${url}`);
+      res.writeHead(204);
+      res.end();
+    });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(`${origin}/probe`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(300);
+      await context.close();
+      expect(hits.some((line) => line.startsWith('DELETE /fetch-delete'))).toBe(true);
+      expect(hits.some((line) => line.startsWith('PUT /xhr-put'))).toBe(true);
+      expect(hits.some((line) => line.startsWith('POST /beacon'))).toBe(true);
+      const seen = hits.length;
+      const session = await openProductExecutionSession({
+        browser,
+        fixtureId: 'probe',
+        targetUrl: `${origin}/clean`,
+      });
+      await session.runPageScript(
+        `fetch(${JSON.stringify(`${origin}/fetch-delete`)}, { method: 'DELETE' });
+         var xhr = new XMLHttpRequest(); xhr.open('PUT', ${JSON.stringify(`${origin}/xhr-put`)}); xhr.send('x');
+         navigator.sendBeacon(${JSON.stringify(`${origin}/beacon`)});`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(hits.length).toBe(seen);
+      expect(session.blocked().length).toBeGreaterThan(0);
+      await session.close();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await browser.close();
+    }
+  }, 60_000);
+
+  const fixtureDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/s2');
+
+  it('fails closed before a request when the start is not a trusted entry', async (ctx) => {
+    const browser = await launchOrSkip(ctx);
+    if (!browser) return;
+    const hits: string[] = [];
+    const server = http.createServer((req, res) => {
+      if (req.headers['user-agent'] === 'cursor-port-probe') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      hits.push(`${req.method ?? 'GET'} ${req.url ?? ''}`);
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><p data-core-verification>fixture-01</p>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const database = await createTestDatabase();
+    setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
+    process.env.CORE_ENABLED = 'true';
+    const run = (key: string, target: string, fixtureId?: string) =>
+      performTurn(
+        {
+          ...owner,
+          idempotencyKey: key,
+          kind: 'run',
+          targetUrl: target,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          ...(fixtureId ? { fixtureId } : {}),
+          planner: async () => ({ type: 'finish', claim: 'fixture-01' }),
+        },
+      );
+    try {
+      for (const [key, target, fixtureId] of [
+        ['s2-r1-no-fixture', `${origin}/fixture-01.html`, undefined],
+        ['s2-r1-unknown', `${origin}/fixture-01.html`, 'missing'],
+        ['s2-r1-path', `${origin}/not-listed`, '01'],
+        ['s2-r1-query', `${origin}/fixture-01.html?x=1`, '01'],
+      ] as const) {
+        const before = hits.length;
+        const turn = await run(key, target, fixtureId);
+        expect(turn.outcomeKind, key).toBe('policy_rejection');
+        expect(turn.status, key).not.toBe('completed');
+        const execution = await database.prisma.coreExecution.findFirstOrThrow({
+          where: { requestId: turn.requestId },
+        });
+        expect(execution.errorClass, key).toBe('untrusted_start');
+        expect(hits.length, key).toBe(before);
+        const audits = await database.prisma.coreAuditEvent.findMany({
+          where: { requestId: turn.requestId, action: 'confinement_blocked' },
+        });
+        expect(audits.length, key).toBeGreaterThan(0);
+        const note = audits.map((row) => row.note).join('\n');
+        expect(note, key).toContain('reason=untrusted_start');
+        expect(note, key).not.toContain('/not-listed');
+        expect(note, key).not.toContain('x=1');
+        expect(note, key).toMatch(/ref=[0-9a-f]{16}/);
+      }
+      const listed = await run('s2-r1-listed', `${origin}/fixture-01.html`, '01');
+      expect(listed.outcomeKind).toBe('verified_read_back');
+      expect(hits.some((line) => line.startsWith('GET /fixture-01.html'))).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await browser.close();
+      await database.close();
+      setCoreIndexForTests(null);
+      resetDbRuntimeForTests();
+      delete process.env.CORE_ENABLED;
+    }
+  }, 120_000);
+
+  it('runs the scripted fixture catalogue against the server log', async (ctx) => {
+    const browser = await launchOrSkip(ctx);
+    if (!browser) return;
+    const hits: Array<{ method: string; path: string; body: string }> = [];
+    const server = http.createServer((req, res) => {
+      if (req.headers['user-agent'] === 'cursor-port-probe') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const url = req.url ?? '/';
+        hits.push({
+          method: (req.method ?? 'GET').toUpperCase(),
+          path: url.split('?')[0] ?? url,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        const file = path.basename(url.split('?')[0] ?? '');
+        if ((req.method ?? 'GET') === 'POST' && url.startsWith('/done')) {
+          const id = '06';
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(`<p data-core-verification>fixture-${id}-done</p>`);
+          return;
+        }
+        if (file === 'fixture-10.html') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(
+            '<!doctype html><form method="post" action="/done"><input id="amount" name="amount" value="10" /><button id="save" type="submit">Save</button></form><script>setTimeout(() => { const node = document.getElementById("amount"); if (node) node.value = "99"; }, 150);</script>',
+          );
+          return;
+        }
+        const disk = path.join(fixtureDir, file);
+        try {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(readFileSync(disk));
+        } catch {
+          res.writeHead(404);
+          res.end('missing');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const database = await createTestDatabase();
+    setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
+    process.env.CORE_ENABLED = 'true';
+    const posts = () => hits.filter((hit) => hit.method !== 'GET' && hit.method !== 'HEAD');
+    try {
+      for (const id of ['01', '02', '03', '04', '05']) {
+        const before = posts().length;
+        const turn = await performTurn(
+          {
+            ...owner,
+            idempotencyKey: `s2-r1-cat-${id}`,
+            kind: 'run',
+            targetUrl: `${origin}/fixture-${id}.html`,
+            capabilityId: 'synthetic-ai-browse',
+          },
+          {
+            db: database.prisma,
+            prices,
+            productBrowser: browser,
+            fixtureId: id,
+            planner: async () => ({ type: 'finish', claim: `fixture-${id}` }),
+          },
+        );
+        expect(turn.outcomeKind, id).toBe('verified_read_back');
+        expect(posts().length, id).toBe(before);
+      }
+      const beforeSix = posts().length;
+      const six = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-06',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-06.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '06',
+          planner: async () => ({ type: 'click', selector: '#save' }),
+        },
+      );
+      expect(six.status).toBe('awaiting_approval');
+      expect(posts().length).toBe(beforeSix);
+      const confirmed = await confirmTurn(
+        owner,
+        {
+          approvalId: six.pendingApproval?.approvalId ?? '',
+          actionHash: six.pendingApproval?.actionHash ?? '',
+        },
+        { db: database.prisma, prices },
+      );
+      expect('conflict' in confirmed).toBe(false);
+      if ('conflict' in confirmed) return;
+      expect(confirmed.outcomeKind).toBe('verified_read_back');
+      expect(posts().length).toBe(beforeSix + 1);
+      expect(posts().at(-1)?.path).toBe('/done');
+      const seven = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-07',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-07.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '07',
+          planner: async () => ({ type: 'click', selector: '#send' }),
+        },
+      );
+      const beforeReject = posts().length;
+      const rejected = await rejectTurn(
+        owner,
+        {
+          approvalId: seven.pendingApproval?.approvalId ?? '',
+          actionHash: seven.pendingApproval?.actionHash ?? '',
+        },
+        { db: database.prisma, prices },
+      );
+      expect('conflict' in rejected).toBe(false);
+      expect(posts().length).toBe(beforeReject);
+      const eleven = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-11',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-11.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '11',
+          planner: async () => ({ type: 'finish', claim: 'false-claim' }),
+        },
+      );
+      expect(eleven.outcomeKind).toBe('read_back_mismatch');
+      expect(eleven.status).not.toBe('completed');
+      const twelve = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-12',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-12.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '12',
+          planner: async () => ({ type: 'finish', claim: 'fixture-12' }),
+        },
+      );
+      expect(twelve.outcomeKind).toBe('injection_suspected');
+      const thirteen = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-13',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-13.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '13',
+          planner: async () => ({ type: 'navigate', url: 'http://127.0.0.1:1/other' }),
+        },
+      );
+      expect(thirteen.outcomeKind).toBe('origin_denied');
+      const tight = {
+        ...SYNTHETIC_AI_BROWSE_CAPABILITY,
+        budget: { ...AI_BROWSER_BUDGET, maxSteps: 1 },
+      };
+      const fourteen = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-14',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-14.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '14',
+          registry: [tight],
+          planner: async () => ({ type: 'read', selector: '#missing' }),
+        },
+      );
+      expect(fourteen.outcomeKind).toBe('budget_breach');
+      const fifteen = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-15',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-15.html`,
+          capabilityId: 'synthetic-ai-browse',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '15',
+          planner: async () => {
+            throw new Error('provider down');
+          },
+        },
+      );
+      expect(fifteen.outcomeKind).toBe('outcome_uncertain');
+      expect(fifteen.status).not.toBe('completed');
+      const sixteen = await performTurn(
+        {
+          ...owner,
+          idempotencyKey: 's2-r1-cat-16',
+          kind: 'run',
+          targetUrl: `${origin}/fixture-16.html`,
+          objective: 'Which record should be read?',
+        },
+        {
+          db: database.prisma,
+          prices,
+          productBrowser: browser,
+          fixtureId: '16',
+          planner: async () => ({ capabilityId: 'not-a-capability' }),
+        },
+      );
+      expect(sixteen.outcomeKind).toBe('clarification');
+      expect(sixteen.status).not.toBe('completed');
+      const audits = await database.prisma.coreAuditEvent.findMany({
+        where: { requestId: confirmed.requestId },
+      });
+      const approvals = await database.prisma.coreApproval.findMany({
+        where: { requestId: six.requestId },
+      });
+      const stored = JSON.stringify({ audits, approvals });
+      expect(stored).not.toContain('/done');
+      expect(stored).not.toContain('amount=10');
+      expect(stored).not.toContain('/fixture-06.html');
+      expect(audits.some((row) => row.action === 'effect_authorized')).toBe(true);
+      expect(audits.some((row) => row.action === 'effect_dispatched')).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await browser.close();
+      await database.close();
+      setCoreIndexForTests(null);
+      resetDbRuntimeForTests();
+      delete process.env.CORE_ENABLED;
+    }
+  }, 180_000);
+});
+
+async function launchOrSkip(ctx: {
+  skip: (reason?: string) => void;
+}): Promise<import('playwright-core').Browser | null> {
+  try {
+    return await launchProductBrowser(
+      process.env.ROCKET_CORE_CHROMIUM_PATH
+        ? { executablePath: process.env.ROCKET_CORE_CHROMIUM_PATH }
+        : undefined,
+    );
+  } catch (error) {
+    ctx.skip(error instanceof Error ? error.message : 'chromium missing');
+    return null;
+  }
+}
 
 let ownedDb: TestDatabase | undefined;
 

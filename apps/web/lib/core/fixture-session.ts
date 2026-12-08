@@ -65,6 +65,7 @@ export class FixtureWorld {
           formValues: world.formValues.map((item) => ({ name: item.name, value: item.value })),
         };
       },
+      disarm() {},
       async act(action: PlannerAction): Promise<void> {
         if (action.type === 'navigate') {
           const url = new URL(action.url);

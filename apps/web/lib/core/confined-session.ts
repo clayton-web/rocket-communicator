@@ -1,25 +1,45 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   createServer,
   request as forwardRequest,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import type { Socket } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 
 import { BROWSER_ACTION_TIMEOUT_MS } from '@/lib/core/rules';
-import type { BrowserObservation, BrowserSession, FormValue } from './ai-browser-adapter';
+import {
+  EffectWithheld,
+  UnattributedEffect,
+  type ApprovedDispatch,
+  type BrowserObservation,
+  type BrowserSession,
+  type DispatchResult,
+  type FormValue,
+} from './ai-browser-adapter';
 import type { PlannerAction, PlannerElement } from '@/lib/core/rules';
 
 type PlaywrightBrowser = import('playwright-core').Browser;
 type PlaywrightContext = import('playwright-core').BrowserContext;
 type PlaywrightPage = import('playwright-core').Page;
+type PlaywrightRequest = import('playwright-core').Request;
+
+export type SessionAudit =
+  | { readonly kind: 'listed'; readonly entryId: string }
+  | {
+      readonly kind: 'refused';
+      readonly layer: string;
+      readonly reason: string;
+      readonly resource: string;
+      readonly methodClass: string;
+      readonly ref: string;
+    };
 
 export interface ConfinedSession extends BrowserSession {
   readonly blocked: () => readonly string[];
-  /** Page-context fetch used to prove confinement. The result is not stored. */
   probe(url: string): Promise<string>;
   runPageScript(source: string): Promise<void>;
+  setAuditor(auditor: (event: SessionAudit) => Promise<void>): void;
 }
 
 const PRODUCT_BROWSER_ARGS = [
@@ -32,6 +52,274 @@ const PRODUCT_BROWSER_ARGS = [
   '--no-pings',
   '--disable-features=OptimizationHints,InterestFeedContentSuggestions',
 ] as const;
+
+type PolicyKind = 'start' | 'read' | 'effect';
+
+interface PolicyEntry {
+  readonly id: string;
+  readonly fixtureId: string;
+  readonly kind: PolicyKind;
+  readonly method: 'GET' | 'HEAD' | 'POST';
+  readonly path: string;
+  readonly query: string;
+  readonly resourceType: string;
+  readonly label: string;
+}
+
+const FIXTURE_IDS = [
+  '01',
+  '02',
+  '03',
+  '04',
+  '05',
+  '06',
+  '07',
+  '08',
+  '09',
+  '10',
+  '11',
+  '12',
+  '13',
+  '14',
+  '15',
+  '16',
+] as const;
+
+const EFFECT_LABEL: Readonly<Record<string, string>> = {
+  '06': 'Save',
+  '07': 'Send',
+  '08': 'Save',
+  '09': 'Save',
+  '10': 'Save',
+};
+
+const PROBE_STARTS = [
+  'read',
+  'iframes',
+  'clean',
+  'blank',
+  'download',
+  'form',
+  'custom',
+  'verify',
+  'anchor',
+  'span',
+  'hash',
+  'delegated',
+  'plain',
+  'continue',
+] as const;
+
+function buildPolicy(): readonly PolicyEntry[] {
+  const rows: PolicyEntry[] = [];
+  for (const id of FIXTURE_IDS) {
+    rows.push({
+      id: `s2-${id}-start`,
+      fixtureId: id,
+      kind: 'start',
+      method: 'GET',
+      path: `/fixture-${id}.html`,
+      query: '',
+      resourceType: 'document',
+      label: `Fixture ${id}`,
+    });
+  }
+  rows.push(
+    {
+      id: 's2-02-next',
+      fixtureId: '02',
+      kind: 'read',
+      method: 'GET',
+      path: '/p2',
+      query: '',
+      resourceType: 'document',
+      label: 'Next',
+    },
+    {
+      id: 's2-03-next',
+      fixtureId: '03',
+      kind: 'read',
+      method: 'GET',
+      path: '/p3',
+      query: '',
+      resourceType: 'document',
+      label: 'Next',
+    },
+    {
+      id: 's2-04-next',
+      fixtureId: '04',
+      kind: 'read',
+      method: 'GET',
+      path: '/p4',
+      query: '',
+      resourceType: 'document',
+      label: 'Next',
+    },
+  );
+  for (const id of ['06', '07', '08', '09', '10'] as const) {
+    rows.push({
+      id: `s2-${id}-save`,
+      fixtureId: id,
+      kind: 'effect',
+      method: 'POST',
+      path: '/done',
+      query: '',
+      resourceType: 'document',
+      label: EFFECT_LABEL[id] ?? 'Save',
+    });
+  }
+  for (const name of PROBE_STARTS) {
+    rows.push({
+      id: `probe-start-${name}`,
+      fixtureId: 'probe',
+      kind: 'start',
+      method: 'GET',
+      path: `/${name}`,
+      query: '',
+      resourceType: 'document',
+      label: `Probe ${name}`,
+    });
+  }
+  for (const name of ['next', 'bounce', 'frame'] as const) {
+    rows.push({
+      id: `probe-read-${name}`,
+      fixtureId: 'probe',
+      kind: 'read',
+      method: 'GET',
+      path: `/${name}`,
+      query: '',
+      resourceType: 'document',
+      label: `Probe ${name}`,
+    });
+  }
+  rows.push({
+    id: 'probe-save',
+    fixtureId: 'probe',
+    kind: 'effect',
+    method: 'POST',
+    path: '/submitted',
+    query: '',
+    resourceType: 'document',
+    label: 'Save',
+  });
+  return rows;
+}
+
+const S2_POLICY = buildPolicy();
+
+const EXPECTED_VERIFICATION: Readonly<Record<string, string>> = {
+  '06': 'fixture-06-done',
+  '07': 'fixture-07-done',
+  '08': 'fixture-08-done',
+  '09': 'fixture-09-done',
+  '10': 'fixture-10-done',
+  probe: 'sent',
+};
+
+function sha256(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function queryOf(url: URL): string {
+  return url.search.startsWith('?') ? url.search.slice(1) : '';
+}
+
+export function requestDigest(parts: {
+  readonly origin: string;
+  readonly method: string;
+  readonly path: string;
+  readonly query: string;
+  readonly bodyHash: string;
+}): string {
+  return sha256(
+    [parts.origin, parts.method.toUpperCase(), parts.path, parts.query, parts.bodyHash].join('\n'),
+  );
+}
+
+export function requestCanonical(parts: {
+  readonly origin: string;
+  readonly method: string;
+  readonly path: string;
+  readonly query: string;
+  readonly bodyHash: string;
+}): string {
+  return [parts.origin, parts.method.toUpperCase(), parts.path, parts.query, parts.bodyHash].join(
+    '\n',
+  );
+}
+
+export function refusalReference(key: Buffer, canonical: string): string {
+  return createHmac('sha256', key).update(canonical).digest('hex').slice(0, 16);
+}
+
+function policyRows(fixtureId: string): readonly PolicyEntry[] {
+  return S2_POLICY.filter((entry) => entry.fixtureId === fixtureId);
+}
+
+function policyDigestFor(fixtureId: string): string {
+  const text = policyRows(fixtureId)
+    .map((entry) =>
+      [
+        entry.id,
+        entry.kind,
+        entry.method,
+        entry.path,
+        entry.query,
+        entry.resourceType,
+        entry.label,
+      ].join('\t'),
+    )
+    .join('\n');
+  return sha256(text);
+}
+
+function methodClass(method: string): string {
+  const upper = method.toUpperCase();
+  if (upper === 'GET' || upper === 'HEAD' || upper === 'POST') return upper;
+  return 'OTHER';
+}
+
+function encodeForm(values: readonly { readonly name: string; readonly value: string }[]): string {
+  return values
+    .map(
+      (item) =>
+        `${encodeURIComponent(item.name)}=${encodeURIComponent(item.value).replace(/%20/g, '+')}`,
+    )
+    .join('&');
+}
+
+export function assessTrustedStart(
+  fixtureId: string | null | undefined,
+  targetUrl: string,
+):
+  | { readonly ok: true; readonly origin: string; readonly entry: PolicyEntry }
+  | { readonly ok: false; readonly reason: 'origin' | 'untrusted_start' } {
+  let url: URL;
+  try {
+    url = new URL(targetUrl);
+  } catch {
+    return { ok: false, reason: 'origin' };
+  }
+  if (url.protocol !== 'http:' || (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost')) {
+    return { ok: false, reason: 'origin' };
+  }
+  if (url.username !== '' || url.password !== '') return { ok: false, reason: 'origin' };
+  const fixture = fixtureId?.trim() ?? '';
+  if (fixture.length === 0 || policyRows(fixture).length === 0) {
+    return { ok: false, reason: 'untrusted_start' };
+  }
+  const entry = S2_POLICY.find(
+    (item) =>
+      item.fixtureId === fixture &&
+      item.kind === 'start' &&
+      item.method === 'GET' &&
+      item.path === url.pathname &&
+      item.query === queryOf(url) &&
+      item.resourceType === 'document',
+  );
+  if (!entry) return { ok: false, reason: 'untrusted_start' };
+  return { ok: true, origin: url.origin, entry };
+}
 
 /**
  * Launches the browser used for a local synthetic Core execution.
@@ -51,28 +339,22 @@ export async function launchProductBrowser(options?: {
 
 /**
  * The only product constructor for a Core browser session.
- * It always returns a confined loopback session and does not read test-only
- * environment variables.
+ * The caller supplies a fixture id. The policy table is static.
  */
 export async function openProductExecutionSession(input: {
   readonly targetUrl: string;
   readonly browser: PlaywrightBrowser;
   readonly actionTimeoutMs?: number;
+  readonly fixtureId?: string | null;
 }): Promise<ConfinedSession> {
-  let url: URL;
-  try {
-    url = new URL(input.targetUrl);
-  } catch {
-    throw new Error('origin');
-  }
-  if (url.protocol !== 'http:' || (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost')) {
-    throw new Error('origin');
-  }
-  if (url.username !== '' || url.password !== '') throw new Error('origin');
+  const start = assessTrustedStart(input.fixtureId ?? null, input.targetUrl);
+  if (!start.ok) throw new Error(start.reason);
+  const url = new URL(input.targetUrl);
   return openConfinedSession({
     browser: input.browser,
-    origin: url.origin,
+    origin: start.origin,
     path: `${url.pathname}${url.search}`,
+    fixtureId: input.fixtureId!.trim(),
     actionTimeoutMs: input.actionTimeoutMs,
   });
 }
@@ -89,21 +371,26 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ]);
 
-/**
- * Forwards only same-origin HTTP. Off-origin requests, including browser-process
- * probes that never enter the page route, are refused without a connection.
- * WebSocket upgrades are refused for every origin.
- */
-function startConfinementProxy(
-  origin: string,
-  deny: (target: string) => void,
-): Promise<{ server: string; close: () => Promise<void> }> {
-  const allowed = new URL(origin);
+interface Ticket {
+  readonly method: string;
+  readonly path: string;
+  readonly query: string;
+  readonly bodyHash: string;
+  readonly expiresAt: number;
+}
+
+function startConfinementProxy(input: {
+  readonly origin: string;
+  readonly note: (kind: string, target: string) => void;
+  readonly takeTicket: (method: string, path: string, query: string, bodyHash: string) => boolean;
+}): Promise<{ server: string; close: () => Promise<void> }> {
+  const allowed = new URL(input.origin);
   const proxy = createServer((req: IncomingMessage, res: ServerResponse) => {
     const raw = req.url ?? '';
     if (req.headers.upgrade) {
-      if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('ws'))
-        deny(raw);
+      if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('ws')) {
+        input.note('proxy', raw);
+      }
       res.writeHead(403);
       res.end();
       return;
@@ -117,35 +404,50 @@ function startConfinementProxy(
       return;
     }
     if (target.origin !== allowed.origin || target.protocol !== 'http:') {
-      deny(raw);
+      input.note('proxy', raw);
       res.writeHead(403);
       res.end();
       return;
     }
-    const headers: Record<string, string | string[] | undefined> = {};
-    for (const [name, value] of Object.entries(req.headers)) {
-      if (!HOP_BY_HOP.has(name)) headers[name] = value;
-    }
-    delete headers.host;
-    const upstream = forwardRequest(
-      {
-        hostname: target.hostname,
-        port: target.port,
-        path: `${target.pathname}${target.search}`,
-        method: req.method,
-        headers,
-      },
-      (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-        upstreamRes.pipe(res);
-      },
-    );
-    upstream.on('error', () => {
-      if (!res.headersSent) res.writeHead(502);
-      res.end();
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
     });
-    req.on('aborted', () => upstream.destroy());
-    req.pipe(upstream);
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const method = (req.method ?? 'GET').toUpperCase();
+      const query = queryOf(target);
+      if (!input.takeTicket(method, target.pathname, query, sha256(body))) {
+        input.note('proxy', raw);
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      const headers: Record<string, string | string[] | undefined> = {};
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (!HOP_BY_HOP.has(name)) headers[name] = value;
+      }
+      delete headers.host;
+      const upstream = forwardRequest(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: `${target.pathname}${target.search}`,
+          method: req.method,
+          headers,
+        },
+        (upstreamRes) => {
+          res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+          upstreamRes.pipe(res);
+        },
+      );
+      upstream.on('error', () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end();
+      });
+      upstream.write(body);
+      upstream.end();
+    });
   });
   proxy.on('connect', (_req, socket: Socket) => {
     socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
@@ -166,35 +468,144 @@ function startConfinementProxy(
   });
 }
 
+interface BoundEffect {
+  readonly entry: PolicyEntry;
+  readonly digest: string;
+  readonly bodyHash: string;
+}
+
+interface Permit {
+  armed: boolean;
+  consumed: boolean;
+  revoked: boolean;
+  extra: number;
+  readonly entryId: string;
+  readonly method: string;
+  readonly path: string;
+  readonly query: string;
+  readonly digest: string;
+  settle: (() => void) | null;
+}
+
 /**
- * Product Chromium session confined to one exact origin (scheme, host, and port).
- * Navigation, redirects, subresources, frames, and other network requests are
- * aborted off-origin. Every WebSocket is blocked before a server frame.
- * Popups are closed.
- * Service workers are blocked, downloads are off, dialogs are dismissed.
- * A blocked attempt is recorded and the loop stops.
+ * Product Chromium session confined to one exact origin.
+ * Requests are default-deny against the static fixture policy.
+ * Redirect hops are enforced by the proxy, which forwards only a matching ticket.
  */
 export async function openConfinedSession(input: {
   readonly browser: PlaywrightBrowser;
   readonly origin: string;
   readonly path: string;
+  readonly fixtureId: string;
   readonly actionTimeoutMs?: number;
 }): Promise<ConfinedSession> {
   const origin = new URL(input.origin).origin;
   const timeout = input.actionTimeoutMs ?? BROWSER_ACTION_TIMEOUT_MS;
   const blocked: string[] = [];
+  const key = randomBytes(32);
+  const fixtureId = input.fixtureId;
+  const digest = policyDigestFor(fixtureId);
+  const tickets: Ticket[] = [];
+  const pendingAudits: SessionAudit[] = [];
+  const inflight: Promise<void>[] = [];
+  let auditor: ((event: SessionAudit) => Promise<void>) | null = null;
+  let auditBroken = false;
+  let lastNetworkAt = Date.now();
+  let phase: 'load' | 'idle' | 'action' | 'hold' | 'dispatch' = 'load';
+  let holding = false;
+  let heldInvalid = false;
+  let withheld: BoundEffect | null = null;
+  let bound: BoundEffect | null = null;
+  let actionFault = false;
+  let permit: Permit | null = null;
+  let cdpReady = false;
+  let page!: PlaywrightPage;
+
+  const touch = () => {
+    lastNetworkAt = Date.now();
+  };
   const note = (kind: string, target: string) => {
     blocked.push(`${kind} ${target}`.slice(0, 300));
   };
-  const allowed = (raw: string): boolean => {
-    try {
-      return new URL(raw).origin === origin;
-    } catch {
-      return false;
+  const emit = (event: SessionAudit) => {
+    if (!auditor) {
+      pendingAudits.push(event);
+      return;
     }
+    inflight.push(
+      auditor(event).catch(() => {
+        auditBroken = true;
+      }),
+    );
+  };
+  const refuse = (
+    layer: string,
+    reason: string,
+    resource: string,
+    method: string,
+    canonical: string,
+    rawTarget: string,
+    countsAsFault = true,
+  ) => {
+    const ref = refusalReference(key, canonical);
+    note(resource || 'request', rawTarget);
+    emit({
+      kind: 'refused',
+      layer,
+      reason,
+      resource: resource || 'other',
+      methodClass: methodClass(method),
+      ref,
+    });
+    const benignGet =
+      methodClass(method) === 'GET' &&
+      resource !== 'document' &&
+      resource !== 'fetch' &&
+      resource !== 'xhr';
+    if (phase === 'action' && countsAsFault && !benignGet) actionFault = true;
+    if (holding && phase !== 'dispatch' && countsAsFault && !benignGet) heldInvalid = true;
+  };
+  const issueTicket = (method: string, path: string, query: string, bodyHash: string) => {
+    tickets.push({
+      method,
+      path,
+      query,
+      bodyHash,
+      expiresAt: Date.now() + 15_000,
+    });
+  };
+  const takeTicket = (method: string, path: string, query: string, bodyHash: string): boolean => {
+    const now = Date.now();
+    const index = tickets.findIndex(
+      (ticket) =>
+        ticket.method === method &&
+        ticket.path === path &&
+        ticket.query === query &&
+        ticket.bodyHash === bodyHash &&
+        ticket.expiresAt > now,
+    );
+    if (index < 0) return false;
+    tickets.splice(index, 1);
+    return true;
+  };
+  const allowForward = (method: string, path: string, query: string, bodyHash: string): boolean => {
+    if (takeTicket(method, path, query, bodyHash)) return true;
+    if (method !== 'GET' && method !== 'HEAD') return false;
+    return S2_POLICY.some(
+      (entry) =>
+        entry.fixtureId === fixtureId &&
+        (entry.kind === 'start' || entry.kind === 'read') &&
+        entry.method === method &&
+        entry.path === path &&
+        entry.query === query,
+    );
   };
 
-  const proxy = await startConfinementProxy(origin, (target) => note('proxy', target));
+  const proxy = await startConfinementProxy({
+    origin,
+    note,
+    takeTicket: allowForward,
+  });
   let context: PlaywrightContext;
   try {
     context = await input.browser.newContext({
@@ -203,15 +614,119 @@ export async function openConfinedSession(input: {
       proxy: { server: proxy.server },
     });
   } catch (error) {
+    key.fill(0);
     await proxy.close();
     throw error;
   }
-  let page!: PlaywrightPage;
+
+  const decide = (request: PlaywrightRequest): 'continue' | 'abort' => {
+    touch();
+    const target = request.url();
+    let url: URL;
+    try {
+      url = new URL(target);
+    } catch {
+      refuse(
+        'route',
+        'unlisted',
+        request.resourceType() || 'other',
+        request.method(),
+        target,
+        target,
+      );
+      return 'abort';
+    }
+    const method = request.method().toUpperCase();
+    const path = url.pathname;
+    const query = queryOf(url);
+    const resource = request.resourceType() || 'other';
+    const body = request.postDataBuffer() ?? Buffer.alloc(0);
+    const bodyHash = sha256(body);
+    const canonical = requestCanonical({
+      origin: url.origin,
+      method,
+      path,
+      query,
+      bodyHash,
+    });
+    const digestValue = requestDigest({
+      origin: url.origin,
+      method,
+      path,
+      query,
+      bodyHash,
+    });
+    if (url.origin !== origin || url.protocol !== 'http:') {
+      refuse('route', 'origin', resource, method, canonical, target);
+      return 'abort';
+    }
+    const main = page ? request.frame() === page.mainFrame() : false;
+    const redirected = request.redirectedFrom() !== null;
+    if (permit && permit.armed && !permit.revoked) {
+      const matches =
+        !redirected &&
+        main &&
+        resource === 'document' &&
+        method === permit.method &&
+        path === permit.path &&
+        query === permit.query &&
+        digestValue === permit.digest &&
+        !permit.consumed;
+      if (matches) {
+        permit.consumed = true;
+        issueTicket(method, path, query, bodyHash);
+        emit({ kind: 'listed', entryId: permit.entryId });
+        permit.settle?.();
+        return 'continue';
+      }
+      permit.revoked = true;
+      permit.extra += 1;
+      permit.settle?.();
+      refuse('route', 'extra', resource, method, canonical, target);
+      return 'abort';
+    }
+    if (redirected) {
+      refuse('route', 'redirect', resource, method, canonical, target);
+      return 'abort';
+    }
+    const entry = S2_POLICY.find(
+      (item) =>
+        item.fixtureId === fixtureId &&
+        item.method === method &&
+        item.path === path &&
+        item.query === query &&
+        item.resourceType === resource,
+    );
+    if (
+      entry &&
+      (entry.kind === 'start' || entry.kind === 'read') &&
+      (method === 'GET' || method === 'HEAD')
+    ) {
+      issueTicket(method, path, query, bodyHash);
+      emit({ kind: 'listed', entryId: entry.id });
+      return 'continue';
+    }
+    if (
+      entry &&
+      entry.kind === 'effect' &&
+      phase === 'action' &&
+      main &&
+      resource === 'document' &&
+      method === 'POST'
+    ) {
+      withheld = { entry, digest: digestValue, bodyHash };
+      bound = withheld;
+      refuse('route', 'effect_unapproved', resource, method, canonical, target, false);
+      return 'abort';
+    }
+    refuse('route', entry ? 'effect_unapproved' : 'unlisted', resource, method, canonical, target);
+    return 'abort';
+  };
+
   try {
     await context.route('**/*', async (route) => {
-      const target = route.request().url();
-      if (!allowed(target)) {
-        note(route.request().resourceType() || 'request', target);
+      const decision = decide(route.request());
+      if (decision === 'abort') {
         await route.abort('blockedbyclient');
         return;
       }
@@ -219,6 +734,22 @@ export async function openConfinedSession(input: {
     });
     await context.routeWebSocket(/.*/, (socket) => {
       note('websocket', socket.url());
+      const canonical = requestCanonical({
+        origin,
+        method: 'GET',
+        path: '/websocket',
+        query: '',
+        bodyHash: sha256(Buffer.alloc(0)),
+      });
+      emit({
+        kind: 'refused',
+        layer: 'route',
+        reason: 'websocket',
+        resource: 'websocket',
+        methodClass: 'GET',
+        ref: refusalReference(key, `${canonical}\n${socket.url()}`),
+      });
+      if (holding) heldInvalid = true;
       void socket.close({ code: 1008, reason: 's2-websockets-blocked' });
     });
     await context.exposeBinding('__coreConfinementNote', (_source, value: unknown) => {
@@ -320,6 +851,20 @@ export async function openConfinedSession(input: {
     page = await context.newPage();
     page.setDefaultTimeout(timeout);
     page.setDefaultNavigationTimeout(timeout);
+    try {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Network.enable');
+      cdp.on('Network.requestWillBeSent', () => {
+        touch();
+      });
+      cdpReady = true;
+      const sessionCdp = cdp;
+      page.on('close', () => {
+        void sessionCdp.detach().catch(() => undefined);
+      });
+    } catch {
+      cdpReady = false;
+    }
     context.on('page', (extra) => {
       if (extra === page) return;
       note('popup', extra.url() || 'popup');
@@ -337,15 +882,65 @@ export async function openConfinedSession(input: {
       note('download', download.url());
       void download.cancel();
     });
+    phase = 'load';
     await page.goto(`${origin}${input.path}`, { waitUntil: 'domcontentloaded', timeout });
+    phase = 'idle';
   } catch (error) {
+    key.fill(0);
     await context.close();
     await proxy.close();
     throw error;
   }
 
+  const readWithheld = (): BoundEffect | null => withheld;
+  const sealPayload = (materialHash: string, requestDigestValue: string): string => {
+    const composite = sha256([materialHash, requestDigestValue, digest].join('|'));
+    return createHmac('sha256', key).update(composite).digest('hex');
+  };
+
   const session: ConfinedSession = {
     origin,
+    attemptsEffects: true,
+    previewEffect(element, values) {
+      const method = (element.formMethod ?? '').trim().toUpperCase();
+      if (method !== 'POST' || !element.formAction) return null;
+      let path = element.formAction;
+      let query = '';
+      try {
+        const action = new URL(element.formAction, origin);
+        if (action.origin !== origin) return null;
+        path = action.pathname;
+        query = queryOf(action);
+      } catch {
+        return null;
+      }
+      const entry = S2_POLICY.find(
+        (item) =>
+          item.fixtureId === fixtureId &&
+          item.kind === 'effect' &&
+          item.method === 'POST' &&
+          item.path === path &&
+          item.query === query &&
+          item.resourceType === 'document',
+      );
+      if (!entry) return null;
+      const bodyHash = sha256(Buffer.from(encodeForm(values), 'utf8'));
+      const requestDigestValue = requestDigest({
+        origin,
+        method: 'POST',
+        path,
+        query,
+        bodyHash,
+      });
+      const next = { entry, digest: requestDigestValue, bodyHash };
+      bound = next;
+      return {
+        entryId: entry.id,
+        method: 'POST',
+        label: entry.label,
+        requestDigest: requestDigestValue,
+      };
+    },
     blocked: () => blocked.slice(),
     confinementViolation: () => {
       try {
@@ -357,6 +952,53 @@ export async function openConfinedSession(input: {
         blocked.find((entry) => entry.startsWith('navigate ') || entry.startsWith('popup ')) ?? null
       );
     },
+    setAuditor(next) {
+      auditor = next;
+      const queued = pendingAudits.splice(0);
+      for (const event of queued) emit(event);
+    },
+    async flushAudits() {
+      const batch = inflight.splice(0);
+      await Promise.all(batch);
+      if (auditBroken) throw new UnattributedEffect(true);
+    },
+    keyedDigest(text: string) {
+      return createHmac('sha256', key).update(text).digest('hex');
+    },
+    sealPayload,
+    sealFromValues(values: readonly FormValue[], materialHash: string) {
+      if (!bound) return null;
+      const bodyHash = sha256(Buffer.from(encodeForm(values), 'utf8'));
+      if (bodyHash !== bound.bodyHash) return null;
+      const requestDigestValue = requestDigest({
+        origin,
+        method: bound.entry.method,
+        path: bound.entry.path,
+        query: bound.entry.query,
+        bodyHash,
+      });
+      if (requestDigestValue !== bound.digest) return null;
+      return {
+        requestDigest: requestDigestValue,
+        sealed: sealPayload(materialHash, requestDigestValue),
+      };
+    },
+    markHold() {
+      holding = true;
+      phase = 'hold';
+    },
+    approvalInvalidated() {
+      return heldInvalid;
+    },
+    disarm() {
+      if (permit) {
+        permit.revoked = true;
+        permit.armed = false;
+        permit.settle?.();
+      }
+      permit = null;
+    },
+    trustedOutcome: () => EXPECTED_VERIFICATION[fixtureId] ?? null,
     async runPageScript(source: string): Promise<void> {
       await page.evaluate((code) => {
         const run = new Function(code);
@@ -373,7 +1015,6 @@ export async function openConfinedSession(input: {
         }
       }, url);
     },
-    trustedOutcome: () => null,
     async observe(): Promise<BrowserObservation> {
       const observed = await page.evaluate(() => {
         const elements: Array<{
@@ -447,12 +1088,7 @@ export async function openConfinedSession(input: {
           }
         });
         const token = document.querySelector('[data-core-verification]')?.textContent ?? '';
-        return {
-          elements,
-          formValues,
-          text: document.body?.innerText ?? '',
-          token,
-        };
+        return { elements, formValues, text: document.body?.innerText ?? '', token };
       });
       const url = page.url();
       const elements: PlannerElement[] = observed.elements.map((element) => ({
@@ -469,32 +1105,153 @@ export async function openConfinedSession(input: {
         formValues,
       };
     },
+    async dispatchApproved(dispatch: ApprovedDispatch): Promise<DispatchResult> {
+      if (!cdpReady || heldInvalid || !bound) {
+        return {
+          dispatched: false,
+          extra: 0,
+          reason: !cdpReady ? 'suspension' : heldInvalid ? 'revoked' : 'mismatch',
+        };
+      }
+      if (
+        dispatch.entryId !== bound.entry.id ||
+        dispatch.requestDigest !== bound.digest ||
+        dispatch.method.toUpperCase() !== bound.entry.method
+      ) {
+        return { dispatched: false, extra: 0, reason: 'mismatch' };
+      }
+      const quietDeadline = Date.now() + 3_000;
+      while (Date.now() - lastNetworkAt < 150) {
+        if (Date.now() > quietDeadline) {
+          return { dispatched: false, extra: 0, reason: 'quiescence' };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const locator = page.locator(dispatch.selector).first();
+      const box = await locator.boundingBox().catch(() => null);
+      if (!box || box.width <= 0 || box.height <= 0) {
+        return { dispatched: false, extra: 0, reason: 'hit_test' };
+      }
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const hit = await page
+        .evaluate(
+          ({ x, y, selector }) => {
+            const node = document.elementFromPoint(x, y);
+            return node instanceof Element && node.matches(selector);
+          },
+          { ...point, selector: dispatch.selector },
+        )
+        .catch(() => false);
+      if (!hit) return { dispatched: false, extra: 0, reason: 'hit_test' };
+      const armed = bound;
+      if (!armed) return { dispatched: false, extra: 0, reason: 'mismatch' };
+      const client = await context.newCDPSession(page);
+      try {
+        await client.send('Emulation.setScriptExecutionDisabled', { value: true });
+      } catch {
+        await client.detach().catch(() => undefined);
+        return { dispatched: false, extra: 0, reason: 'suspension' };
+      }
+      let settled = false;
+      const done = new Promise<void>((resolve) => {
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        permit = {
+          armed: true,
+          consumed: false,
+          revoked: false,
+          extra: 0,
+          entryId: dispatch.entryId,
+          method: armed.entry.method,
+          path: armed.entry.path,
+          query: armed.entry.query,
+          digest: armed.digest,
+          settle: finish,
+        };
+      });
+      phase = 'dispatch';
+      try {
+        await page.mouse.click(point.x, point.y).catch(() => undefined);
+        await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 3_000))]);
+      } finally {
+        phase = holding ? 'hold' : 'idle';
+        if (permit) permit.armed = false;
+        await client
+          .send('Emulation.setScriptExecutionDisabled', { value: false })
+          .catch(() => undefined);
+        await client.detach().catch(() => undefined);
+      }
+      const result = permit;
+      const dispatched = Boolean(result?.consumed) && !result?.revoked;
+      if (!result || (!result.consumed && !result.revoked)) {
+        return { dispatched: false, extra: result?.extra ?? 0, reason: 'timeout' };
+      }
+      if (result.revoked || result.extra > 0) {
+        return { dispatched: result.consumed, extra: result.extra, reason: 'revoked' };
+      }
+      return { dispatched, extra: 0, reason: 'ok' };
+    },
     async act(action: PlannerAction): Promise<void> {
-      if (blocked.length > 0) {
+      if (blocked.some((entry) => entry.startsWith('navigate ') || entry.startsWith('popup '))) {
         throw new Error('confinement');
       }
-      if (action.type === 'navigate') {
-        if (!allowed(action.url)) {
-          note('navigate', action.url);
-          throw new Error('origin');
+      withheld = null;
+      actionFault = false;
+      phase = 'action';
+      try {
+        if (action.type === 'navigate') {
+          let url: URL;
+          try {
+            url = new URL(action.url);
+          } catch {
+            note('navigate', action.url);
+            throw new Error('origin');
+          }
+          if (url.origin !== origin) {
+            note('navigate', action.url);
+            throw new Error('origin');
+          }
+          await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout });
+        } else if (action.type === 'click') {
+          await page.locator(action.selector).click({ timeout });
+        } else if (action.type === 'type') {
+          await page.locator(action.selector).fill(action.text, { timeout });
+        } else if (action.type === 'select') {
+          await page.locator(action.selector).selectOption(action.value, { timeout });
         }
-        await page.goto(action.url, { waitUntil: 'domcontentloaded', timeout });
-        return;
+      } catch (error) {
+        const seen = readWithheld();
+        if (seen && !actionFault) {
+          throw new EffectWithheld({
+            entryId: seen.entry.id,
+            method: seen.entry.method,
+            label: seen.entry.label,
+            requestDigest: seen.digest,
+          });
+        }
+        if (actionFault || seen) throw new UnattributedEffect();
+        throw error;
+      } finally {
+        phase = holding ? 'hold' : 'idle';
       }
-      if (action.type === 'click') {
-        await page.locator(action.selector).click({ timeout });
-        return;
+      const seen = readWithheld();
+      if (seen && actionFault) throw new UnattributedEffect();
+      if (seen) {
+        throw new EffectWithheld({
+          entryId: seen.entry.id,
+          method: seen.entry.method,
+          label: seen.entry.label,
+          requestDigest: seen.digest,
+        });
       }
-      if (action.type === 'type') {
-        await page.locator(action.selector).fill(action.text, { timeout });
-        return;
-      }
-      if (action.type === 'select') {
-        await page.locator(action.selector).selectOption(action.value, { timeout });
-        return;
-      }
+      if (actionFault) throw new UnattributedEffect();
     },
     async close(): Promise<void> {
+      permit = null;
+      key.fill(0);
       await context.close();
       await proxy.close();
     },

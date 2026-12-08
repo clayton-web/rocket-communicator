@@ -27,6 +27,48 @@ export interface BrowserObservation {
   readonly formValues?: readonly FormValue[];
 }
 
+/**
+ * A consequential form request was seen and refused because no permit was armed.
+ * The loop pauses. Nothing was forwarded.
+ */
+export class EffectWithheld extends Error {
+  readonly code = 'effect_withheld';
+
+  constructor(
+    readonly detail: {
+      readonly entryId: string;
+      readonly method: string;
+      readonly label: string;
+      readonly requestDigest: string;
+    },
+  ) {
+    super('effect_withheld');
+  }
+}
+
+/** A request that is not an approvable native form post was refused. */
+export class UnattributedEffect extends Error {
+  readonly code = 'unattributed';
+
+  constructor(readonly auditFailed = false) {
+    super(auditFailed ? 'audit_unavailable' : 'unattributed');
+  }
+}
+
+export interface ApprovedDispatch {
+  readonly selector: string;
+  readonly entryId: string;
+  readonly method: string;
+  readonly requestDigest: string;
+}
+
+export interface DispatchResult {
+  readonly dispatched: boolean;
+  readonly extra: number;
+  readonly reason:
+    'ok' | 'quiescence' | 'suspension' | 'hit_test' | 'mismatch' | 'revoked' | 'timeout' | 'audit';
+}
+
 export interface BrowserSession {
   readonly origin: string;
   observe(): Promise<BrowserObservation>;
@@ -36,6 +78,32 @@ export interface BrowserSession {
   trustedOutcome?: () => string | null;
   /** Set when confinement blocked a request. The loop stops. */
   confinementViolation?: () => string | null;
+  /**
+   * Product sessions attempt a consequential click under the gate.
+   * Fixture sessions leave this unset and the loop pauses before any act.
+   */
+  attemptsEffects?: boolean;
+  previewEffect?(
+    element: PlannerElement,
+    values: readonly FormValue[],
+  ): {
+    readonly entryId: string;
+    readonly method: string;
+    readonly label: string;
+    readonly requestDigest: string;
+  } | null;
+  keyedDigest?(text: string): string;
+  sealPayload?(materialHash: string, requestDigest: string): string;
+  sealFromValues?(
+    values: readonly FormValue[],
+    materialHash: string,
+  ): { readonly requestDigest: string; readonly sealed: string } | null;
+  markHold?(): void;
+  approvalInvalidated?(): boolean;
+  dispatchApproved?(input: ApprovedDispatch): Promise<DispatchResult>;
+  /** Drops any armed permit. Replay calls this before touching the page. */
+  disarm?(): void;
+  flushAudits?(): Promise<void>;
 }
 
 export interface StepRecord {
@@ -256,7 +324,10 @@ export async function runBrowserLoop(input: {
     if (actionClass === 'ambiguous' && (action.type !== 'click' || !element)) {
       return stop('policy_rejection', 'ambiguous_action', 'none_recorded');
     }
-    const payloadHash = materialPayloadHash(observation.formValues ?? [], input.payloadHash);
+    const materialHash = materialPayloadHash(observation.formValues ?? [], input.payloadHash);
+    const payloadHash = input.session.keyedDigest
+      ? input.session.keyedDigest(materialHash)
+      : materialHash;
     const step: StepRecord = {
       stepIndex: nextSteps,
       actionType: action.type,
@@ -267,6 +338,71 @@ export async function runBrowserLoop(input: {
     stepsLog.push(step);
     steps = nextSteps;
     if (actionClass === 'consequential' || actionClass === 'ambiguous') {
+      if (input.session.attemptsEffects && action.type === 'click' && element) {
+        const preview = input.session.previewEffect?.(element, observation.formValues ?? []);
+        if (preview) {
+          const sealed =
+            input.session.sealPayload?.(materialHash, preview.requestDigest) ??
+            preview.requestDigest;
+          const effect: MaterialEffect = {
+            actionType: action.type,
+            origin: input.session.origin,
+            path: preview.entryId,
+            selector: element.selector,
+            elementIdentity: element.identity,
+            accessibleName: element.accessibleName,
+            formAction: preview.entryId,
+            formMethod: preview.method,
+            payloadHash: sealed,
+            label: preview.label,
+          };
+          return { kind: 'pause', effect, steps, durationMs: duration(), stepsLog };
+        }
+      }
+      if (
+        input.session.attemptsEffects &&
+        (action.type === 'click' || action.type === 'navigate')
+      ) {
+        try {
+          await input.session.act(action);
+          await input.session.flushAudits?.();
+          return stop('outcome_uncertain', 'unattributed', 'unknown');
+        } catch (error) {
+          try {
+            await input.session.flushAudits?.();
+          } catch (auditError) {
+            if (auditError instanceof UnattributedEffect && auditError.auditFailed) {
+              return stop('outcome_uncertain', 'audit_unavailable', 'none_recorded');
+            }
+          }
+          if (error instanceof UnattributedEffect) {
+            return stop(
+              'outcome_uncertain',
+              error.auditFailed ? 'audit_unavailable' : 'unattributed',
+              'none_recorded',
+            );
+          }
+          if (!(error instanceof EffectWithheld)) {
+            return stop('outcome_uncertain', 'unattributed', 'unknown');
+          }
+          const sealed =
+            input.session.sealPayload?.(materialHash, error.detail.requestDigest) ??
+            error.detail.requestDigest;
+          const effect: MaterialEffect = {
+            actionType: action.type,
+            origin: input.session.origin,
+            path: error.detail.entryId,
+            selector: element?.selector ?? '',
+            elementIdentity: element?.identity ?? '',
+            accessibleName: element?.accessibleName ?? '',
+            formAction: error.detail.entryId,
+            formMethod: error.detail.method,
+            payloadHash: sealed,
+            label: error.detail.label,
+          };
+          return { kind: 'pause', effect, steps, durationMs: duration(), stepsLog };
+        }
+      }
       if (action.type === 'navigate') {
         const url = new URL(action.url);
         const effect: MaterialEffect = {
@@ -310,8 +446,25 @@ export async function runBrowserLoop(input: {
     while (!acted) {
       try {
         await input.session.act(action);
+        await input.session.flushAudits?.();
         acted = true;
-      } catch {
+      } catch (error) {
+        if (error instanceof UnattributedEffect || error instanceof EffectWithheld) {
+          try {
+            await input.session.flushAudits?.();
+          } catch (auditError) {
+            if (auditError instanceof UnattributedEffect && auditError.auditFailed) {
+              return stop('outcome_uncertain', 'audit_unavailable', 'none_recorded');
+            }
+          }
+          return stop(
+            'outcome_uncertain',
+            error instanceof UnattributedEffect && error.auditFailed
+              ? 'audit_unavailable'
+              : 'unattributed',
+            'none_recorded',
+          );
+        }
         retries += 1;
         attempts += 1;
         if (
@@ -353,6 +506,7 @@ export async function replayReadOnlySteps(input: {
   readonly steps: readonly StepRecord[];
   readonly consequentialSelector: string;
 }): Promise<boolean> {
+  input.session.disarm?.();
   for (const step of input.steps) {
     if (
       step.selector === input.consequentialSelector &&
