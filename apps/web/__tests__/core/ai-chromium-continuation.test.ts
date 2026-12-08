@@ -7,7 +7,7 @@ import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
-import { confirmTurn, performTurn } from '@/lib/core/turn-service';
+import { confirmTurn, performFixtureTurn } from '@/lib/core/turn-service';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
 
 const owner = { organizationId: 'org_chrome', actorId: 'owner-1' };
@@ -162,7 +162,7 @@ describe('real Chromium approval continuation', () => {
     if (!browserReady) ctx.skip('chromium missing');
     const fixture = await listen();
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-continue',
@@ -204,7 +204,7 @@ describe('real Chromium approval continuation', () => {
     const fixture = await listen();
     const view = { name: 'Submit', outcome: 'clicked-token' };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-rename',
@@ -241,7 +241,7 @@ describe('real Chromium approval continuation', () => {
     const fixture = await listen();
     const view = { name: 'Submit', outcome: 'clicked-token' };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-mismatch',
@@ -279,7 +279,7 @@ describe('real Chromium approval continuation', () => {
     const fixture = await listen();
     const clicks = { n: 0 };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-before',
@@ -300,7 +300,7 @@ describe('real Chromium approval continuation', () => {
         },
       );
       expect(paused.status).toBe('awaiting_approval');
-      const cancelled = await performTurn(
+      const cancelled = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-before-turn',
@@ -329,7 +329,7 @@ describe('real Chromium approval continuation', () => {
       beforeObserve?: () => Promise<void>;
     } = { name: 'Submit', outcome: 'clicked-token', clicks };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-during',

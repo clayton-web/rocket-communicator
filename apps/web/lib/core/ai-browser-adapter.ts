@@ -253,7 +253,7 @@ export async function runBrowserLoop(input: {
       ? (observation.elements.find((item) => item.selector === selector) ?? null)
       : null;
     const actionClass = classifyAction(action, element);
-    if (actionClass === 'ambiguous') {
+    if (actionClass === 'ambiguous' && (action.type !== 'click' || !element)) {
       return stop('policy_rejection', 'ambiguous_action', 'none_recorded');
     }
     const payloadHash = materialPayloadHash(observation.formValues ?? [], input.payloadHash);
@@ -266,7 +266,7 @@ export async function runBrowserLoop(input: {
     };
     stepsLog.push(step);
     steps = nextSteps;
-    if (actionClass === 'consequential') {
+    if (actionClass === 'consequential' || actionClass === 'ambiguous') {
       if (action.type === 'navigate') {
         const url = new URL(action.url);
         const effect: MaterialEffect = {

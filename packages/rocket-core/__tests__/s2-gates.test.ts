@@ -75,6 +75,36 @@ describe('S2 gates', () => {
         },
       ),
     ).toBe('consequential');
+    expect(
+      classifyAction(
+        { type: 'click', selector: '#post' },
+        {
+          selector: '#post',
+          role: 'link',
+          accessibleName: 'Save',
+          identity: 'post-1',
+          formAction: null,
+          formMethod: null,
+          consequential: false,
+          scriptEffect: 'mutating',
+        },
+      ),
+    ).toBe('consequential');
+    expect(
+      classifyAction(
+        { type: 'click', selector: '#hash' },
+        {
+          selector: '#hash',
+          role: 'link',
+          accessibleName: 'Go',
+          identity: 'hash-1',
+          formAction: null,
+          formMethod: null,
+          consequential: false,
+          scriptEffect: 'ambiguous',
+        },
+      ),
+    ).toBe('ambiguous');
   });
 
   it('refuses an off-port origin', () => {

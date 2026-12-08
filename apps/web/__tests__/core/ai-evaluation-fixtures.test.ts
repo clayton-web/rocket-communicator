@@ -8,7 +8,7 @@ import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-d
 import { setCoreIndexForTests } from '@/lib/core/core-db';
 import {
   confirmTurn,
-  performTurn,
+  performFixtureTurn,
   rejectTurn,
   type TurnPresentation,
 } from '@/lib/core/turn-service';
@@ -108,7 +108,7 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
     planner?: (prompt: string) => Promise<unknown>;
   }) {
     let index = 0;
-    return performTurn(
+    return performFixtureTurn(
       {
         ...owner,
         idempotencyKey: input.key,
@@ -417,7 +417,7 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
         const request = await db.prisma.coreRequest.findFirstOrThrow({
           where: { organizationId: owner.organizationId, idempotencyKey: 'eval-interrupt' },
         });
-        await performTurn(
+        await performFixtureTurn(
           {
             ...owner,
             idempotencyKey: 'eval-interrupt-cancel',
@@ -446,7 +446,7 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
         },
       ],
     });
-    const ambiguous = await performTurn(
+    const ambiguous = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'eval-ambiguous',

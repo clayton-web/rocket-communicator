@@ -235,6 +235,22 @@ export async function openConfinedSession(input: {
         notify(String(url ?? ''));
         return null;
       };
+      const nativeAddEventListener = EventTarget.prototype.addEventListener;
+      let installingGuard = false;
+      EventTarget.prototype.addEventListener = function addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (!installingGuard && type === 'click') {
+          if (this === document || this === window || this === document.documentElement) {
+            document.documentElement.dataset.coreDelegatedClick = '1';
+          } else if (this instanceof Element) {
+            this.setAttribute('data-core-click-listener', '1');
+          }
+        }
+        return nativeAddEventListener.call(this, type, listener, options);
+      };
       class BlockedWebSocket {
         readonly url: string;
         readonly readyState = 3;
@@ -262,6 +278,7 @@ export async function openConfinedSession(input: {
         }
         return nativeSubmit.call(this);
       };
+      installingGuard = true;
       document.addEventListener(
         'click',
         (event) => {
@@ -298,6 +315,7 @@ export async function openConfinedSession(input: {
         },
         true,
       );
+      installingGuard = false;
     });
     page = await context.newPage();
     page.setDefaultTimeout(timeout);
@@ -329,7 +347,16 @@ export async function openConfinedSession(input: {
   const session: ConfinedSession = {
     origin,
     blocked: () => blocked.slice(),
-    confinementViolation: () => blocked[0] ?? null,
+    confinementViolation: () => {
+      try {
+        if (new URL(page.url()).origin !== origin) return blocked[0] ?? 'origin';
+      } catch {
+        return blocked[0] ?? 'origin';
+      }
+      return (
+        blocked.find((entry) => entry.startsWith('navigate ') || entry.startsWith('popup ')) ?? null
+      );
+    },
     async runPageScript(source: string): Promise<void> {
       await page.evaluate((code) => {
         const run = new Function(code);
@@ -356,9 +383,11 @@ export async function openConfinedSession(input: {
           identity: string;
           formAction: string | null;
           formMethod: string | null;
+          scriptEffect: 'none' | 'mutating' | 'ambiguous';
         }> = [];
+        const delegated = document.documentElement.dataset.coreDelegatedClick === '1';
         const nodes = document.querySelectorAll(
-          'a, button, input, select, textarea, [role="button"], [onclick]',
+          'a, button, input, select, textarea, [role="button"], [onclick], [data-core-click-listener], [id]',
         );
         nodes.forEach((node, index) => {
           const element = node as HTMLElement;
@@ -379,7 +408,19 @@ export async function openConfinedSession(input: {
             role = 'button';
           } else if (tag === 'SELECT') role = 'select';
           else if (tag === 'TEXTAREA' || tag === 'INPUT') role = 'textbox';
-          else if (element.hasAttribute('onclick')) role = 'custom';
+          else if (
+            element.hasAttribute('onclick') ||
+            element.hasAttribute('data-core-click-listener')
+          ) {
+            role = 'custom';
+          }
+          const onclick = element.getAttribute('onclick');
+          const href = tag === 'A' ? element.getAttribute('href') : null;
+          let scriptEffect: 'none' | 'mutating' | 'ambiguous' = 'none';
+          if (onclick || element.hasAttribute('data-core-click-listener'))
+            scriptEffect = 'mutating';
+          else if (href === '#' || href === '') scriptEffect = 'ambiguous';
+          else if (delegated && tag !== 'A') scriptEffect = 'ambiguous';
           const id = element.id;
           elements.push({
             selector: id ? `#${CSS.escape(id)}` : `[data-s2-index="${index}"]`,
@@ -395,6 +436,7 @@ export async function openConfinedSession(input: {
             identity: id || `${tag}-${index}`,
             formAction: form ? form.getAttribute('action') : null,
             formMethod: form ? form.getAttribute('method') || 'get' : null,
+            scriptEffect,
           });
         });
         const formValues: Array<{ name: string; value: string }> = [];

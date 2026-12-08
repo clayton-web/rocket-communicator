@@ -28,7 +28,9 @@ import {
   confirmAndContinue,
   dropHeldApprovalSession,
   rejectAndStop,
+  FIXTURE_SESSION,
   runObjectiveTurn,
+  withFixtureSession,
 } from './ai-turn';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
@@ -235,6 +237,7 @@ export interface TurnPorts {
   fixtureContentHash?: string | null;
   ceilings?: import('./rules').SpendCeilings;
   evaluationAllowlist?: readonly string[];
+  [FIXTURE_SESSION]?: true;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -396,6 +399,15 @@ async function recordSelectionRefusal(
   });
 }
 
+/** In-memory and custom test sessions. Not used by the HTTP product path. */
+export async function performFixtureTurn(
+  command: TurnCommand,
+  options?: TurnPorts,
+): Promise<TurnPresentation> {
+  if (!options?.sessionFor) return performTurn(command, options);
+  return performTurn(command, withFixtureSession(options));
+}
+
 export async function performTurn(
   command: TurnCommand,
   options?: TurnPorts,
@@ -420,6 +432,10 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  const fixture =
+    options !== undefined &&
+    FIXTURE_SESSION in options &&
+    (options as TurnPorts & { [FIXTURE_SESSION]?: true })[FIXTURE_SESSION] === true;
   if (
     command.capabilityId === 'synthetic-ai-browse' ||
     (command.objective !== undefined && command.capabilityId === undefined) ||
@@ -430,8 +446,10 @@ export async function performTurn(
       {
         db,
         planner: options?.planner,
-        sessionFor: options?.sessionFor,
         productBrowser: options?.productBrowser,
+        ...(fixture && options?.sessionFor
+          ? { sessionFor: options.sessionFor, [FIXTURE_SESSION]: true as const }
+          : {}),
         prices: options?.prices,
         modelProvider: options?.modelProvider,
         modelId: options?.modelId,

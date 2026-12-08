@@ -23,6 +23,7 @@ import {
   PROMPT_ASSEMBLY_VERSION,
   checkDelegationPolicy,
   actionHash,
+  activeTimeUnresolved,
   approvalSummary,
   assemblePlannerPrompt,
   buildContextManifest,
@@ -66,12 +67,21 @@ export interface ObjectiveTurnCommand {
   parentRequestId?: string | null;
 }
 
+/** Test fixtures opt in with this. The product path never sets it. */
+export const FIXTURE_SESSION: unique symbol = Symbol('rocket-core-fixture-session');
+
+export function withFixtureSession<T extends object>(ports: T): T & { [FIXTURE_SESSION]: true } {
+  return { ...ports, [FIXTURE_SESSION]: true };
+}
+
 export interface ObjectiveTurnPorts {
   db: DbClient;
   planner?: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   sessionFor?: (targetUrl: string) => BrowserSession | Promise<BrowserSession>;
   /** When set, the run builds its session with the product confined constructor. */
   productBrowser?: import('playwright-core').Browser;
+  /** Set only by withFixtureSession. Product execution leaves this unset. */
+  [FIXTURE_SESSION]?: true;
   prices?: Readonly<Record<string, ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
@@ -619,7 +629,8 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         outcomeKind: 'unsupported-capability',
       });
     }
-    if (!command.targetUrl || (!ports.sessionFor && !ports.productBrowser) || !ports.planner) {
+    const fixtureSession = ports[FIXTURE_SESSION] === true && Boolean(ports.sessionFor);
+    if (!command.targetUrl || !ports.planner) {
       await commitTerminal(db, {
         organizationId: command.organizationId,
         requestId: created.record.id,
@@ -635,6 +646,24 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       return present(created.record.id, true, {
         verificationReference: null,
         outcomeKind: 'planner_unconfigured',
+      });
+    }
+    if (!ports.productBrowser && !fixtureSession) {
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'confinement_unconfigured',
+        verificationReference: null,
+        errorClass: 'confinement_unconfigured',
+        stepCount: 0,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'confinement_unconfigured',
       });
     }
 
@@ -671,17 +700,39 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       });
     }
 
-    const session = ports.productBrowser
-      ? await openProductExecutionSession({
-          targetUrl: command.targetUrl,
-          browser: ports.productBrowser,
-          actionTimeoutMs: Math.min(
-            BROWSER_ACTION_TIMEOUT_MS,
-            Math.max(1, active.budget.maxDurationMs),
-          ),
-        })
-      : await Promise.resolve(ports.sessionFor!(command.targetUrl));
+    let session: BrowserSession;
+    try {
+      session = ports.productBrowser
+        ? await openProductExecutionSession({
+            targetUrl: command.targetUrl,
+            browser: ports.productBrowser,
+            actionTimeoutMs: Math.min(
+              BROWSER_ACTION_TIMEOUT_MS,
+              Math.max(1, active.budget.maxDurationMs),
+            ),
+          })
+        : await Promise.resolve(ports.sessionFor!(command.targetUrl));
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'origin') throw error;
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'confinement_invalid',
+        verificationReference: null,
+        errorClass: 'confinement_invalid',
+        stepCount: 0,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'confinement_invalid',
+      });
+    }
     browserSession = session;
+    let providerTimeMs = 0;
     const perms = permissionsHash(
       {
         capabilityId: active.id,
@@ -727,6 +778,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         const timeoutMs = providerTimeoutMs(
           active.budget.maxDurationMs - (now().getTime() - startedAt.getTime()),
         );
+        const providerStarted = Date.now();
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const abort = () => controller.abort();
@@ -751,6 +803,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           lastModel = result.model;
           return result;
         } catch (error) {
+          providerTimeMs = Math.max(providerTimeMs, Date.now() - providerStarted);
           noteClass(lastClass);
           sequence += 1;
           lastModel = null;
@@ -805,6 +858,8 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         return request.status === 'cancelled';
       },
     });
+    const needsReadBack = loop.kind !== 'pause' && loop.kind !== 'stop';
+    const verificationText = needsReadBack ? (await session.observe()).verificationText : null;
     if (loop.kind === 'pause') {
       await holdApprovalSession(
         execution.id,
@@ -903,8 +958,14 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     if (loop.kind === 'stop') {
-      const status: CoreStatus =
-        loop.outcomeKind === 'cancelled' || loop.errorClass === 'cancelled'
+      const activeMs = Math.max(loop.durationMs, providerTimeMs);
+      const unresolved = activeTimeUnresolved({
+        activeMs,
+        maxDurationMs: active.budget.maxDurationMs,
+      });
+      const status: CoreStatus = unresolved
+        ? 'outcome_uncertain'
+        : loop.outcomeKind === 'cancelled' || loop.errorClass === 'cancelled'
           ? 'cancelled'
           : loop.outcomeKind === 'outcome_uncertain'
             ? 'outcome_uncertain'
@@ -915,10 +976,10 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         executionId: execution.id,
         status,
         completedAt: now(),
-        durationMs: loop.durationMs,
-        outcomeKind: loop.outcomeKind,
+        durationMs: activeMs,
+        outcomeKind: unresolved ? 'outcome_uncertain' : loop.outcomeKind,
         verificationReference: null,
-        errorClass: loop.errorClass,
+        errorClass: unresolved ? 'budget_duration' : loop.errorClass,
         stepCount: loop.steps,
         usageRows: buildUsageRows({
           requestId: command.idempotencyKey,
@@ -926,7 +987,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           capabilityVersion: '1',
           organizationId: command.organizationId,
           actorId: command.actorId,
-          durationMs: loop.durationMs,
+          durationMs: activeMs,
           steps: loop.steps,
         }),
       });
@@ -955,7 +1016,6 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       });
     }
 
-    const verificationText = await readVerification(ports, command.targetUrl);
     const readBackDigest = verificationText ? sha256Hex(verificationText) : null;
     const judgment = judgeVerification(
       {
@@ -1044,20 +1104,6 @@ function instructionTexts(capability: AgentCapability): {
   const texts: Record<string, string | null> = {};
   for (const id of ids) texts[id] = loadInstructionText(id);
   return { ids, texts };
-}
-
-async function readVerification(
-  ports: ObjectiveTurnPorts,
-  targetUrl: string,
-): Promise<string | null> {
-  if (!ports.sessionFor) return null;
-  const session = await Promise.resolve(ports.sessionFor(targetUrl));
-  try {
-    const observation = await session.observe();
-    return observation.verificationText;
-  } finally {
-    await session.close();
-  }
 }
 
 async function commitTerminal(
@@ -1556,6 +1602,7 @@ export async function confirmAndContinue(input: {
       };
     }
     const segmentStart = now().getTime();
+    const segmentRealStart = Date.now();
     const remaining = Math.max(0, (capability?.budget.maxDurationMs ?? 120_000) - priorActive);
     const actBudget = Math.min(BROWSER_ACTION_TIMEOUT_MS, remaining);
     let actTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1568,13 +1615,15 @@ export async function confirmAndContinue(input: {
       ]);
     } catch (error) {
       if (error instanceof Error && error.message === 'active_budget') {
+        const consumedMs = Math.max(actBudget, Date.now() - segmentRealStart);
+        const activeMs = priorActive + consumedMs;
         await commitTerminal(input.db, {
           organizationId: input.organizationId,
           requestId: consumed.requestId,
           executionId: consumed.executionId,
           status: 'outcome_uncertain',
           completedAt: now(),
-          durationMs: priorActive,
+          durationMs: activeMs,
           outcomeKind: 'outcome_uncertain',
           verificationReference: null,
           errorClass: 'budget_duration',

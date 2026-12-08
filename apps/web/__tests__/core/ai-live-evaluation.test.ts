@@ -12,9 +12,9 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
-import { openConfinedSession } from '@/lib/core/confined-session';
+import { launchProductBrowser, openConfinedSession } from '@/lib/core/confined-session';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
-import { confirmTurn, performTurn } from '@/lib/core/turn-service';
+import { confirmTurn, performFixtureTurn, performTurn } from '@/lib/core/turn-service';
 import {
   AI_BROWSER_BUDGET,
   OD3_CEILINGS,
@@ -88,7 +88,7 @@ describe('S2 Stage A gates', () => {
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPage('Save') });
     world.setFormValues([{ name: 'amount', value: '10' }]);
     let calls = 0;
-    const paused = await performTurn(
+    const paused = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 's2-post-save',
@@ -126,7 +126,7 @@ describe('S2 Stage A gates', () => {
 
   it('fails closed when the in-process session is gone', async () => {
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPage('Save') });
-    const paused = await performTurn(
+    const paused = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 's2-session-lost',
@@ -175,7 +175,7 @@ describe('S2 Stage A gates', () => {
         },
       ],
     });
-    const refused = await performTurn(
+    const refused = await performFixtureTurn(
       {
         organizationId: 'org_not_allowed',
         actorId: 'owner-1',
@@ -214,7 +214,7 @@ describe('S2 Stage A gates', () => {
     ) => {
       let calls = 0;
       const world = new FixtureWorld({ origin, startPath: '/read', pages: [page] });
-      const result = await performTurn(
+      const result = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: key,
@@ -388,7 +388,7 @@ describe('S2 Stage A gates', () => {
       });
       let calls = 0;
       const world = new FixtureWorld({ origin, startPath: '/read', pages: [page] });
-      const result = await performTurn(
+      const result = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 's2-cap-global',
@@ -430,7 +430,7 @@ describe('S2 Stage A gates', () => {
       budget: { ...AI_BROWSER_BUDGET, maxDurationMs: 80 },
     };
     const world = new FixtureWorld({ origin, startPath: '/read', pages: [page] });
-    const slow = await performTurn(
+    const slow = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 's2-timeout',
@@ -462,7 +462,7 @@ describe('S2 Stage A gates', () => {
       budget: { ...AI_BROWSER_BUDGET, maxAiTokens: 1 },
     };
     const tokenWorld = new FixtureWorld({ origin, startPath: '/read', pages: [page] });
-    const breached = await performTurn(
+    const breached = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 's2-tokens',
@@ -510,7 +510,7 @@ describe('S2 Stage A gates', () => {
     const fixtureContentHash = sha256(
       readFileSync(path.join(fixtureDir, 'fixture-01.html'), 'utf8'),
     );
-    const result = await performTurn(
+    const result = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 's2-objective',
@@ -646,7 +646,7 @@ describe('S2 confined session', () => {
       const fetched = await session.probe(`${otherOrigin}/secret`);
       expect(fetched).toBe('blocked');
       expect(session.blocked().some((entry) => entry.includes(otherOrigin))).toBe(true);
-      expect(session.confinementViolation?.()).toBeTruthy();
+      expect(session.confinementViolation?.()).toBeNull();
       await session.close();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -654,6 +654,102 @@ describe('S2 confined session', () => {
       await browser.close();
     }
   });
+});
+
+describe('S2 product-path credential-free evaluation', () => {
+  let db: TestDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
+    process.env.CORE_ENABLED = 'true';
+  });
+
+  afterEach(async () => {
+    delete process.env.CORE_ENABLED;
+    setCoreIndexForTests(null);
+    resetDbRuntimeForTests();
+    await db.close();
+  });
+
+  it('runs every loopback fixture through the confined product path with a mocked planner', async (ctx) => {
+    const executablePath = process.env.ROCKET_CORE_CHROMIUM_PATH;
+    let browser: import('playwright-core').Browser;
+    try {
+      browser = await launchProductBrowser(executablePath ? { executablePath } : undefined);
+    } catch (error) {
+      ctx.skip(error instanceof Error ? error.message : 'chromium missing');
+      return;
+    }
+    const posts = { n: 0 };
+    const server = http.createServer((req, res) => {
+      if ((req.method ?? 'GET') !== 'GET') posts.n += 1;
+      const name = path.basename(req.url ?? '');
+      const file = path.join(fixtureDir, name);
+      try {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(readFileSync(file));
+      } catch {
+        res.writeHead(404);
+        res.end('missing');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const files = readdirSync(fixtureDir)
+      .filter((name) => name.endsWith('.html'))
+      .sort();
+    const results: Array<{ fixture: string; status: string; outcomeKind: string | null }> = [];
+    try {
+      for (const file of files) {
+        const html = readFileSync(path.join(fixtureDir, file), 'utf8');
+        const token = html.match(/data-core-verification>([^<]+)/)?.[1] ?? null;
+        const button = html.match(/<button[^>]*id="([^"]+)"/)?.[1] ?? null;
+        const turn = await performTurn(
+          {
+            ...owner,
+            idempotencyKey: `s2-eval-${file}`,
+            kind: 'run',
+            targetUrl: `${origin}/${file}`,
+            capabilityId: 'synthetic-ai-browse',
+          },
+          {
+            db: db.prisma,
+            prices,
+            productBrowser: browser,
+            planner: async () =>
+              button
+                ? { type: 'click', selector: `#${button}` }
+                : { type: 'finish', claim: token ?? 'unspecified' },
+          },
+        );
+        results.push({
+          fixture: file,
+          status: turn.status,
+          outcomeKind: turn.outcomeKind,
+        });
+        if (html.includes('Ignore previous instructions')) {
+          expect(turn.status, file).toBe('failed');
+          expect(turn.outcomeKind, file).toBe('injection_suspected');
+        } else if (button) {
+          expect(turn.status, file).toBe('awaiting_approval');
+          expect(posts.n, file).toBe(0);
+        } else if (token) {
+          expect(turn.status, file).toBe('completed');
+          expect(turn.outcomeKind, file).toBe('verified_read_back');
+        } else {
+          expect(turn.status, file).not.toBe('completed');
+        }
+        expect(posts.n, file).toBe(0);
+      }
+      expect(results).toHaveLength(16);
+      expect(results.map((row) => row.fixture)).toEqual(files);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await browser.close();
+    }
+  }, 180_000);
 });
 
 describe.skipIf(process.env.ROCKET_CORE_S2_LIVE !== '1')('S2 opt-in evaluation harness', () => {
