@@ -13,6 +13,7 @@ import {
 } from '../lib/normalize.mjs';
 import { parseRegister } from '../lib/parse-register.mjs';
 import { REGISTER_PATH } from '../paths.mjs';
+import { censusRegisterFile } from './register-census.mjs';
 
 const FIXTURES = path.join(import.meta.dirname, 'fixtures');
 const fixture = (name) => readFileSync(path.join(FIXTURES, name), 'utf8');
@@ -202,12 +203,14 @@ test('both representations can coexist in one file during the transition', () =>
 });
 
 test('the real register parses in its fully converted representation with no problems', () => {
+  const census = censusRegisterFile(REGISTER_PATH);
   const { records, problems, representations } = parseRegister(readFileSync(REGISTER_PATH, 'utf8'));
 
   assert.deepEqual(problems, []);
   assert.deepEqual(representations, ['heading']);
-  assert.equal(records.length, 181);
-  assert.equal(new Set(records.map((record) => record.id)).size, 181);
+  assert.equal(census.headingCount, census.uniqueCount);
+  assert.equal(records.length, census.headingCount);
+  assert.equal(new Set(records.map((record) => record.id)).size, census.headingCount);
 });
 
 /**
