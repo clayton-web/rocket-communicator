@@ -1,6 +1,6 @@
 # Rocket Core architecture set
 
-> Pinned to main `e7496600`. MASTER_ARCHITECTURE is the foundational authority, and the six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
+> Pinned to main `e7496600`. Rocket Core authority is named in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) (authority model). The six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
 
 **Governing documents, in order:**
 

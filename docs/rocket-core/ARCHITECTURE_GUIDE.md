@@ -1,6 +1,6 @@
 # Architecture Guide
 
-> **Level 1 (always load).** Pinned to main `e7496600`. EDD-n director decisions are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". The authority is `MASTER_ARCHITECTURE.md` (RCA#18), unchanged. These are the constraints every task respects. Detail and sources: `reference/ARCHITECTURE_DETAIL.md` (Level 2). The source controls.
+> **Level 1 (always load).** Pinned to main `e7496600`. EDD-n director decisions are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Rocket Core authority is named in PROJECT_CONSTITUTION.md (authority model). These are the constraints every task respects. Detail and sources: `reference/ARCHITECTURE_DETAIL.md` (Level 2). The source controls.
 
 ## 1. What Rocket Core is
 
