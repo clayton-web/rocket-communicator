@@ -456,13 +456,31 @@ jobs:
       - name: Apply migrations on the PostgreSQL 17 service
         run: pnpm db:migrate:local
 
+      - name: Create the spend-suite database
+        run: |
+          container="$(docker ps --filter ancestor=postgres:17 --format '{{.ID}}' | head -n 1)"
+          test -n "$container"
+          docker exec -e PGPASSWORD=prisma "$container" \
+            psql -U prisma -d prisma -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE s1_fresh OWNER prisma;"
+          AICAA_LOCAL_DATABASE_URL="postgresql://prisma:prisma@127.0.0.1:5432/s1_fresh?schema=public" \
+            pnpm db:migrate:local
+
       - name: Install Chromium
         run: pnpm --filter @aicaa/web exec playwright install --with-deps chromium
+
+      - name: DB spend concurrency suite
+        env:
+          AICAA_PG_CONCURRENCY_URL: postgresql://prisma:prisma@127.0.0.1:5432/s1_fresh?schema=public
+        run: |
+          pnpm --filter @aicaa/db exec vitest run \
+            __tests__/core-agent1.pg.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/db-spend.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/db-spend.json
 
       - name: DB PostgreSQL concurrency suites
         run: |
           pnpm --filter @aicaa/db exec vitest run \
-            __tests__/core-agent1.pg.test.ts \
             __tests__/a8-4a-occurrence-concurrency.pg.test.ts \
             __tests__/a8-5a-owner-notification.pg.test.ts \
             __tests__/a8-5b-notification-concurrency.pg.test.ts \
