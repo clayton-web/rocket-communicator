@@ -35,6 +35,8 @@
 
 Sequence IDs (t162u): SEQ-D = step 1, SEQ-E = MS-A, SEQ-F = MS-B, SEQ-G = the four categories.
 
+**Current near-term sequence (owner direction 2026-12-09; PRODUCT_ROADMAP §2, EDD-55).** This plan authorizes nothing. Steps 1–4 are authorized, local, and $0. Steps 5–7 need separate owner authorization. Milestones A–D and MS-G1–MS-G2 above are unchanged. Authorization status: PROJECT_STATE.
+
 ## 3. Critical path to milestone A (shortest safe path)
 
 P-1 (row 8) → SEQ-A (WP-GOV-2-IMPL) merged ∥ P0 (OD-1) → {WP-CC-1 (SEQ-B, SEQ-C)} ∥ {D-D proposal approved → isolated test environment (S1G1) and test credentials → WP-RC-A authorized, its amendments recorded first (SEQ-D ∥ SEQ-E)} → build (connectivity ∥ browser spike and engine ∥ minimal history and telemetry) → test APK (S1G3, S1G4) → demonstration → merge authorization. Production activation, containment lift and the RISK2-R7 plan are **not** on this path (EDD-16); they are on the live-pilot path. WP-CC-1 never gates WP-RC-A.
