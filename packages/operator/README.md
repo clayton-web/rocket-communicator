@@ -1,0 +1,32 @@
+# Operator adapter
+
+Provider-neutral computer-use session for a client-run browser. Rocket Core still owns instructions, permissions, memory, and history. This package only maps a recorded model response into one action model and executes it.
+
+`start` / `step` / `checkpoint` / `stop` / `usage`
+
+Actions: `click`, `type`, `scroll`, `key`, `navigate`, `screenshot`.
+
+A read-only action calls `ComputerBrowser.performReadOnly`. An action whose trusted browser preview is a consequential HTTP effect is prepared with S2's digest, then waits for an owner signature over that digest, then executes once. The model cannot supply the preview, the ticket, or the cost.
+
+Providers, from their documented wire formats, with no SDK:
+
+- OpenAI Responses `computer_call` (`click`, `double_click`, `type`, `scroll`, `keypress`, `screenshot`). This tool has no navigate action.
+- Anthropic Messages `computer_toolset_20260801` and `browser_toolset_20260801` (`toolset_name` `computer` or `browser`).
+- Gemini Interactions `function_call` steps and GenerateContent `functionCall` parts. Coordinates stay on the 0–999 grid.
+- Grok chat-completions function tools (`GROK_COMPUTER_TOOLS`). Arguments are a JSON string.
+
+Spend uses `assertS2Spend`, `calculatedCostUsd`, and the recorded ceilings (`TASK_LIMIT_USD` 0.50, `MAX_AI_STEPS` 25). This stage's price is zero. Any other price, any reported cost other than 0, and any live endpoint or API key are refused.
+
+## Limitations
+
+- No live model call, credential, or network client. `step` only accepts a recorded response.
+- The browser is an interface. This package does not launch Chrome.
+- The owner key is supplied by the caller. Signing stays outside this package.
+- Checkpoint and usage stay in memory.
+- Vendor `safety_decision`, `pending_safety_checks`, and function-call signatures are not authorization. A non-empty OpenAI safety-check list stops the step.
+- Actions outside the six (drag, wait, zoom, `read_page`, `javascript_exec`, file upload, history navigation) fail the response before anything runs.
+- A batch stops at the first consequential action. Later actions in that response are not run.
+- Anthropic modifier clicks and repeated keys are unsupported or fail closed.
+- `type_text_at` defaults to pressing Enter, matching Gemini's documented default, and that default is consequential when the browser preview says so.
+- Core usage rows still report tokens and cost as unavailable. The operator report adds the recorded token counts and a zero cost.
+- Gemini `scroll_document` has no magnitude, so it maps to one notch.

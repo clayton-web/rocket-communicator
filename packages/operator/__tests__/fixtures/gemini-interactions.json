@@ -1,0 +1,41 @@
+{
+  "steps": [
+    {
+      "type": "function_call",
+      "id": "fc_nav",
+      "name": "navigate",
+      "arguments": { "url": "https://fixture.test/docs", "intent": "Open the fixture docs." }
+    },
+    {
+      "type": "function_call",
+      "id": "fc_click",
+      "name": "click",
+      "arguments": { "x": 10, "y": 40, "intent": "Focus the search field." }
+    },
+    {
+      "type": "function_call",
+      "id": "fc_type",
+      "name": "type",
+      "arguments": { "text": "penguin", "press_enter": false, "intent": "Type the query." }
+    },
+    {
+      "type": "function_call",
+      "id": "fc_scroll",
+      "name": "scroll",
+      "arguments": { "x": 10, "y": 40, "direction": "down", "magnitude_in_pixels": 200 }
+    },
+    {
+      "type": "function_call",
+      "id": "fc_key",
+      "name": "key_combination",
+      "arguments": { "keys": "Control+A" }
+    },
+    {
+      "type": "function_call",
+      "id": "fc_shot",
+      "name": "take_screenshot",
+      "arguments": {}
+    }
+  ],
+  "usage": { "total_input_tokens": 6, "total_output_tokens": 2 }
+}

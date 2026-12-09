@@ -1,0 +1,63 @@
+{
+  "id": "chatcmpl-grok-readonly",
+  "object": "chat.completion",
+  "model": "grok-4.7",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_nav",
+            "type": "function",
+            "function": {
+              "name": "computer_navigate",
+              "arguments": "{\"url\":\"https://fixture.test/docs\"}"
+            }
+          },
+          {
+            "id": "call_click",
+            "type": "function",
+            "function": {
+              "name": "computer_click",
+              "arguments": "{\"x\":10,\"y\":40}"
+            }
+          },
+          {
+            "id": "call_type",
+            "type": "function",
+            "function": {
+              "name": "computer_type",
+              "arguments": "{\"text\":\"penguin\"}"
+            }
+          },
+          {
+            "id": "call_scroll",
+            "type": "function",
+            "function": {
+              "name": "computer_scroll",
+              "arguments": "{\"x\":10,\"y\":40,\"dx\":0,\"dy\":-80}"
+            }
+          },
+          {
+            "id": "call_key",
+            "type": "function",
+            "function": {
+              "name": "computer_key",
+              "arguments": "{\"keys\":[\"Tab\"]}"
+            }
+          },
+          {
+            "id": "call_shot",
+            "type": "function",
+            "function": { "name": "computer_screenshot", "arguments": "{}" }
+          }
+        ]
+      }
+    }
+  ],
+  "usage": { "prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14 }
+}

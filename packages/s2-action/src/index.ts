@@ -1,8 +1,23 @@
 export { actionDigest, actionDigestFromHashes, BINDING_VERSION, sha256 } from './binding.js';
 export { assertS2Budget, assertS2Spend, S2_BUDGET } from './spend-guard.js';
 export { classifyWritePath, parseMountinfo, resolveApparentPath } from './shadow-path.js';
-export { applyControls, decide } from './tickets.js';
-export { matchEffects } from './verify-effects.js';
+export {
+  applyControls,
+  decide,
+  type ControlRecord,
+  type Decision,
+  type Ticket,
+  type WireRequest,
+} from './tickets.js';
+export { matchEffects, type EffectRecord, type GateRecord } from './verify-effects.js';
 export { screenUntrusted } from './record.js';
 export { writeStop, stopFile } from './stop.js';
 export { launchScenario, type LaunchResult } from './launch.js';
+export { ACTION_TTL_MS, AUTHORIZER_UID, EXECUTOR_UID, GATE_UID, isActionId } from './ids.js';
+export {
+  approvalPayload,
+  parseApprovalPayload,
+  signApproval,
+  verifyApproval,
+  type ApprovalClaims,
+} from './owner-crypto.js';
