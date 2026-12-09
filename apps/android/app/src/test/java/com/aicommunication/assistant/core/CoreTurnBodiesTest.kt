@@ -1,7 +1,9 @@
 package com.aicommunication.assistant.core
 
+import com.aicommunication.assistant.network.ownerApiMoshi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class CoreTurnBodiesTest {
@@ -39,6 +41,43 @@ class CoreTurnBodiesTest {
         val body = CoreTurnBodies.confirm("cap_1", "abc")
         assertEquals("{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}", body)
         assertEquals(body, CoreTurnBodies.reject("cap_1", "abc"))
+    }
+
+    @Test
+    fun confirmSigned_usesTheExistingRouteAndEscapesTheCanonicalMessage() {
+        val body = CoreTurnBodies.confirmSigned(
+            "cap_1",
+            "abc",
+            "abcdef0123456789",
+            "S2-OWNER-V2\nline",
+            "c2ln"
+        )
+        assertEquals(
+            "{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"," +
+                "\"s2ActionId\":\"abcdef0123456789\"," +
+                "\"ownerPayload\":\"S2-OWNER-V2\\nline\"," +
+                "\"ownerSignature\":\"c2ln\"}",
+            body
+        )
+        assertFalse(body.contains("/api/"))
+    }
+
+    @Test
+    fun pendingApproval_readsTheBoundActionCopy() {
+        val json = """
+            {"approvalId":"cap_1","actionHash":"abc","s2":{
+              "actionId":"abcdef0123456789","method":"POST",
+              "url":"https://10.88.1.1:8443/submit",
+              "bodySummary":"form, 24 bytes","cost":"0",
+              "digest":"${"ab".repeat(32)}","expiresAtEpochMs":1700000000000
+            }}
+        """.trimIndent()
+        val pending = ownerApiMoshi().adapter(CorePendingApproval::class.java).fromJson(json)
+        val bound = boundActionOf(pending?.s2)
+        assertNotNull(bound)
+        assertEquals("POST", bound?.method)
+        assertEquals("https://10.88.1.1:8443/submit", bound?.url)
+        assertEquals("0", bound?.cost)
     }
 
     @Test

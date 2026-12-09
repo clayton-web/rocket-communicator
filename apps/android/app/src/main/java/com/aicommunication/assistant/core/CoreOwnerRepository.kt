@@ -3,16 +3,30 @@ package com.aicommunication.assistant.core
 import com.aicommunication.assistant.network.OwnerApiRepository
 import com.aicommunication.assistant.network.OwnerApiRequest
 import com.aicommunication.assistant.network.OwnerApiResult
+import com.aicommunication.assistant.owner.BoundActionFields
+import com.aicommunication.assistant.owner.actionPresentation
+import java.util.Base64
 
 /**
  * Owner Core calls through the shared [com.aicommunication.assistant.network.OwnerApiExecutor].
  * No second HTTP stack.
  */
+data class S2PendingAction(
+    val actionId: String? = null,
+    val method: String? = null,
+    val url: String? = null,
+    val bodySummary: String? = null,
+    val cost: String? = null,
+    val digest: String? = null,
+    val expiresAtEpochMs: Long? = null
+)
+
 data class CorePendingApproval(
     val approvalId: String? = null,
     val summary: String? = null,
     val expiresAt: String? = null,
-    val actionHash: String? = null
+    val actionHash: String? = null,
+    val s2: S2PendingAction? = null
 )
 
 data class CoreSpend(
@@ -26,6 +40,28 @@ data class PresentedCoreVisibility(
     val detail: String?,
     val showApprovalActions: Boolean
 )
+
+fun boundActionOf(pending: S2PendingAction?): BoundActionFields? {
+    if (pending == null) return null
+    val actionId = pending.actionId ?: return null
+    val method = pending.method ?: return null
+    val url = pending.url ?: return null
+    val bodySummary = pending.bodySummary ?: return null
+    val cost = pending.cost ?: return null
+    val digest = pending.digest ?: return null
+    val expiresAtEpochMs = pending.expiresAtEpochMs ?: return null
+    val fields = BoundActionFields(
+        actionId = actionId,
+        method = method,
+        url = url,
+        bodySummary = bodySummary,
+        cost = cost,
+        digest = digest,
+        expiresAtEpochMs = expiresAtEpochMs
+    )
+    if (actionPresentation(fields) == null) return null
+    return fields
+}
 
 data class CoreVisibility(
     val waitingForApproval: Boolean = false,
@@ -92,6 +128,25 @@ class CoreOwnerRepository(
             CoreTurnPayload::class.java,
             CoreTurnBodies.confirm(approvalId, actionHash)
         )
+
+    suspend fun confirmSigned(
+        approvalId: String,
+        actionHash: String,
+        action: BoundActionFields,
+        ownerPayload: String,
+        ownerSignature: ByteArray
+    ): OwnerApiResult<CoreTurnPayload> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/confirm",
+        CoreTurnPayload::class.java,
+        CoreTurnBodies.confirmSigned(
+            approvalId,
+            actionHash,
+            action.actionId,
+            ownerPayload,
+            Base64.getEncoder().encodeToString(ownerSignature)
+        )
+    )
 
     suspend fun reject(approvalId: String, actionHash: String): OwnerApiResult<CoreTurnPayload> =
         send(

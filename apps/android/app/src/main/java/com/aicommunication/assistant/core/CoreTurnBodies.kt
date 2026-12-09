@@ -48,6 +48,26 @@ object CoreTurnBodies {
 
     fun reject(approvalId: String, actionHash: String): String = decision(approvalId, actionHash)
 
+    fun confirmSigned(
+        approvalId: String,
+        actionHash: String,
+        s2ActionId: String,
+        ownerPayload: String,
+        ownerSignature: String
+    ): String = buildString {
+        append("{\"approvalId\":")
+        append(json(approvalId))
+        append(",\"actionHash\":")
+        append(json(actionHash))
+        append(",\"s2ActionId\":")
+        append(json(s2ActionId))
+        append(",\"ownerPayload\":")
+        append(json(ownerPayload))
+        append(",\"ownerSignature\":")
+        append(json(ownerSignature))
+        append("}")
+    }
+
     private fun decision(approvalId: String, actionHash: String): String = buildString {
         append("{\"approvalId\":")
         append(json(approvalId))
@@ -65,6 +85,9 @@ object CoreTurnBodies {
             when (ch) {
                 '\\' -> append("\\\\")
                 '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
                 else -> append(ch)
             }
         }

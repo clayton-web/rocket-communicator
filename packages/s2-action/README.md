@@ -18,7 +18,8 @@ The gate replays exact body bytes for any content type. It does not rebuild HTML
 
 - The gate is namespace uid 0 with no capabilities. That uid is the host user, who owns the subordinate id range and can mint any role's files. The host user is the trust boundary.
 - Isolation is between the role uids, not between every process that shares the executor uid.
-- The owner is simulated. The harness generates the key and the owner role signs the prepared request. It is not a human approval channel, and it does not show the raw body.
+- The confinement harness still signs with a synthetic key so the isolation job can run without a phone. The authorizer checks that signature against the registered public key. It rejects a wrong key, a replay, an expired approval, a digest that does not match the prepared action, an approval for a different action id, and an expiry past the 120 second cap. The same canonical message is what the Android app signs. The harness signer is not the operational owner.
+- The approval screen shows the method, origin, path, a summary of the body, the cost, and the expiry. It does not show the raw body.
 - The driver jail bind-mounts the system libraries, `/lib64` when present, and the node binary read-only, because the process has to start. `/run`, the host `/tmp`, `/var/tmp`, `/dev/shm` and `/opt/sand-managed` are empty tmpfs mounts. The old root is unmounted. The jail's `/proc` is the holder's pid namespace with `hidepid=2`.
 - The runtime lives on a private tmpfs with its own `package.json` and is not writable by the executor. The run directory is mode `0711` under a non-listable temp parent, because subordinate ids cannot traverse `/home/runner`. Only `actions`, `inbox`, `executor` and `control` are writable inside the jail.
 - `ip_forward` cannot be cleared inside this user namespace and stays 1. The driver has no route beyond the gate veth, and the fixture has no IP address.

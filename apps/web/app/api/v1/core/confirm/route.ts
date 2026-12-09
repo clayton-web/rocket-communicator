@@ -1,5 +1,6 @@
 import { jsonErrorResponse } from '@/lib/auth/http';
 import { coreErrorResponse, requireCoreOwner, unusedUntilAgentResponse } from '@/lib/core/http';
+import { decideDeliveredOwnerApproval } from '@/lib/core/s2-owner-gate';
 import { confirmTurn } from '@/lib/core/turn-service';
 
 export async function POST(request?: Request) {
@@ -10,7 +11,13 @@ export async function POST(request?: Request) {
   if (!request) {
     return unusedUntilAgentResponse();
   }
-  let body: { approvalId?: unknown; actionHash?: unknown };
+  let body: {
+    approvalId?: unknown;
+    actionHash?: unknown;
+    s2ActionId?: unknown;
+    ownerPayload?: unknown;
+    ownerSignature?: unknown;
+  };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -18,6 +25,40 @@ export async function POST(request?: Request) {
   }
   if (typeof body.approvalId !== 'string' || typeof body.actionHash !== 'string') {
     return jsonErrorResponse('VALIDATION_ERROR', 'approvalId and actionHash are required.', 400);
+  }
+  const ownerFields = [body.s2ActionId, body.ownerPayload, body.ownerSignature];
+  const ownerFieldCount = ownerFields.filter((field) => field !== undefined).length;
+  if (ownerFieldCount !== 0 && ownerFieldCount !== 3) {
+    return jsonErrorResponse(
+      'VALIDATION_ERROR',
+      's2ActionId, ownerPayload, and ownerSignature are required together.',
+      400,
+    );
+  }
+  if (ownerFieldCount === 3) {
+    if (
+      typeof body.s2ActionId !== 'string' ||
+      typeof body.ownerPayload !== 'string' ||
+      typeof body.ownerSignature !== 'string' ||
+      body.s2ActionId.length === 0 ||
+      body.ownerPayload.length === 0 ||
+      body.ownerSignature.length === 0
+    ) {
+      return jsonErrorResponse('VALIDATION_ERROR', 'Owner approval fields must be strings.', 400);
+    }
+    const verdict = decideDeliveredOwnerApproval({
+      s2ActionId: body.s2ActionId,
+      payload: body.ownerPayload,
+      signatureBase64: body.ownerSignature,
+      now: Date.now(),
+    });
+    if (!verdict.ok) {
+      const message =
+        verdict.reason === 'not-enrolled'
+          ? 'Owner key is not enrolled.'
+          : `Owner approval was rejected (${verdict.reason}).`;
+      return jsonErrorResponse('INVALID_STATE_TRANSITION', message, 409);
+    }
   }
   try {
     const result = await confirmTurn(owner, {

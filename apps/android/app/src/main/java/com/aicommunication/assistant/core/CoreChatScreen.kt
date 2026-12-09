@@ -19,6 +19,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aicommunication.assistant.R
 import com.aicommunication.assistant.network.OwnerApiResult
+import com.aicommunication.assistant.owner.OwnerApprovalScreen
+import com.aicommunication.assistant.owner.OwnerPayloadSigner
+import com.aicommunication.assistant.owner.S2OwnerMessage
+import com.aicommunication.assistant.owner.actionPresentation
 import com.aicommunication.assistant.ui.theme.AicaaColors
 import com.aicommunication.assistant.ui.theme.AicaaFilledButton
 import com.aicommunication.assistant.ui.theme.AicaaTextButton
@@ -28,7 +32,8 @@ import kotlinx.coroutines.launch
 fun CoreChatScreen(
     repository: CoreOwnerRepository,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    signer: OwnerPayloadSigner? = null
 ) {
     val scope = rememberCoroutineScope()
     var fixtureUrl by remember { mutableStateOf("http://127.0.0.1:9/synthetic") }
@@ -37,6 +42,7 @@ fun CoreChatScreen(
     var requestId by remember { mutableStateOf("") }
     var approvalId by remember { mutableStateOf("") }
     var actionHash by remember { mutableStateOf("") }
+    var s2Action by remember { mutableStateOf<S2PendingAction?>(null) }
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
@@ -44,6 +50,7 @@ fun CoreChatScreen(
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
         actionHash = payload?.pendingApproval?.actionHash.orEmpty()
+        s2Action = payload?.pendingApproval?.s2
         if (payload?.requestId != null) requestId = payload.requestId
         val presented = payload?.let { presentCoreVisibility(it) }
         waiting = presented?.showApprovalActions == true
@@ -138,7 +145,62 @@ fun CoreChatScreen(
         ) {
             Text(stringResource(R.string.core_chat_history))
         }
-        if (waiting && approvalId.isNotEmpty()) {
+        val bound = boundActionOf(s2Action)
+        val presentation = bound?.let { actionPresentation(it) }
+        val nonce = remember(bound?.actionId, bound?.digest, bound?.expiresAtEpochMs) {
+            S2OwnerMessage.newApprovalNonce()
+        }
+        if (waiting && approvalId.isNotEmpty() && bound != null && presentation != null) {
+            OwnerApprovalScreen(
+                presentation = presentation,
+                confirmEnabled = !busy && signer != null,
+                onConfirm = {
+                    val payloadSigner = signer ?: return@OwnerApprovalScreen
+                    busy = true
+                    val payload = S2OwnerMessage.canonical(
+                        bound.actionId,
+                        bound.digest,
+                        bound.expiresAtEpochMs,
+                        bound.cost,
+                        nonce
+                    )
+                    payloadSigner.sign(
+                        payload.toByteArray(Charsets.UTF_8),
+                        onSigned = { signature ->
+                            scope.launch {
+                                apply(
+                                    repository.confirmSigned(
+                                        approvalId,
+                                        actionHash,
+                                        bound,
+                                        payload,
+                                        signature
+                                    )
+                                )
+                                busy = false
+                            }
+                        },
+                        onError = { message ->
+                            status = message
+                            busy = false
+                        }
+                    )
+                },
+                onReject = {
+                    busy = true
+                    scope.launch {
+                        apply(repository.reject(approvalId, actionHash))
+                        busy = false
+                    }
+                }
+            )
+        } else if (waiting && approvalId.isNotEmpty() && s2Action != null) {
+            Text(
+                text = stringResource(R.string.owner_approval_hidden),
+                modifier = Modifier.testTag("owner_approval_hidden"),
+                color = AicaaColors.ink
+            )
+        } else if (waiting && approvalId.isNotEmpty()) {
             Text(
                 text = stringResource(R.string.core_waiting_approval),
                 modifier = Modifier.testTag("core_approval_card"),

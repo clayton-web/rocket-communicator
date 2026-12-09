@@ -1,5 +1,6 @@
 package com.aicommunication.assistant.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
@@ -20,6 +21,7 @@ import com.aicommunication.assistant.core.CoreChatScreen
 import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
+import com.aicommunication.assistant.owner.DeviceOwnerSigner
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
 import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
@@ -133,10 +135,12 @@ fun AuthenticatedOwnerFlow(
             if (application == null) {
                 androidx.compose.material3.Text(text = "Core is unavailable in this process.")
             } else {
+                val activity = context as? Activity
                 CoreChatScreen(
                     repository = CoreOwnerRepository(application.ownerApiExecutor),
                     onBack = { destination = AuthenticatedDestination.Shell },
-                    modifier = modifier
+                    modifier = modifier,
+                    signer = activity?.let { DeviceOwnerSigner(it) }
                 )
             }
         }

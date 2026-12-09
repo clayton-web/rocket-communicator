@@ -234,6 +234,14 @@
     <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
     <string name="core_confirm">Confirm</string>
     <string name="core_reject">Reject</string>
+    <string name="owner_approval_title">Approve this action</string>
+    <string name="owner_approval_method">Method</string>
+    <string name="owner_approval_origin">Origin</string>
+    <string name="owner_approval_path">Path</string>
+    <string name="owner_approval_body">Body</string>
+    <string name="owner_approval_cost">Cost</string>
+    <string name="owner_approval_expiry">Expires</string>
+    <string name="owner_approval_hidden">This action cannot be shown, so it was not signed.</string>
     <string name="core_visibility_waiting">Waiting for approval</string>
     <string name="core_visibility_unknown">External action unknown</string>
     <string name="core_visibility_none_recorded">External action none recorded</string>
