@@ -186,6 +186,11 @@ jobs:
       - name: Build Rocket Core
         run: pnpm --filter @aicaa/rocket-core build
 
+      # Reuse the workspace Playwright. Chromium is installed in this job only;
+      # the browser binary is not a new stack and this step does not change AppArmor.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @aicaa/web exec playwright install --with-deps chromium
+
       - name: S2 action lint, typecheck, test
         run: |
           set -euo pipefail

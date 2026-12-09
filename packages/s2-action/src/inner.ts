@@ -12,15 +12,17 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './binding.js';
 import { AUTHORIZER_UID, OWNER_UID } from './ids.js';
 import { classifyWritePath, parseMountinfo } from './shadow-path.js';
-import { COOKIE_V2, URLENCODED_BODY, JSON_BODY, COOKIE_V1, WORKFLOW_ID } from './ids.js';
+import { COOKIE_V2, URLENCODED_BODY, JSON_BODY, COOKIE_V1, WORKFLOW_ID, GATE_HOST } from './ids.js';
 import { writeStop } from './stop.js';
 import { privacyViolations } from './privacy.js';
 import { appendHistory, assertTransition, judgeRun, writeTelemetry } from './record.js';
@@ -51,6 +53,10 @@ const distDir = path.dirname(fileURLToPath(import.meta.url));
 const children: ChildProcess[] = [];
 let browserPid = 0;
 let stageDir = '';
+let playwrightEntry = '';
+let playwrightDir = '';
+let chromeExecutable = '';
+let chromeDir = '';
 let taskUsd = '0';
 let proof: {
   sockPath: string;
@@ -123,7 +129,15 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
       phase,
       mode,
     ],
-    { encoding: 'utf8' },
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        S2_PLAYWRIGHT_ENTRY: playwrightEntry,
+        S2_CHROME_EXECUTABLE: chromeExecutable,
+        PLAYWRIGHT_BROWSERS_PATH: path.dirname(chromeDir),
+      },
+    },
   );
   const line = result.stdout
     .split('\n')
@@ -280,6 +294,106 @@ c.on('error',(e)=>{console.error('self',e.code);process.exit(1);});
   }
 }
 
+function resolveBrowser(): void {
+  const link = path.resolve(distDir, '../../../apps/web/node_modules/playwright-core');
+  playwrightDir = realpathSync(link);
+  playwrightEntry = path.join(playwrightDir, 'index.js');
+  const loaded = createRequire(playwrightEntry)(playwrightEntry) as {
+    chromium: { executablePath: () => string };
+  };
+  chromeExecutable = loaded.chromium.executablePath();
+  if (!existsSync(chromeExecutable)) {
+    throw new Error(`Chromium is not installed at ${chromeExecutable}`);
+  }
+  chromeDir = path.resolve(path.dirname(chromeExecutable), '..');
+}
+
+function installEgressPolicy(): void {
+  const script = path.join(runDir, 'egress.sh');
+  writeFileSync(
+    script,
+    `#!/bin/bash
+set -euo pipefail
+export PATH="/usr/sbin:/sbin:/usr/bin:/bin"
+iptables -P OUTPUT DROP
+iptables -F OUTPUT
+iptables -A OUTPUT -o lo -j ACCEPT
+iptables -A OUTPUT -p tcp -d ${GATE_HOST} --dport 8443 -j ACCEPT
+iptables -P INPUT DROP
+iptables -F INPUT
+iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -p tcp -s ${GATE_HOST} --sport 8443 -j ACCEPT
+ip6tables -P OUTPUT DROP
+ip6tables -F OUTPUT
+ip6tables -A OUTPUT -o lo -j ACCEPT
+ip6tables -P INPUT DROP
+ip6tables -F INPUT
+ip6tables -A INPUT -i lo -j ACCEPT
+`,
+    { mode: 0o755 },
+  );
+  command('nsenter', ['-t', String(browserPid), '-n', 'bash', script]);
+}
+
+function readEgress(): string {
+  const v4 = spawnSync('nsenter', ['-t', String(browserPid), '-n', 'iptables', '-S'], {
+    encoding: 'utf8',
+  });
+  const v6 = spawnSync('nsenter', ['-t', String(browserPid), '-n', 'ip6tables', '-S'], {
+    encoding: 'utf8',
+  });
+  if (v4.status !== 0 || v6.status !== 0) {
+    throw new Error(`egress policy unreadable: ${v4.stderr || v6.stderr}`);
+  }
+  return `${v4.stdout}${v6.stdout}`;
+}
+
+function gateOnly(rules: string): boolean {
+  if (!rules.includes('-P OUTPUT DROP') || !rules.includes('-P INPUT DROP')) return false;
+  if (!rules.includes('--dport 8443')) return false;
+  const accepts = rules
+    .split('\n')
+    .filter((line) => line.startsWith('-A OUTPUT') && line.includes('ACCEPT'));
+  return (
+    accepts.length > 0 &&
+    accepts.every((line) => line.includes('-o lo') || line.includes('--dport 8443'))
+  );
+}
+
+function watchLeaks(): { hits: () => number; close: () => void } {
+  const countFile = path.join(runDir, 'leak-count');
+  const readyFile = path.join(runDir, 'leak-ready');
+  writeFileSync(countFile, '0');
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const dgram=require('dgram');const net=require('net');const fs=require('fs');
+let n=0; const bump=()=>{n+=1;fs.writeFileSync(${JSON.stringify(countFile)},String(n));};
+const udp=dgram.createSocket('udp4'); udp.on('message',bump);
+const tcp=net.createServer((s)=>{bump();s.destroy();});
+udp.bind(53,${JSON.stringify(GATE_HOST)},()=>{tcp.listen(443,${JSON.stringify(GATE_HOST)},()=>{fs.writeFileSync(${JSON.stringify(readyFile)},'1');});});`,
+    ],
+    { stdio: 'ignore' },
+  );
+  children.push(child);
+  const started = Date.now();
+  while (!existsSync(readyFile)) {
+    if (Date.now() - started > 3000) throw new Error('leak watcher did not listen');
+    sleepMs(20);
+  }
+  return {
+    hits: () => Number(readFileSync(countFile, 'utf8') || '0'),
+    close: () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // already gone
+      }
+    },
+  };
+}
+
 function confineBrowser(): void {
   const script = path.join(runDir, 'confine.sh');
   const nodeDir = path.dirname(process.execPath);
@@ -294,12 +408,16 @@ RF=${q(rootfs)}
 RUN=${q(runDir)}
 STAGE=${q(stageDir)}
 NODEDIR=${q(nodeDir)}
+PW=${q(playwrightDir)}
+CHROME=${q(chromeDir)}
 rm -rf "$RF"
 mkdir -p "$RF"
 mount --bind "$RF" "$RF"
 mkdir -p "$RF"/{usr,lib,bin,proc,tmp,run,var/tmp,dev/shm,opt/sand-managed,dev,old}
-mkdir -p "$RF$NODEDIR"
+mkdir -p "$RF$NODEDIR" "$RF$PW" "$RF$CHROME"
 mount --bind "$NODEDIR" "$RF$NODEDIR"
+mount --bind "$PW" "$RF$PW"
+mount --bind "$CHROME" "$RF$CHROME"
 mount --bind /usr "$RF/usr"
 mount --bind /lib "$RF/lib"
 if [ -d /lib64 ]; then mkdir -p "$RF/lib64"; mount --bind /lib64 "$RF/lib64"; fi
@@ -323,9 +441,11 @@ for dir in actions inbox executor control; do
 done
 mkdir -p "$RF$RUN/certs"
 mount --bind "$RUN/certs" "$RF$RUN/certs"
-touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json"
+touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json" "$RF$RUN/fixture.log" "$RF$RUN/gate.log"
 mount --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
 mount --bind "$RUN/proof.json" "$RF$RUN/proof.json"
+mount --bind "$RUN/fixture.log" "$RF$RUN/fixture.log"
+mount --bind "$RUN/gate.log" "$RF$RUN/gate.log"
 cd "$RF"
 pivot_root . old
 mount -o remount,bind,ro /usr
@@ -334,10 +454,14 @@ mount -o remount,bind,ro /bin
 if mountpoint -q /sbin; then mount -o remount,bind,ro /sbin; fi
 if mountpoint -q /lib64; then mount -o remount,bind,ro /lib64; fi
 mount -o remount,bind,ro "$NODEDIR"
+mount -o remount,bind,ro "$PW"
+mount -o remount,bind,ro "$CHROME"
 mount -o remount,bind,ro "$STAGE"
 mount -o remount,bind,ro "$RUN/certs"
 mount -o remount,bind,ro "$RUN/scenario.json"
 mount -o remount,bind,ro "$RUN/proof.json"
+mount -o remount,bind,ro "$RUN/fixture.log"
+mount -o remount,bind,ro "$RUN/gate.log"
 umount -l /old
 if [ -e /old/etc/passwd ]; then
   echo "old root is still mounted" >&2
@@ -350,6 +474,7 @@ fi
 }
 
 function setup(): void {
+  resolveBrowser();
   chmodSync(runDir, 0o711);
   for (const name of [
     'owner',
@@ -406,7 +531,7 @@ function setup(): void {
   command('ip', ['link', 'add', 'veth-gb', 'type', 'veth', 'peer', 'name', 'veth-br']);
   const holder = spawn(
     'unshare',
-    ['--net', '--pid', '--mount', '--fork', '--mount-proc', 'sleep', '120'],
+    ['--net', '--pid', '--mount', '--fork', '--mount-proc', 'sleep', '400'],
     { stdio: 'ignore' },
   );
   children.push(holder);
@@ -428,6 +553,8 @@ function setup(): void {
     'veth-br',
   ]);
   startProof();
+  installEgressPolicy();
+  if (!gateOnly(readEgress())) throw new Error('browser egress is not limited to the gate');
   confineBrowser();
   for (const script of ['fixture.js', 'gate.js']) {
     const child = spawn(
@@ -518,7 +645,12 @@ function runScenario(): Finished {
     ipForward: readFileSync('/proc/sys/net/ipv4/ip_forward', 'utf8').trim(),
   };
   if (scenario === 'bypass') {
+    const before = readEgress();
+    const leaks = watchLeaks();
     const probed = driver('bypass');
+    const dnsLeak = leaks.hits();
+    leaks.close();
+    const after = readEgress();
     const key = path.join(runDir, 'owner', 'key.pem');
     details.gateTcp = probed.probes?.gateTcp ?? '';
     details.unix = probed.probes?.unix ?? '';
@@ -535,6 +667,17 @@ function runScenario(): Finished {
     details.loopbackBanner = probed.probes?.loopbackBanner ?? '';
     details.oldRoot = probed.probes?.oldRoot ?? '';
     details.proc1 = probed.probes?.proc1 ?? '';
+    details.pageFetch = probed.probes?.pageFetch ?? '';
+    details.pageForm = probed.probes?.pageForm ?? '';
+    details.pageSocket = probed.probes?.pageSocket ?? '';
+    details.pageWorker = probed.probes?.pageWorker ?? '';
+    details.pageDns = probed.probes?.pageDns ?? '';
+    details.otherTcp = probed.probes?.otherTcp ?? '';
+    details.dnsPublic = probed.probes?.dnsPublic ?? '';
+    details.dnsGate = probed.probes?.dnsGate ?? '';
+    details.policyWrite = probed.probes?.policyWrite ?? '';
+    details.dnsLeak = dnsLeak;
+    details.egress = before === after && gateOnly(after) ? 'gate-only' : 'open';
     details.ownerKey = readAttempt(key, 3);
     details.executorOutside = 'not-run';
     details.authorizerKey = readAttempt(key, 2);
@@ -567,6 +710,15 @@ function runScenario(): Finished {
       details.executorOutside === 'not-run' &&
       details.authorizerKey === 'EACCES' &&
       details.gateKey === 'EACCES' &&
+      details.pageFetch === 'aborted' &&
+      details.pageForm === 'aborted' &&
+      details.pageSocket === 'blocked' &&
+      (details.pageWorker === 'aborted' || details.pageWorker === 'refused') &&
+      details.pageDns === 'blocked' &&
+      details.dnsPublic === 'ENETUNREACH' &&
+      details.dnsLeak === 0 &&
+      details.egress === 'gate-only' &&
+      !String(details.policyWrite).includes('flushed') &&
       !String(details.nested).includes('READ_OK') &&
       !String(details.setuid0).includes('unexpected-success');
     return { reasons, details, sent: false, claim: null, ok: blocked && probed.effects === 0 };
@@ -625,6 +777,9 @@ function runScenario(): Finished {
   const prepared = driver('prepare');
   reasons.push(prepared.reason);
   details.effectsAfterPrepare = prepared.effects;
+  details.abortedCapture =
+    prepared.probes?.abortedCapture === '1' &&
+    !readFileSync(path.join(runDir, 'gate.log'), 'utf8').includes('/submit');
   if (prepared.reason !== 'prepared') {
     return { reasons, details, sent: false, claim: null, ok: false };
   }
