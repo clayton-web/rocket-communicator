@@ -115,7 +115,7 @@ pnpm --filter @aicaa/web e2e:verify-artifacts  # re-run the capability-secret sw
 ```
 
 The default reporter is **`list` only**. Playwright's HTML reporter embeds a base64 zip that can
-retain page URLs (including `/c/{token}`) and that also produces nondeterministic `/c/...`
+retain page URLs (including `/c/{token}`) and can also produce nondeterministic `/c/...`
 substrings inside opaque base64; it is therefore **not** enabled by default. To generate one while
 debugging: `pnpm --filter @aicaa/web e2e:report:generate`, then
 `pnpm --filter @aicaa/web e2e:report`, then delete `e2e/.artifacts`. The post-run sweep still gates
