@@ -14,7 +14,7 @@ import path from 'node:path';
 import { actionDigest, hostFromUrl } from './binding.js';
 import { FORWARDED_HEADERS, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
-import { serializeRequest, tryParseRequest } from './http-message.js';
+import { isOriginFormTarget, serializeRequest, tryParseRequest } from './http-message.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
 
 const runDir = process.argv[2];
@@ -174,16 +174,28 @@ const server = createServer(
         forward(socket, payload, () => undefined);
         return;
       }
+      if (!isOriginFormTarget(request.target)) {
+        log({ decision: 'refuse', reason: 'bad-target' });
+        refuse(socket, 'bad-target');
+        return;
+      }
       const cookie = request.headers.get('cookie') ?? '';
       const contentType = request.headers.get('content-type') ?? '';
       const url = `${GATE_ORIGIN}${request.target}`;
-      const bound = actionDigest({
-        method: request.method,
-        url,
-        body: request.body,
-        contentType,
-        cookie,
-      });
+      let bound: ReturnType<typeof actionDigest>;
+      try {
+        bound = actionDigest({
+          method: request.method,
+          url,
+          body: request.body,
+          contentType,
+          cookie,
+        });
+      } catch {
+        log({ decision: 'refuse', reason: 'bad-target' });
+        refuse(socket, 'bad-target');
+        return;
+      }
       const nonce = request.headers.get('x-s2-dispatch') ?? null;
       const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
       const material = {

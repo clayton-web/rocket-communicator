@@ -1,3 +1,8 @@
+/** Origin-form only. A bare word, asterisk, or absolute URL is not a path on this gate. */
+export function isOriginFormTarget(target: string): boolean {
+  return target.startsWith('/') && !target.startsWith('//');
+}
+
 export interface ParsedRequest {
   method: string;
   target: string;

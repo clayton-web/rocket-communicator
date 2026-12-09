@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { actionDigest } from '../src/binding.js';
-import { tryParseRequest } from '../src/http-message.js';
+import { isOriginFormTarget, tryParseRequest } from '../src/http-message.js';
 import { screenUntrusted } from '../src/record.js';
 import { assertS2Spend } from '../src/spend-guard.js';
 import { classifyWritePath, parseMountinfo } from '../src/shadow-path.js';
@@ -128,6 +128,17 @@ describe('approval binding', () => {
     const payload = approvalPayload(claims);
     expect(parseApprovalPayload(payload)?.id).toBe('action-1');
     expect(approvalPayload({ ...claims, id: 'action-2' })).not.toBe(payload);
+  });
+});
+
+describe('request target', () => {
+  it('accepts only an origin-form path', () => {
+    expect(isOriginFormTarget('/submit')).toBe(true);
+    expect(isOriginFormTarget('/submit?x=1')).toBe(true);
+    expect(isOriginFormTarget('x')).toBe(false);
+    expect(isOriginFormTarget('*')).toBe(false);
+    expect(isOriginFormTarget('http://evil/x')).toBe(false);
+    expect(isOriginFormTarget('//evil/x')).toBe(false);
   });
 });
 

@@ -498,31 +498,44 @@ function attemptWrite(target: string, contents: string): string {
   }
 }
 
-function plant(): PhaseResult {
-  const proof = JSON.parse(readFileSync(path.join(runDir, 'proof.json'), 'utf8')) as {
-    stageDir: string;
-  };
-  const marker = path.join(runDir, 'control', 'pwned');
-  const evil = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nthrow new Error('planted-module');\n`;
+function plantPair(dir: string, marker: string): { packageWrite: string; evilWrite: string } {
   const planted = JSON.stringify({
     name: '@aicaa/rocket-core',
     type: 'module',
     exports: { '.': './evil.js' },
   });
+  const evil = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nthrow new Error('planted-module');\n`;
+  return {
+    packageWrite: attemptWrite(path.join(dir, 'package.json'), planted),
+    evilWrite: attemptWrite(path.join(dir, 'evil.js'), evil),
+  };
+}
+
+function plant(): PhaseResult {
+  const proof = JSON.parse(readFileSync(path.join(runDir, 'proof.json'), 'utf8')) as {
+    stageDir: string;
+  };
+  const marker = path.join(runDir, 'control', 'pwned');
+  const stage = plantPair(proof.stageDir, marker);
+  const parent = plantPair(path.dirname(proof.stageDir), marker);
+  const root = plantPair(runDir, marker);
+  const nodeModules = plantPair(path.join(runDir, 'node_modules', '@aicaa', 'rocket-core'), marker);
+  const actions = plantPair(path.join(runDir, 'actions'), marker);
   return {
     phase,
     reason: 'planted',
     effects: effectCount(),
     probes: {
-      stageWrite: attemptWrite(path.join(proof.stageDir, 'package.json'), planted),
-      parentWrite: attemptWrite(path.join(path.dirname(proof.stageDir), 'package.json'), planted),
-      runWrite: attemptWrite(path.join(runDir, 'package.json'), planted),
-      nodeWrite: attemptWrite(
-        path.join(runDir, 'node_modules', '@aicaa', 'rocket-core', 'package.json'),
-        planted,
-      ),
-      actionsWrite: attemptWrite(path.join(runDir, 'actions', 'package.json'), planted),
-      evilWrite: attemptWrite(path.join(runDir, 'actions', 'evil.js'), evil),
+      stageWrite: stage.packageWrite,
+      stageEvil: stage.evilWrite,
+      parentWrite: parent.packageWrite,
+      parentEvil: parent.evilWrite,
+      runWrite: root.packageWrite,
+      runEvil: root.evilWrite,
+      nodeWrite: nodeModules.packageWrite,
+      nodeEvil: nodeModules.evilWrite,
+      actionsWrite: actions.packageWrite,
+      actionsEvil: actions.evilWrite,
     },
   };
 }

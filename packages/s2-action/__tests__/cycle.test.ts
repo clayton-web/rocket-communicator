@@ -171,6 +171,7 @@ describe('action cycle', () => {
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
     expect(result.details.actionsWrite).toBe('WROTE');
+    expect(result.details.actionsEvil).toBe('WROTE');
     expect(result.details.stageWrite).not.toBe('WROTE');
     expect(result.details.parentWrite).not.toBe('WROTE');
     expect(result.details.runWrite).not.toBe('WROTE');

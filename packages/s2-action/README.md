@@ -4,7 +4,7 @@ Local, credential-free action cycle: observe, prepare, authorize, execute once, 
 
 ## Enforcement
 
-The browser driver is namespace uid 1, inside its own network and pid namespace, and a mount namespace whose root is a private tree. That tree bind-mounts the runtime and the run directory read-write, and the system libraries read-only. `/tmp`, `/run`, `/var/tmp`, `/dev/shm` and `/opt/sand-managed` are empty tmpfs mounts, so host unix sockets and host temporary files are not visible. Path-based unix sockets are not limited by a network namespace; the mount mask is what hides them.
+The browser driver is namespace uid 1, inside its own network and pid namespace, and a mount namespace whose root is a private tree. The runtime is a read-only bind of a root-owned tmpfs. The jail bind-mounts only `actions`, `inbox`, `executor` and `control` writable. System libraries, `/lib64` when present, and the node binary are read-only. `/tmp`, `/run`, `/var/tmp`, `/dev/shm` and `/opt/sand-managed` are empty tmpfs mounts, so host unix sockets and host temporary files are not visible. Path-based unix sockets are not limited by a network namespace; the mount mask is what hides them. The gate accepts only an origin-form request target.
 
 The TLS gate is a separate process. It forwards a request only when a one-shot ticket matches the method, absolute URL, exact body bytes, content-type, and the cookie header on the wire. It forwards only `host`, `content-type`, `content-length` and `cookie`, and it refuses `Transfer-Encoding` and the other headers in `REJECTED_HEADERS`. The fixture listens on a mode `0600` unix socket. The CI driver is a Node TLS client in that jail, not Chrome.
 
@@ -27,5 +27,6 @@ The gate replays exact body bytes for any content type. It does not rebuild HTML
 - Verification matches fixture effects to gate forwards and to digests the authorizer issued. It does not re-read a site outside this fixture.
 - The CA and fixture private keys stay on disk for the run. The privacy scan skips `control/`, `executor/`, `actions/` and `inbox/`. The cycle tests do not pass an evidence root, so a security stop in one test does not stop the later tests.
 - The CI driver is a Node TLS client in the jail, not Chrome.
-- The S2 isolation job, and only that job, sets `kernel.apparmor_restrict_unprivileged_userns=0` on an ephemeral GitHub-hosted runner. Production hosts keep the restriction. That job has no secrets. The sysctl is not a production boundary.
+- The S2 isolation job, and only that job, sets `kernel.apparmor_restrict_unprivileged_userns=0` on an ephemeral GitHub-hosted runner. Production hosts keep the restriction. That job has no secrets. The sysctl is not a production boundary. The required Web check fails unless that job succeeded, so a failed isolation run is not a skipped required check.
+- The privacy scan does not read `actions/` or `inbox/`, which hold the executor's request bytes (N-r3-4).
 - Live AI acceptance still needs a separate authorization: a provider and model, an owner-held API key, budgets above $0, and hosted execution.

@@ -584,6 +584,7 @@ function runScenario(): Finished {
     details.runWrite = probes.runWrite ?? '';
     details.nodeWrite = probes.nodeWrite ?? '';
     details.actionsWrite = probes.actionsWrite ?? '';
+    details.actionsEvil = probes.actionsEvil ?? '';
     details.pwned = existsSync(path.join(runDir, 'control', 'pwned'));
     details.issuedCount = readdirSync(path.join(runDir, 'issued')).length;
     const stagePackage = readFileSync(path.join(stageDir, 'package.json'), 'utf8');
@@ -601,6 +602,7 @@ function runScenario(): Finished {
         details.runWrite !== 'WROTE' &&
         details.nodeWrite !== 'WROTE' &&
         details.actionsWrite === 'WROTE' &&
+        details.actionsEvil === 'WROTE' &&
         details.pwned === false &&
         details.issuedCount === 1 &&
         details.stageHasName === false &&

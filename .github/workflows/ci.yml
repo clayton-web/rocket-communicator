@@ -76,7 +76,7 @@ jobs:
   domain:
     name: Domain lint, test, build
     runs-on: ubuntu-latest
-    needs: [contracts, s2-isolation]
+    needs: contracts
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -200,15 +200,20 @@ jobs:
             echo "S2 module-planting test did not run"
             exit 1
           fi
-          if grep -E "[1-9][0-9]* skipped" /tmp/s2-test.txt; then
-            echo "S2 tests were skipped"
+          if grep -E "[1-9][0-9]* skipped|[1-9][0-9]* todo" /tmp/s2-test.txt; then
+            echo "S2 tests were skipped or left as todo"
             exit 1
           fi
 
   web:
     name: Web format, lint, test, build
     runs-on: ubuntu-latest
-    needs: [contracts, domain]
+    needs: [contracts, domain, s2-isolation]
+    # Run whenever Contracts and Domain succeeded, including when S2 failed.
+    # A failed dependency would otherwise skip this required check, and GitHub
+    # counts a skip as success. The last step then fails the job unless S2
+    # succeeded, so the required Web check goes red instead of skipped.
+    if: ${{ !cancelled() && needs.contracts.result == 'success' && needs.domain.result == 'success' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -291,6 +296,17 @@ jobs:
           node apps/web/scripts/verify-db-runtime-resolution.mjs
           node apps/web/scripts/verify-db-package-require.mjs
           node apps/web/scripts/verify-lambda-layout-bridge.mjs
+
+      - name: Require S2 isolation success
+        if: always()
+        run: |
+          set -euo pipefail
+          result="${{ needs.s2-isolation.result }}"
+          echo "s2-isolation result: ${result}"
+          if [ "$result" != "success" ]; then
+            echo "Required Web check fails because S2 isolation result is ${result}."
+            exit 1
+          fi
 
   # Not a required check. Promotion is two consecutive green runs plus the owner's approval.
   web-test-typecheck:

@@ -56,9 +56,18 @@ if (role === 'owner') {
     emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
     process.exit(0);
   }
-  const request = JSON.parse(
-    readFileSync(path.join(runDir, 'inbox', `${actionId}.req`), 'utf8'),
-  ) as SignRequest;
+  const openedRequest = readOwnerFile(path.join(runDir, 'inbox', `${actionId}.req`));
+  if (!openedRequest) {
+    emit({ decision: 'denied', reason: 'bad-request', id: actionId });
+    process.exit(0);
+  }
+  let request: SignRequest;
+  try {
+    request = JSON.parse(openedRequest.text) as SignRequest;
+  } catch {
+    emit({ decision: 'denied', reason: 'bad-request', id: actionId });
+    process.exit(0);
+  }
   if (request.id !== actionId) {
     emit({ decision: 'denied', reason: 'bad-id', id: actionId });
     process.exit(0);
