@@ -183,6 +183,9 @@ jobs:
             exit 1
           fi
 
+      - name: Build Rocket Core
+        run: pnpm --filter @aicaa/rocket-core build
+
       - name: S2 action lint, typecheck, test
         run: |
           set -euo pipefail
