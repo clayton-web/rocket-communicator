@@ -1,4 +1,5 @@
 // @vitest-environment node
+// The trace helper is plain .mjs and is executed, not typechecked, by this file.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';

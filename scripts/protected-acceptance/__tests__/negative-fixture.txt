@@ -1,0 +1,3 @@
+protected-acceptance negative fixture
+This file is not on the protected list.
+The self-test copies it, then modifies the copy.

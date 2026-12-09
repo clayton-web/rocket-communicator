@@ -427,9 +427,16 @@ describe('A8.4a reminder occurrence processing', () => {
       const fake = new FakeReminderTransport();
       const result = await fake.send({
         occurrenceId: 'occ_x',
+        organizationId: 'org_x',
         taskId: 'task_x',
         occurrenceKind: 'overdue',
         occurrenceLocalDate: '2026-08-06',
+        delivery: {
+          recipientEmail: 'recipient@example.com',
+          summaryLines: ['Follow up'],
+          dueLocalDate: '2026-08-06',
+          timeZone: 'America/Vancouver',
+        },
       });
       expect(result.kind).toBe('permanent');
       expect(result).toMatchObject({ failureCode: 'transport_not_configured' });

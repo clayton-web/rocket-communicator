@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  asCommunicationEventId,
   asOrganizationId,
   asOwnerId,
   ownerActor,
@@ -87,7 +88,11 @@ async function seedEligible(
   await upsertCommunicationEvent(db.prisma, {
     organizationId,
     accountId,
-    message: inboxMessage({ eventId, providerMessageId, ...extras }),
+    message: inboxMessage({
+      eventId: asCommunicationEventId(eventId),
+      providerMessageId,
+      ...extras,
+    }),
   });
   await upsertTemporaryCommunicationExcerpt(db.prisma, {
     organizationId,
@@ -196,7 +201,10 @@ describe('S7 GET /api/v1/gmail/intake', () => {
     await upsertCommunicationEvent(db.prisma, {
       organizationId: ORG,
       accountId: 'acct_s7_intake',
-      message: inboxMessage({ eventId: 'evt_expired', providerMessageId: 'msg_expired' }),
+      message: inboxMessage({
+        eventId: asCommunicationEventId('evt_expired'),
+        providerMessageId: 'msg_expired',
+      }),
     });
     await upsertTemporaryCommunicationExcerpt(db.prisma, {
       organizationId: ORG,

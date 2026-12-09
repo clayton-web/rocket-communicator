@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as aicaaDb from '@aicaa/db/runtime';
 import { loadDbRuntime, resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
-// @ts-expect-error - .mjs helper has no type declarations
 import { REQUIRED_RUNTIME_EXPORTS } from '../scripts/lib/db-package-trace.mjs';
 
 const A7_PRIMITIVES = [

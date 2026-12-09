@@ -216,7 +216,7 @@ async function readSchedule(scheduleId: string) {
 }
 
 async function attemptsFor(taskId: string) {
-  return listReminderDeliveryAttemptsForTask(db.prisma, org, taskId, { limit: 50 });
+  return listReminderDeliveryAttemptsForTask(db.prisma, org, taskId);
 }
 
 async function advanceAttempts(taskId: string) {

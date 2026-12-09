@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { asOrganizationId, asOwnerId } from '@aicaa/domain';
 import HomePage from '../app/page';
 
 vi.mock('@/lib/auth/require-owner', () => ({
@@ -35,8 +36,8 @@ describe('HomePage', () => {
       },
       actor: {
         kind: 'owner',
-        ownerId: 'user-abc',
-        organizationId: 'org_test_123',
+        ownerId: asOwnerId('user-abc'),
+        organizationId: asOrganizationId('org_test_123'),
       },
       session: {
         ownerId: 'user-abc',

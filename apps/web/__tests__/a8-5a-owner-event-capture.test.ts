@@ -11,6 +11,7 @@
  *  3. The intent tells the truth about who acted, matching the audit row written beside it.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { asProcessEnv } from './helpers/process-env';
 import {
   DEFAULT_CAPABILITY_TTL_MS,
   asOrganizationId,
@@ -152,18 +153,22 @@ describe('A8.5a Owner event capture', () => {
 
   describe('the flag is opt-in by exact string', () => {
     it('enables capture only for "true"', () => {
-      expect(isOwnerEventCaptureEnabled({ ENABLE_OWNER_EVENT_CAPTURE: 'true' })).toBe(true);
+      expect(isOwnerEventCaptureEnabled(asProcessEnv({ ENABLE_OWNER_EVENT_CAPTURE: 'true' }))).toBe(
+        true,
+      );
     });
 
     it.each(['1', 'TRUE', 'True', 'yes', 'on', ' true', 'true ', '"true"', 'false', ''])(
       'leaves capture disabled for %o',
       (value) => {
-        expect(isOwnerEventCaptureEnabled({ ENABLE_OWNER_EVENT_CAPTURE: value })).toBe(false);
+        expect(
+          isOwnerEventCaptureEnabled(asProcessEnv({ ENABLE_OWNER_EVENT_CAPTURE: value })),
+        ).toBe(false);
       },
     );
 
     it('leaves capture disabled when the variable is absent', () => {
-      expect(isOwnerEventCaptureEnabled({})).toBe(false);
+      expect(isOwnerEventCaptureEnabled(asProcessEnv())).toBe(false);
     });
   });
 

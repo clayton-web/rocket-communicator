@@ -8,6 +8,8 @@ import {
   isRenderableInstant,
 } from '@/lib/presentation/datetime';
 import { deriveTaskTitle, summaryPointText } from '@/lib/presentation/task-title';
+
+type TaskSummaryPoint = Parameters<typeof summaryPointText>[0];
 import { OWNER_TASK_NOTE_DISPLAY_LIMIT, noteBoundNotice } from '@/lib/presentation/task-notes';
 import {
   assignmentLabel,
@@ -108,7 +110,13 @@ describe('Task title derivation (P1.4)', () => {
     const title = deriveTaskTitle({
       id: 'task_abcdef123456',
       summaryPoints: [
-        { kind: 'confirmed_fact', label: 'Fact', value: 'Invoice 4102 needs approval' },
+        {
+          id: 'p1',
+          kind: 'confirmed_fact',
+          label: 'Fact',
+          order: 0,
+          value: 'Invoice 4102 needs approval',
+        },
       ],
     });
 
@@ -118,7 +126,14 @@ describe('Task title derivation (P1.4)', () => {
   it('falls back to the label when a point carries no value', () => {
     const title = deriveTaskTitle({
       id: 'task_abcdef123456',
-      summaryPoints: [{ kind: 'next_action', label: 'Call the supplier back' }],
+      summaryPoints: [
+        {
+          id: 'p1',
+          kind: 'next_action',
+          label: 'Call the supplier back',
+          order: 0,
+        } as TaskSummaryPoint,
+      ],
     });
 
     expect(title).toBe('Call the supplier back');
@@ -128,8 +143,13 @@ describe('Task title derivation (P1.4)', () => {
     const title = deriveTaskTitle({
       id: 'task_abcdef123456',
       summaryPoints: [
-        { kind: 'confirmed_fact', label: '', value: '   ' },
-        { kind: 'request', label: 'Send the revised quote' },
+        { id: 'p1', kind: 'confirmed_fact', label: '', order: 0, value: '   ' },
+        {
+          id: 'p2',
+          kind: 'request',
+          label: 'Send the revised quote',
+          order: 1,
+        } as TaskSummaryPoint,
       ],
     });
 
@@ -155,7 +175,7 @@ describe('Task title derivation (P1.4)', () => {
     const long = 'x'.repeat(400);
     const title = deriveTaskTitle({
       id: 'task_abcdef123456',
-      summaryPoints: [{ kind: 'confirmed_fact', label: 'Fact', value: long }],
+      summaryPoints: [{ id: 'p1', kind: 'confirmed_fact', label: 'Fact', order: 0, value: long }],
     });
 
     expect(title).toHaveLength(120);
@@ -163,11 +183,20 @@ describe('Task title derivation (P1.4)', () => {
   });
 
   it('trims surrounding whitespace from point text', () => {
-    expect(summaryPointText({ kind: 'request', label: '  Padded  ' })).toBe('Padded');
+    expect(
+      summaryPointText({
+        id: 'p1',
+        kind: 'request',
+        label: '  Padded  ',
+        order: 0,
+      } as TaskSummaryPoint),
+    ).toBe('Padded');
   });
 
   it('falls back to the label when a point carries an empty value', () => {
-    expect(summaryPointText({ kind: 'confirmed_fact', label: 'Fact', value: '   ' })).toBe('Fact');
+    expect(
+      summaryPointText({ id: 'p1', kind: 'confirmed_fact', label: 'Fact', order: 0, value: '   ' }),
+    ).toBe('Fact');
   });
 });
 

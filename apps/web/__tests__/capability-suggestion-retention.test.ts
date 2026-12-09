@@ -192,7 +192,7 @@ describe('A6.2 capability HTTP D082 terminal retention', () => {
     await upsertCommunicationEvent(db.prisma, {
       organizationId: org,
       accountId: 'acct_cap_d082',
-      message: inboxMessage({ eventId, providerMessageId }),
+      message: inboxMessage({ eventId: asCommunicationEventId(eventId), providerMessageId }),
     });
     await upsertTemporaryCommunicationExcerpt(db.prisma, {
       organizationId: org,

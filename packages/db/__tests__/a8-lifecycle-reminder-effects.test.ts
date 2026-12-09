@@ -356,7 +356,11 @@ describe('A8 lifecycle reminder reconciliation (PGlite)', () => {
      * compare against the instant the domain actually resolved through `America/Vancouver` rather than
      * against a second guess at it.
      */
-    async function seedSuspendedWithAdvance(dueLocalDate: string, establishedAt: string) {
+    async function seedSuspendedWithAdvance(
+      dueLocalDate: string,
+      establishedAt: string,
+      timeZone: string = zone,
+    ) {
       sequence += 1;
       const taskId = `task_adv_${sequence}`;
       const scheduleId = `sched_${taskId}`;
@@ -369,14 +373,18 @@ describe('A8 lifecycle reminder reconciliation (PGlite)', () => {
       await createTask(db.prisma, org, task, task.assignment);
       await db.prisma.task.update({ where: { id: taskId }, data: { dueLocalDate: due } });
 
-      const advance = decideAdvanceReminder({ dueLocalDate: due, establishedAt });
-      const nextOverdue = selectNextOverdueOccurrence({ dueLocalDate: due, now: establishedAt });
+      const advance = decideAdvanceReminder({ dueLocalDate: due, establishedAt, timeZone });
+      const nextOverdue = selectNextOverdueOccurrence({
+        dueLocalDate: due,
+        now: establishedAt,
+        timeZone,
+      });
       await createReminderSchedule(db.prisma, {
         id: scheduleId,
         organizationId: org,
         taskId,
         dueLocalDate: due,
-        schedulingTimeZone: zone,
+        schedulingTimeZone: timeZone,
         establishedAt,
         advanceDisposition: advance.kind === 'skipped' ? 'skipped_window_elapsed' : 'scheduled',
         advanceOccurrence: {
@@ -569,15 +577,22 @@ describe('A8 lifecycle reminder reconciliation (PGlite)', () => {
     });
 
     it('skips across the fall DST transition without fixed-day arithmetic', async () => {
-      // 2026-11-01 is the fall-back day in America/Vancouver, so the local day is 25 hours long.
-      const seeded = await seedSuspendedWithAdvance('2026-11-01', '2026-10-20T12:00:00.000Z');
+      // tzdata 2026e keeps America/Vancouver at UTC−7 year-round after 2026-03-09, so
+      // 2026-11-01 is not a fall-back. Europe/London still falls back on 2026-10-25
+      // (last Sunday of October): that local day is 25 hours, and 09:00 after it is
+      // one hour later in UTC than 09:00 before it.
+      const seeded = await seedSuspendedWithAdvance(
+        '2026-10-25',
+        '2026-10-01T12:00:00.000Z',
+        'Europe/London',
+      );
 
-      const effect = await reconcile(seeded.taskId, 'open', '2026-11-03T18:00:00.000Z');
+      const effect = await reconcile(seeded.taskId, 'open', '2026-10-27T18:00:00.000Z');
 
       expect(effect?.schedule.advanceDisposition).toBe('skipped_waiting_elapsed');
-      expect(effect?.schedule.advanceOccurrenceLocalDate).toBe('2026-10-31');
-      // 09:00 PST, an hour later in UTC than the same wall clock before the transition.
-      expect(effect?.schedule.nextOverdueOccurrenceAt).toBe('2026-11-04T17:00:00.000Z');
+      expect(effect?.schedule.advanceOccurrenceLocalDate).toBe('2026-10-24');
+      // 09:00 GMT. 09:00 BST on 2026-10-24, before the transition, is 08:00 UTC.
+      expect(effect?.schedule.nextOverdueOccurrenceAt).toBe('2026-10-28T09:00:00.000Z');
     });
 
     it('records the advance skip in the derived resume audit note', async () => {

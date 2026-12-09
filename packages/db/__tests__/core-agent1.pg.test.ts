@@ -50,6 +50,28 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
     await db.coreUsageRecord.deleteMany({ where: { kind: 'ai_cost_commitment' } });
   }
 
+  it.each([
+    { candidate: 'postgresql://prisma:prisma@127.0.0.1:5432/prisma', database: 'prisma' },
+    { candidate: 'postgresql://prisma:prisma@127.0.0.1:5432/postgres', database: 'postgres' },
+    {
+      candidate: 'postgresql://prisma:prisma@127.0.0.1:5432/s1_fresh_copy',
+      database: 's1_fresh_copy',
+    },
+    { candidate: 'postgresql://prisma:prisma@127.0.0.1:5432/S1_FRESH', database: 'S1_FRESH' },
+    { candidate: 'postgresql://prisma:prisma@127.0.0.1:5432/s1_pre2', database: 's1_pre2' },
+    { candidate: 'postgresql://prisma:prisma@127.0.0.1:5432', database: 'unknown' },
+  ])('refuses to delete commitments in database $database', async ({ candidate, database }) => {
+    const previous = url;
+    url = candidate;
+    try {
+      await expect(clearCommitments()).rejects.toThrow(
+        `Refusing to delete commitments in database ${database}.`,
+      );
+    } finally {
+      url = previous;
+    }
+  });
+
   it('stops two organizations from jointly exceeding the global monthly ceiling', async () => {
     await clearCommitments();
     const left = client();

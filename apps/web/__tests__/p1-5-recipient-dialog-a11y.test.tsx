@@ -490,7 +490,12 @@ describe('Recipient dialog dismissal and focus restoration (P1.5 / D119)', () =>
   it('sends focus to the heading when success removes the trigger', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => jsonResponse(200, baseTask({ status: 'returned_to_owner' }))),
+      vi.fn(async () =>
+        jsonResponse(
+          200,
+          baseTask({ status: 'returned_to_owner' as unknown as TaskDto['status'] }),
+        ),
+      ),
     );
     renderPanel();
     await openDialog('Return to owner');

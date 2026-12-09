@@ -91,10 +91,10 @@ export function unassignedTaskFixture(taskId: string): Task {
 export function requestFingerprint(taskId: string, recipientId: string, salt = ''): string {
   return computeHandoffRequestFingerprint(
     {
-      organizationId: ORG,
+      organizationId: asOrganizationId(ORG),
       taskId: asTaskId(taskId),
       recipientId: asRecipientId(recipientId),
-      acknowledgement: `${HANDOFF_ACKNOWLEDGEMENT_V1}${salt}`,
+      acknowledgement: `${HANDOFF_ACKNOWLEDGEMENT_V1}${salt}` as typeof HANDOFF_ACKNOWLEDGEMENT_V1,
     },
     identityHandoffFingerprintHasher,
   );
@@ -162,9 +162,9 @@ type TransportSendInput = {
   message: OutboundMessage;
   correlationId?: string;
 };
-export function stubTransport(
-  impl?: (input: TransportSendInput) => Promise<GmailSendResult>,
-): HandoffTransportPort & { send: ReturnType<typeof vi.fn> } {
+export function stubTransport(impl?: (input: TransportSendInput) => Promise<GmailSendResult>): {
+  send: ReturnType<typeof vi.fn>;
+} {
   const send = vi.fn(async (input: TransportSendInput): Promise<GmailSendResult> => {
     if (impl) {
       return impl(input);
@@ -180,7 +180,7 @@ export function stubTransport(
       },
     };
   });
-  return { send } as HandoffTransportPort & { send: ReturnType<typeof vi.fn> };
+  return { send };
 }
 
 export function stubMessages(
@@ -232,7 +232,14 @@ export function buildOrchestrator(db: TestDatabase, over: Partial<HandoffOrchest
     logger,
     clock: over.clock ?? (() => new Date(NOW)),
   });
-  return { orchestrator, store, access, transport, messages, logger };
+  return {
+    orchestrator,
+    store,
+    access,
+    transport: transport as { send: ReturnType<typeof vi.fn> },
+    messages,
+    logger,
+  };
 }
 
 export async function readAttempt(db: TestDatabase, attemptId: string) {

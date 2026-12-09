@@ -500,7 +500,7 @@ describe('A8.5e near-miss flag values', () => {
     const d = deps();
     const { response } = await runOwnerNotificationWorker({
       ...d.input,
-      env: { ENABLE_REMINDER_DELIVERY: 'true' } as NodeJS.ProcessEnv,
+      env: { ENABLE_REMINDER_DELIVERY: 'true' } as unknown as NodeJS.ProcessEnv,
     });
     expect(response).toMatchObject({ captureEnabled: false, deliveryEnabled: false });
     expect(d.openDb).not.toHaveBeenCalled();
