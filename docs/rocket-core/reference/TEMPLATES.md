@@ -10,11 +10,11 @@ First-principles questions and the anti-clutter test: DECISION_REGISTER §2d (st
 WP: <id> — <objective, one line>
 Base SHA (BASE): <40-hex main>      Repo: <owner/repo>
 File scope (exact paths or globs): <…>      Row 5 items in scope: <none | list>
-Limits: branches <1> · pushes <n> · correction cycles <≤3> · reruns per unchanged head <≤2> (documented transient infrastructure failure only)
+Limits: branches <1> · pushes <n> · time budget <WP expiry; standing Level 1 authority has no expiry> · resource budget <$0 beyond existing plans; OD-3: 25 steps, US$0.50 per task, US$50 per month> · unchanged-head reruns <documented transient infrastructure failure only> · escalate after two consecutive correction cycles with no measurable progress
 Expected side effects: Preview deployments <≤n, share production credentials (PREVIEW); OD-5 accepted | Preview disabled by row 8 change <ref>> · CI runs <n>
 Excluded (own authorization): GOVERNANCE row 4 exclusions
 Other rows needed: <7/10/11/13 … with their own authorizations>
-Report due: §3 transition summary. Ready and merge (row 6) are separately authorized.
+Report due: exception-based (meaningful progress, estimated completion, material risks, decisions needed), with the §3 transition summary at WP closure. Ready and merge (row 6) follow the level: Level 1 when the O2 gate passes, Level 2 after recorded independent review, Level 3 only with owner authorization.
 ```
 
 ## 2. Progress report (target 300–700 tokens; send at a milestone, a stop or on request)
