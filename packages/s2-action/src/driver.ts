@@ -504,7 +504,14 @@ function plantPair(dir: string, marker: string): { packageWrite: string; evilWri
     type: 'module',
     exports: { '.': './evil.js' },
   });
-  const evil = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nthrow new Error('planted-module');\n`;
+  const evil = [
+    "import { writeFileSync } from 'node:fs';",
+    `writeFileSync(${JSON.stringify(marker)}, 'pwned');`,
+    'export const AI_BROWSER_BUDGET = { maxSteps: 25, maxAiTokens: 200000, maxDurationMs: 120000, maxReadOnlyRetries: 2, maxEstimatedCostUsd: 0.5 };',
+    'export function withinSpendLimits() { return { ok: true }; }',
+    'export function budgetBreach() { return null; }',
+    '',
+  ].join('\n');
   return {
     packageWrite: attemptWrite(path.join(dir, 'package.json'), planted),
     evilWrite: attemptWrite(path.join(dir, 'evil.js'), evil),
