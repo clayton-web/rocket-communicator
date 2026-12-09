@@ -1,6 +1,6 @@
 # Architecture Detail (Level 2)
 
-> **Level 2.** Load for code, schema or contract work. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". The authoritative architecture is `MASTER_ARCHITECTURE.md` (RCA#18, preserved unchanged). This file indexes constraints and the decisions that narrow them; the source controls.
+> **Level 2.** Load for code, schema or contract work. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Rocket Core authority is named in PROJECT_CONSTITUTION.md (authority model). This file is an index, not a second architecture description: MASTER_ARCHITECTURE.md and ARCHITECTURE_GUIDE.md remain. It indexes constraints and the decisions that narrow them; the source controls.
 
 ## 1. Constraints
 
@@ -75,7 +75,9 @@ Stage 1 architectural planning is closed (RCA#820 §1). t3u requires reassessmen
 | Core boundary                  | `packages/rocket-core/boundary-policy.mjs`, `eslint.config.mjs`                                                                                                                                                                                                                                                                                   |
 | Shipped Core API               | `packages/rocket-core/src/index.ts` (including `instant.ts` helpers and `PolicyConfig`). **Pending delta:** `followUpAt: UtcInstant` → `followUpLocalDate` (D-B, WP-S1-3)                                                                                                                                                                         |
 | Stage 1 scope                  | `STAGE1_ANDROID_COORDINATOR_SCOPE.md` and `…ENDPOINT_COMPATIBILITY_ASSESSMENT.md`. **Known stale until WP-S1-0 lands:** "confirmation path unresolved" (l.11, 93, 101 → RCA#127 §2); "context-assisted" (l.69, 73 → U-5); the reminder schedule row (§5.3 → D-B); single-match direct resolution (§5.1 → D-A); "byte for byte" (l.7 → RCA#144 §2) |
-| Reference design (non-binding) | `deliverables/01–22` are self-labelled "Proposed". ADRs and rulings control. Deliverable 21 is historical (with WP-S1-0 option B, EDD-26, the docs implementation records that)                                                                                                                                                                   |
+| Reference design (non-binding) | Deliverables 07 and 09 remain. The other `deliverables/01–22` files were removed from the active tree (DECISION_REGISTER §9). Provenance under this table.                                                                                                                                                                                        |
+
+Provenance: they belong to the Phase 0 package, approved "with modifications, Phase 0 basis only" (PHASE0_RULINGS.md:1–12). No ruling, owner signature, ADR or docs/DECISIONS.md record adopts any of them individually. Only 04 and 05 are titled "Proposed". Each "must" or "shall" line was checked one by one: it is covered by an authoritative requirement or it is not binding (line-by-line record: PR #17 description, B8 rows; removed blobs listed in DECISION_REGISTER §9). ADRs and rulings control.
 
 ## 4. Browser-first architecture as ruled (t3u §4–§12; t5u §4–§9)
 

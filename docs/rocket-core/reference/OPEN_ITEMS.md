@@ -1,6 +1,6 @@
 # Open Items (Level 2)
 
-> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. Pinned to main `e7496600`.
+> **Level 2.** Replaces the Phase F `OPEN_QUESTIONS.md` (archived). Load to check what is still undecided. When an item is decided, record it in DECISION_REGISTER and delete the row here. Until decided, the existing binding rule applies. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`).
 
 ## 1. Owner decisions (t5u §12; only those that need the owner)
 
@@ -45,3 +45,17 @@ Register-only records (no amendment): MASTER §26–§29 sequencing superseded w
 ## 4. Question index (Phase F Q-ids)
 
 Closed by t5u: Q-1–Q-5, Q-21 (EDD-20; matrix effective, director ruling t184u R3) · Q-6 (21) · Q-7, Q-17, Q-27 (24) · Q-8 (28) · Q-9 (22) · Q-10 (23) · Q-14 (26) · Q-20 (28) · Q-22 (07) · Q-23, Q-29, Q-37 (06, with AM-1–AM-6) · Q-24 (04) · Q-28 (25) · Q-32 (13) · Q-33, Q-39 (09) · Q-34 (17) · Q-35 (10) · Q-36 (16) · Q-38 (27) · Q-40 (05). Owner: Q-26 → OD-10, Q-41 → OD-1 (both decided, DECISION_REGISTER §2b). Open, §3: Q-0a, Q-11, Q-12 (answered above), Q-13, Q-18, Q-30 (remainder), Q-31. Q-25 decided (§3).
+
+## 5. Communicator questions moved from docs/OPEN_QUESTIONS.md
+
+This is the open-item home. `docs/OPEN_QUESTIONS.md` points here.
+
+| #   | Question                                                                                            | Blocks  | Notes                                                                |
+| --- | --------------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------- |
+| 1   | Exact primary Android dialer application (device target: Galaxy S24+ per D040)                      | A10–A11 | OEM dialer behaviour varies                                          |
+| 3   | Capability-link / production hostname and whether a custom domain is required before private deploy | A15     | A7 uses `NEXT_PUBLIC_APP_URL` (D094). Formerly tracked as #3 and #13 |
+| 12  | Tombstone / audit retention after content purge                                                     | A13     |                                                                      |
+
+## 6. Routing that this package cannot edit
+
+- **OD-ROUTE-DECISIONS.** `docs/DECISIONS.md` Notes still says Open → `OPEN_QUESTIONS.md`. This package must not edit that file. `docs/OPEN_QUESTIONS.md` is a pointer to this file. The Notes line stays until an authorized edit of `docs/DECISIONS.md`.

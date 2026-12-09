@@ -1,6 +1,6 @@
 # Authorization Procedures (Level 2)
 
-> **Level 2.** Load before rows 2 and 5–12 of GOVERNANCE_AND_SECURITY §4. Pinned to main `8bc5925`; EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (director ruling t184u R3). This file indexes existing controls; where a line differs from its source, the source governs. The pre-acceptance matrix with its full row text is archived at `audits/wp-gov-2/PHASE_F_GOVERNANCE_AND_SECURITY.md` §5 (Level 3) for history; where it is stricter than the current matrix, the current matrix governs.
+> **Level 2.** Load before rows 2 and 5–12 of GOVERNANCE_AND_SECURITY §4. Pinned to main `8bc5925`; EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (director ruling t184u R3). This file indexes existing controls; where a line differs from its source, the source governs. The pre-acceptance matrix was removed from the active tree with `audits/wp-gov-2/`. Its base blob SHA is in DECISION_REGISTER §9. Where that matrix is stricter than the current matrix, the current matrix governs.
 
 ## 1. Standing controls: full rows and sources
 

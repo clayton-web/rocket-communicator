@@ -1,6 +1,6 @@
 # Templates (Level 2)
 
-> **Level 2.** Load to write a WP authorization request, a progress report, a WP transition summary or an escalation. Phase G draft. Pinned to main `e7496600`. Templates cite standing rules by ID and do not restate them; the cited home controls. Fill every field. "n/a" needs a reason.
+> **Level 2.** Load to write a WP authorization request, a progress report, a WP transition summary or an escalation. Phase G draft. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). Templates cite standing rules by ID and do not restate them; the cited home controls. Fill every field. "n/a" needs a reason.
 
 ## 1. WP authorization (owner; rows 3–4, PS-1–PS-4)
 

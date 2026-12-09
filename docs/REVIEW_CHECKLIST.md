@@ -13,7 +13,7 @@ Use this checklist before completing any implementation milestone or merging beh
 - [ ] Change maps to exactly one authorized milestone in [MILESTONES.md](MILESTONES.md)
 - [ ] Acceptance criteria for that milestone are listed and met
 - [ ] No unrelated refactoring or drive-by feature work
-- [ ] New discoveries parked in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) or a future milestone
+- [ ] New discoveries parked in [rocket-core/reference/OPEN_ITEMS.md](rocket-core/reference/OPEN_ITEMS.md) (the open-item home; [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) points there) or a future milestone
 - [ ] Nothing outside the authorized scope was built — whether or not any document lists it as excluded; **an absent authorization is the gate, not an enumeration**
 - [ ] Plan or prompt classified Docker as 🟢 not required, 🟡 recommended, or 🔴 required
 
@@ -288,6 +288,6 @@ Procedures: [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Technical debt
 
-- [ ] New debt listed explicitly (comment plus [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) or a milestone note)
+- [ ] New debt listed explicitly (comment plus [rocket-core/reference/OPEN_ITEMS.md](rocket-core/reference/OPEN_ITEMS.md), the open-item home, or a milestone note)
 - [ ] No skipped authorization "to unblock a demo"
 - [ ] Generated clients not hand-edited without regenerating from the contract

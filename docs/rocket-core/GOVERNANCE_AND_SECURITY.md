@@ -1,6 +1,6 @@
 # Governance and Security
 
-> **Level 1 (always load).** Pinned to main `e7496600`. Director decisions EDD-n (DECISION_REGISTER §2) are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`), as ruled in t184u R3; items marked "in principle" or "proposed" keep that status. Each rule has one authoritative home; a line here is a pointer summary, and the named Level 2 file or source controls.
+> **Level 1 (always load).** Responsibility: the authorization and security controls every task loads. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). Director decisions EDD-n (DECISION_REGISTER §2) are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`), as ruled in t184u R3; items marked "in principle" or "proposed" keep that status. Each rule has one authoritative home; a line here is a pointer summary, and the named Level 2 file or source controls.
 
 ## 0. Loading and retrieval (EDD-02; Level 1 = A, Level 2 = B, Level 3 = C)
 
@@ -19,7 +19,7 @@
 | WP-S1-n work; PR review                                                                        | the Stage 1 scope docs; REVIEW_CHECKLIST                                         |
 | edit the docs themselves; doc budgets; lifecycle                                               | `reference/CONTEXT_AND_LIFECYCLE.md`                                             |
 
-**Level 3, on demand only:** `audits/wp-gov-2/`, `rulings/` verbatim files, MASTER_ARCHITECTURE, closed rulings and transcripts. Load them for a conflict, an incident, an architectural change or evidence verification. A summary never outranks its source.
+**Level 3, on demand only:** `rulings/` verbatim files, MASTER_ARCHITECTURE, and closed rulings. The transcript copies and `audits/wp-gov-2/` were removed from the active tree; paths and base blob SHAs are in DECISION_REGISTER §9. Load Level 3 for a conflict, an incident, an architectural change or evidence verification. A summary never outranks its source.
 
 ## 1. Authority
 

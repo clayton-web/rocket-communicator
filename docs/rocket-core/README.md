@@ -1,6 +1,6 @@
 # Rocket Core architecture set
 
-> Pinned to main `e7496600`. MASTER_ARCHITECTURE is the foundational authority, and the six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
+> Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). Rocket Core authority is named in [PROJECT_CONSTITUTION.md](../PROJECT_CONSTITUTION.md) (authority model). The six operating masters are PROJECT_STATE, GOVERNANCE_AND_SECURITY, ARCHITECTURE_GUIDE, ACTIVE_DEVELOPMENT_PLAN, PRODUCT_ROADMAP and DECISION_REGISTER.
 
 **Governing documents, in order:**
 
@@ -14,7 +14,7 @@
 
 - **Level 1, every task:** [PROJECT_STATE.md](PROJECT_STATE.md), [GOVERNANCE_AND_SECURITY.md](GOVERNANCE_AND_SECURITY.md), [ARCHITECTURE_GUIDE.md](ARCHITECTURE_GUIDE.md). Load triggers: GOVERNANCE_AND_SECURITY §0.
 - **Level 2, by trigger:** [ACTIVE_DEVELOPMENT_PLAN.md](ACTIVE_DEVELOPMENT_PLAN.md), [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md), [DECISION_REGISTER.md](DECISION_REGISTER.md), [reference/](reference/), [strategy/](strategy/).
-- **Level 3, on demand:** [audits/wp-gov-2/](audits/wp-gov-2/) (formatted once on add; originals hashed off-repo), [rulings/](rulings/) verbatim files and [rulings/transcript/](rulings/transcript/) (byte copies), this folder's historical records.
+- **Level 3, on demand:** [rulings/](rulings/) verbatim files, MASTER_ARCHITECTURE, and this folder's other historical records. The transcript copies and the `audits/wp-gov-2/` set were removed from the active tree. Paths and base blob SHAs: DECISION_REGISTER §9.
 - The governing documents below are unchanged.
 
 ## Phase status (historical)
@@ -57,36 +57,18 @@ Component treatments, from master document §48:
 
 ## Deliverables (master document §48)
 
-| #   | Document                                                                                             |
-| --- | ---------------------------------------------------------------------------------------------------- |
-| 1   | [deliverables/01-revised-system-architecture.md](deliverables/01-revised-system-architecture.md)     |
-| 2   | [deliverables/02-capability-matrix.md](deliverables/02-capability-matrix.md)                         |
-| 3   | [deliverables/03-repository-inventory.md](deliverables/03-repository-inventory.md)                   |
-| 4   | [deliverables/04-service-and-module-boundaries.md](deliverables/04-service-and-module-boundaries.md) |
-| 5   | [deliverables/05-database-entities.md](deliverables/05-database-entities.md)                         |
-| 6   | [deliverables/06-source-of-truth.md](deliverables/06-source-of-truth.md)                             |
-| 7   | [deliverables/07-capability-contracts.md](deliverables/07-capability-contracts.md)                   |
-| 8   | [deliverables/08-ai-versus-software.md](deliverables/08-ai-versus-software.md)                       |
-| 9   | [deliverables/09-memory.md](deliverables/09-memory.md)                                               |
-| 10  | [deliverables/10-permissions-autonomy.md](deliverables/10-permissions-autonomy.md)                   |
-| 11  | [deliverables/11-workflow-recovery.md](deliverables/11-workflow-recovery.md)                         |
-| 12  | [deliverables/12-reminders-notifications.md](deliverables/12-reminders-notifications.md)             |
-| 13  | [deliverables/13-android-pwa.md](deliverables/13-android-pwa.md)                                     |
-| 14  | [deliverables/14-security-privacy.md](deliverables/14-security-privacy.md)                           |
-| 15  | [deliverables/15-multi-tenancy.md](deliverables/15-multi-tenancy.md)                                 |
-| 16  | [deliverables/16-production-safeguards.md](deliverables/16-production-safeguards.md)                 |
-| 17  | [deliverables/17-phased-plan.md](deliverables/17-phased-plan.md)                                     |
-| 18  | [deliverables/18-acceptance-criteria.md](deliverables/18-acceptance-criteria.md)                     |
-| 19  | [deliverables/19-testing-strategy.md](deliverables/19-testing-strategy.md)                           |
-| 20  | [deliverables/20-complexity-dependencies.md](deliverables/20-complexity-dependencies.md)             |
-| 21  | [deliverables/21-outstanding-decisions.md](deliverables/21-outstanding-decisions.md)                 |
-| 22  | [deliverables/22-risks-assumptions-limitations.md](deliverables/22-risks-assumptions-limitations.md) |
+Deliverables 07 and 09 remain active. The other deliverables were removed from the active tree. Each removed path and its blob SHA at base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f` is in DECISION_REGISTER §9.
+
+| #   | Document                                                                           |
+| --- | ---------------------------------------------------------------------------------- |
+| 7   | [deliverables/07-capability-contracts.md](deliverables/07-capability-contracts.md) |
+| 9   | [deliverables/09-memory.md](deliverables/09-memory.md)                             |
 
 Current-state verification of the five findings in §47: [47-current-state-verification.md](47-current-state-verification.md).
 
 Decision log: [decisions/README.md](decisions/README.md). Matrix: [adr/ADR-DECISION-MATRIX.md](adr/ADR-DECISION-MATRIX.md).
 
-Phase 0 plan (0A–0I and the 25 exit criteria): [deliverables/17-phased-plan.md](deliverables/17-phased-plan.md).
+The Phase 0 plan file `deliverables/17-phased-plan.md` was removed from the active tree (DECISION_REGISTER §9). The phase table in this README is historical.
 
 Still open: [reference/OPEN_ITEMS.md](reference/OPEN_ITEMS.md) ([OPEN-DECISIONS.md](OPEN-DECISIONS.md) redirects there).
 

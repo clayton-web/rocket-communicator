@@ -24,7 +24,7 @@ The data model distinguishes a recorded follow-up from a scheduled, deliverable 
 
 ## Recommended approach
 
-Alternative 2, narrowed by D8. A recorded follow-up is not a `TaskReminderSchedule` row and is not described as a delivery. Details of the existing engines remain in [deliverable 12](../deliverables/12-reminders-notifications.md).
+Alternative 2, narrowed by D8. A recorded follow-up is not a `TaskReminderSchedule` row and is not described as a delivery. Details of the existing engines are in [ARCHITECTURE.md](../../ARCHITECTURE.md) and [WORKFLOWS.md](../../WORKFLOWS.md) §10a. The former deliverable 12 was removed from the active tree; its base blob SHA is in [DECISION_REGISTER.md](../DECISION_REGISTER.md) §9.
 
 ## Rationale
 

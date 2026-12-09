@@ -1,6 +1,6 @@
 # 9. Memory capture, validation, and retrieval
 
-> Pinned to main `e7496600`. The learning section below is strategic direction. It does not change the proposed contract that follows, and it is not effective learning policy.
+> Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). The learning section below is strategic direction. It does not change the proposed contract that follows, and it is not effective learning policy.
 
 §12–§15. ADR-006. ADR-007.
 

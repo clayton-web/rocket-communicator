@@ -1,6 +1,6 @@
 # Product Roadmap
 
-> **Level 2.** Load for roadmap or workflow-design work. Pinned to main `e7496600`. EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Restates owner strategy by reference; authorizes nothing (t3u §20, t5u §16). PSS dispositions: DECISION_REGISTER §3.
+> **Level 2.** Responsibility: strategic sequence; it authorizes nothing. Load for roadmap or workflow-design work. Resolve `main` with `git rev-parse main` (WP-S2REC-ABC base `21fe5a6b3c95ac2d0199c2a4e5b3c2664d9af26f`). EDD-n rulings are repository-effective from the WP-GOV-2-IMPL merge (PR #9, `8bc5925`; director ruling t184u R3), except items marked "in principle" or "proposed". Restates owner strategy by reference; authorizes nothing (t3u §20, t5u §16). PSS dispositions: DECISION_REGISTER §3.
 
 ## 1. Product roles
 
