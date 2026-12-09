@@ -40,6 +40,10 @@ const server = createServer(
         );
         return;
       }
+      if (request === 'bad-framing') {
+        socket.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        return;
+      }
       const cookie = request.headers.get('cookie') ?? '';
       const contentType = request.headers.get('content-type') ?? '';
       const logPath = path.join(runDir, 'fixture.log');

@@ -4,6 +4,8 @@ import path from 'node:path';
 const SKIP_DIRS = new Set([
   'control',
   'executor',
+  'actions',
+  'inbox',
   'private',
   'owner',
   'certs',

@@ -20,5 +20,12 @@ export const COOKIE_V1 = 'sid=s2-secret-cookie-v1';
 export const COOKIE_V2 = 'sid=s2-secret-cookie-v2';
 export const FORM_TEXT = 's2-form';
 
+/** Action ids are random 16 hex characters. Paths are built from them. */
+export const ACTION_ID_PATTERN = /^[0-9a-f]{16}$/;
+
+export function isActionId(value: string): boolean {
+  return ACTION_ID_PATTERN.test(value);
+}
+
 export const ACTION_TTL_MS = 120_000;
 export const EXPIRY_TTL_MS = 400;

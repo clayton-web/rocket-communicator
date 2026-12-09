@@ -19,10 +19,13 @@ The gate replays exact body bytes for any content type. It does not rebuild HTML
 - The gate is namespace uid 0 with no capabilities. That uid is the host user, who owns the subordinate id range and can mint any role's files. The host user is the trust boundary.
 - Isolation is between the role uids, not between every process that shares the executor uid.
 - The owner is simulated. The harness generates the key and the owner role signs the prepared request. It is not a human approval channel, and it does not show the raw body.
-- The driver jail still contains the system libraries and the node binary, read-only, because the process has to start. It does not contain `/run`, the host `/tmp`, or `/opt/sand-managed`.
+- The driver jail bind-mounts the system libraries, `/lib64` when present, and the node binary read-only, because the process has to start. `/run`, the host `/tmp`, `/var/tmp`, `/dev/shm` and `/opt/sand-managed` are empty tmpfs mounts. The old root is unmounted. The jail's `/proc` is the holder's pid namespace with `hidepid=2`.
+- The runtime lives on a private tmpfs with its own `package.json` and is not writable by the executor. The run directory is mode `0711` under a non-listable temp parent, because subordinate ids cannot traverse `/home/runner`. Only `actions`, `inbox`, `executor` and `control` are writable inside the jail.
 - `ip_forward` cannot be cleared inside this user namespace and stays 1. The driver has no route beyond the gate veth, and the fixture has no IP address.
 - History, usage, and the verdict live in a mode `0700` directory in the run folder. Nothing is written to Postgres.
 - There is no sampling file-descriptor monitor. `classifyWritePath` is what a monitor would use so a `/tmp` or `/var/tmp` bind is judged by its backing path. The harness itself does not shadow-mount the host `/tmp`.
-- Verification matches fixture effects to gate forwards and to digests the authorizer issued. It does not re-read the upstream site outside this fixture.
-- The GitHub Actions job sets `kernel.apparmor_restrict_unprivileged_userns=0` on the ephemeral runner so unprivileged user namespaces can start. That does not change the repository or GitHub settings. It needs the owner's sign-off.
+- Verification matches fixture effects to gate forwards and to digests the authorizer issued. It does not re-read a site outside this fixture.
+- The CA and fixture private keys stay on disk for the run. The privacy scan skips `control/`, `executor/`, `actions/` and `inbox/`. The cycle tests do not pass an evidence root, so a security stop in one test does not stop the later tests.
+- The CI driver is a Node TLS client in the jail, not Chrome.
+- The S2 isolation job, and only that job, sets `kernel.apparmor_restrict_unprivileged_userns=0` on an ephemeral GitHub-hosted runner. Production hosts keep the restriction. That job has no secrets. The sysctl is not a production boundary.
 - Live AI acceptance still needs a separate authorization: a provider and model, an owner-held API key, budgets above $0, and hosted execution.

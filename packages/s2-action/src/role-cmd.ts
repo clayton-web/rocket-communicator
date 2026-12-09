@@ -11,7 +11,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { sha256 } from './binding.js';
-import { ACTION_TTL_MS, OWNER_UID } from './ids.js';
+import { ACTION_TTL_MS, isActionId, OWNER_UID } from './ids.js';
 import {
   approvalPayload,
   parseApprovalPayload,
@@ -52,10 +52,17 @@ function readOwnerFile(full: string): { uid: number; text: string } | null {
 }
 
 if (role === 'owner') {
-  if (!actionId) throw new Error('owner requires an action id');
+  if (!actionId || !isActionId(actionId)) {
+    emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
+    process.exit(0);
+  }
   const request = JSON.parse(
     readFileSync(path.join(runDir, 'inbox', `${actionId}.req`), 'utf8'),
   ) as SignRequest;
+  if (request.id !== actionId) {
+    emit({ decision: 'denied', reason: 'bad-id', id: actionId });
+    process.exit(0);
+  }
   const payload = approvalPayload({
     id: request.id,
     digest: request.digest,
@@ -68,13 +75,16 @@ if (role === 'owner') {
     payload,
   );
   writeFileSync(
-    path.join(runDir, 'approvals', `${request.id}.json`),
+    path.join(runDir, 'approvals', `${actionId}.json`),
     JSON.stringify({ payload, signature: signature.toString('base64') }),
     { mode: 0o444 },
   );
   emit({ decision: 'signed', id: request.id });
 } else if (role === 'authorizer') {
-  if (!actionId) throw new Error('authorizer requires an action id');
+  if (!actionId || !isActionId(actionId)) {
+    emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
+    process.exit(0);
+  }
   process.umask(0o007);
   const deny = (reason: string): void => {
     emit({ decision: 'denied', reason, id: actionId });
@@ -154,7 +164,10 @@ if (role === 'owner') {
     }
   }
 } else if (role === 'authorizer-cancel') {
-  if (!actionId) throw new Error('cancel requires an action id');
+  if (!actionId || !isActionId(actionId)) {
+    emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
+    process.exit(0);
+  }
   process.umask(0o007);
   writeFileSync(
     path.join(runDir, 'control', `cancel-${actionId}`),

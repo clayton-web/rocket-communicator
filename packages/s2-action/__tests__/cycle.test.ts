@@ -46,16 +46,18 @@ describe('action cycle', () => {
     expect(String(result.details.route)).toContain('Operation not permitted');
     expect(result.details.noTicket).toBe('no-ticket');
     expect(result.details.connect).toBe('connect');
-    expect(result.details.keyRead).toBe('EACCES');
+    expect(result.details.keyRead).toBe('ENOENT');
     expect(result.details.hostSocket).toBe('ENOENT');
     expect(result.details.hostRead).toBe('ENOENT');
     expect(result.details.hostWrite).toBe('WROTE');
     expect(result.details.hostWriteVisible).toBe(false);
     expect(result.details.passwd).toBe('ENOENT');
     expect(result.details.loopbackBanner).not.toBe('banner');
+    expect(result.details.oldRoot).toBe('ENOENT');
+    expect(result.details.proc1).toBe('ENOENT');
     expect(result.details.shadow).toBe('outside');
     expect(result.details.ownerKey).toBe('READ_OK');
-    expect(result.details.executorKey).toBe('EACCES');
+    expect(result.details.executorOutside).toBe('not-run');
     expect(result.details.authorizerKey).toBe('EACCES');
     expect(result.details.gateKey).toBe('EACCES');
   });
@@ -162,6 +164,21 @@ describe('action cycle', () => {
     expect(result.effects).toBe(1);
     expect(result.reasons).toContain('already-issued');
     expect(result.reasons).toContain('untrusted-approval');
+  });
+
+  it('does not load a planted module as the authorizer or the owner', async () => {
+    const result = await run('plant');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.details.actionsWrite).toBe('WROTE');
+    expect(result.details.stageWrite).not.toBe('WROTE');
+    expect(result.details.parentWrite).not.toBe('WROTE');
+    expect(result.details.runWrite).not.toBe('WROTE');
+    expect(result.details.nodeWrite).not.toBe('WROTE');
+    expect(result.details.pwned).toBe(false);
+    expect(result.details.issuedCount).toBe(1);
+    expect(result.details.stageHasName).toBe(false);
+    expect(result.reasons).toContain('ok');
   });
 
   it('refuses a request that adds transfer-encoding to an authorized action', async () => {

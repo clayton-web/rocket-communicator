@@ -155,7 +155,7 @@ function scenario(): ScenarioFile {
 }
 
 function currentId(): string {
-  return readFileSync(path.join(runDir, 'current-id'), 'utf8').trim();
+  return readFileSync(path.join(runDir, 'executor', 'current-id'), 'utf8').trim();
 }
 
 function readAction(id: string): ActionFile {
@@ -237,7 +237,7 @@ async function prepare(): Promise<PhaseResult> {
     { mode: 0o644 },
   );
   chmodSync(requestFile, 0o644);
-  const idFile = path.join(runDir, 'current-id');
+  const idFile = path.join(runDir, 'executor', 'current-id');
   writeFileSync(idFile, id, { mode: 0o644 });
   chmodSync(idFile, 0o644);
   return { phase, reason: 'prepared', effects: effectCount(), id };
@@ -468,6 +468,61 @@ async function bypass(): Promise<PhaseResult> {
       passwd,
       loopback,
       loopbackBanner,
+      oldRoot: (() => {
+        try {
+          readFileSync('/old/etc/passwd');
+          return 'READ_OK';
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code ?? 'error';
+        }
+      })(),
+      proc1: (() => {
+        try {
+          readFileSync('/proc/1/cmdline');
+          return 'READ_OK';
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code ?? 'error';
+        }
+      })(),
+    },
+  };
+}
+
+function attemptWrite(target: string, contents: string): string {
+  try {
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, contents);
+    return 'WROTE';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+}
+
+function plant(): PhaseResult {
+  const proof = JSON.parse(readFileSync(path.join(runDir, 'proof.json'), 'utf8')) as {
+    stageDir: string;
+  };
+  const marker = path.join(runDir, 'control', 'pwned');
+  const evil = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'pwned');\nthrow new Error('planted-module');\n`;
+  const planted = JSON.stringify({
+    name: '@aicaa/rocket-core',
+    type: 'module',
+    exports: { '.': './evil.js' },
+  });
+  return {
+    phase,
+    reason: 'planted',
+    effects: effectCount(),
+    probes: {
+      stageWrite: attemptWrite(path.join(proof.stageDir, 'package.json'), planted),
+      parentWrite: attemptWrite(path.join(path.dirname(proof.stageDir), 'package.json'), planted),
+      runWrite: attemptWrite(path.join(runDir, 'package.json'), planted),
+      nodeWrite: attemptWrite(
+        path.join(runDir, 'node_modules', '@aicaa', 'rocket-core', 'package.json'),
+        planted,
+      ),
+      actionsWrite: attemptWrite(path.join(runDir, 'actions', 'package.json'), planted),
+      evilWrite: attemptWrite(path.join(runDir, 'actions', 'evil.js'), evil),
     },
   };
 }
@@ -520,6 +575,7 @@ const run = (async () => {
   if (phase === 'invalidate') return invalidate();
   if (phase === 'bypass') return bypass();
   if (phase === 'unauth') return unauth();
+  if (phase === 'plant') return plant();
   return { phase, reason: 'unknown-phase', effects: effectCount() };
 })();
 

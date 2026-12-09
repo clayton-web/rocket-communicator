@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { actionDigest } from './binding.js';
+import { actionDigest, hostFromUrl } from './binding.js';
 import { FORWARDED_HEADERS, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
 import { serializeRequest, tryParseRequest } from './http-message.js';
@@ -79,7 +79,7 @@ function loadControls(): ControlRecord[] {
     } catch {
       continue;
     }
-    if (!parsed.id) continue;
+    if (typeof parsed.id !== 'string') continue;
     records.push({
       kind,
       uid: opened.uid,
@@ -93,9 +93,10 @@ function loadControls(): ControlRecord[] {
   return records;
 }
 
-function forwardedHeaders(headers: Map<string, string>): Array<[string, string]> {
-  const kept: Array<[string, string]> = [];
+function forwardedHeaders(headers: Map<string, string>, url: string): Array<[string, string]> {
+  const kept: Array<[string, string]> = [['host', hostFromUrl(url)]];
   for (const name of FORWARDED_HEADERS) {
+    if (name === 'host') continue;
     const value = headers.get(name);
     if (value !== undefined) kept.push([name, value]);
   }
@@ -142,6 +143,11 @@ const server = createServer(
         refuse(socket, 'too-large');
         return;
       }
+      if (request === 'bad-framing') {
+        log({ decision: 'refuse', reason: 'header-rejected' });
+        refuse(socket, 'header-rejected');
+        return;
+      }
       if (request.method === 'CONNECT') {
         log({ decision: 'refuse', reason: 'connect' });
         refuse(socket, 'connect');
@@ -161,7 +167,7 @@ const server = createServer(
         const payload = serializeRequest({
           method: request.method,
           target: request.target,
-          headers: forwardedHeaders(request.headers),
+          headers: forwardedHeaders(request.headers, `${GATE_ORIGIN}${request.target}`),
           body: request.body,
         });
         log({ decision: 'allow-get', path: request.target });
@@ -214,7 +220,7 @@ const server = createServer(
       const payload = serializeRequest({
         method: request.method,
         target: request.target,
-        headers: forwardedHeaders(request.headers),
+        headers: forwardedHeaders(request.headers, url),
         body: request.body,
       });
       forward(socket, payload, () => {

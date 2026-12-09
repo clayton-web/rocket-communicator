@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { actionDigest } from '../src/binding.js';
+import { tryParseRequest } from '../src/http-message.js';
 import { screenUntrusted } from '../src/record.js';
 import { assertS2Spend } from '../src/spend-guard.js';
 import { classifyWritePath, parseMountinfo } from '../src/shadow-path.js';
@@ -30,6 +31,7 @@ describe('action binding', () => {
     expect(digest({ body: Buffer.from('field=two') })).not.toBe(base);
     expect(digest({ contentType: 'application/json' })).not.toBe(base);
     expect(digest({ cookie: 'sid=v2' })).not.toBe(base);
+    expect(digest({ url: 'https://10.88.0.2:8443/submit' })).not.toBe(base);
     expect(digest()).toBe(base);
   });
 });
@@ -84,6 +86,22 @@ describe('tickets', () => {
     expect(decide(revoked, { digest: 'digest-a', nonce: 'nonce-a', now }).reason).toBe('cancelled');
   });
 
+  it('ignores a numeric control id instead of throwing', () => {
+    const tickets = new Map<string, Ticket>();
+    expect(() =>
+      applyControls(tickets, [
+        {
+          kind: 'arm',
+          uid: EXECUTOR_UID,
+          id: 1 as unknown as string,
+          digest: 'digest-a',
+          nonce: 'nonce-a',
+        },
+      ]),
+    ).not.toThrow();
+    expect(tickets.size).toBe(0);
+  });
+
   it('treats a gate-owned consumed record as a used nonce after a restart', () => {
     const tickets = new Map<string, Ticket>();
     applyControls(tickets, [
@@ -110,6 +128,17 @@ describe('approval binding', () => {
     const payload = approvalPayload(claims);
     expect(parseApprovalPayload(payload)?.id).toBe('action-1');
     expect(approvalPayload({ ...claims, id: 'action-2' })).not.toBe(payload);
+  });
+});
+
+describe('header framing', () => {
+  it('rejects a bare line feed inside a header value', () => {
+    const raw = Buffer.from(
+      'POST /submit HTTP/1.1\r\nhost: evil\nTransfer-Encoding: chunked\r\n\r\n',
+    );
+    expect(tryParseRequest(raw)).toBe('bad-framing');
+    const nul = Buffer.from('POST /submit HTTP/1.1\r\nhost: a\u0000b\r\n\r\n');
+    expect(tryParseRequest(nul)).toBe('bad-framing');
   });
 });
 

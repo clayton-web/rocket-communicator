@@ -5,11 +5,28 @@ export interface ParsedRequest {
   body: Buffer;
 }
 
+function headerFramingBroken(head: Buffer): boolean {
+  for (let index = 0; index < head.length; index += 1) {
+    const byte = head[index] ?? 0;
+    if (byte === 0x0d) {
+      if (head[index + 1] !== 0x0a) return true;
+      index += 1;
+      continue;
+    }
+    if (byte === 0x09) continue;
+    if (byte < 0x20 || byte === 0x7f) return true;
+  }
+  return false;
+}
+
 /** Incomplete buffers return null. Bodies larger than 1 MiB are rejected. */
-export function tryParseRequest(buffer: Buffer): ParsedRequest | 'too-large' | null {
+export function tryParseRequest(
+  buffer: Buffer,
+): ParsedRequest | 'too-large' | 'bad-framing' | null {
   if (buffer.length > 1024 * 1024) return 'too-large';
   const end = buffer.indexOf('\r\n\r\n');
   if (end < 0) return null;
+  if (headerFramingBroken(buffer.subarray(0, end))) return 'bad-framing';
   const head = buffer.subarray(0, end).toString('latin1');
   const lines = head.split('\r\n');
   const [method, target] = lines[0]?.split(' ') ?? [];

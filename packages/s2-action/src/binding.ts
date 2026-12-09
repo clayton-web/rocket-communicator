@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
-export const BINDING_VERSION = 'S2-ACTION-V1';
+export const BINDING_VERSION = 'S2-ACTION-V2';
+
+/** Host the gate will forward. It comes from the approved URL, not a client Host header. */
+export function hostFromUrl(url: string): string {
+  return new URL(url).host;
+}
 
 export function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
@@ -14,6 +19,7 @@ export function sha256(value: string | Buffer): string {
 export function actionDigestFromHashes(input: {
   readonly method: string;
   readonly url: string;
+  readonly host: string;
   readonly bodySha256: string;
   readonly contentType: string;
   readonly cookieSha256: string;
@@ -23,6 +29,7 @@ export function actionDigestFromHashes(input: {
       BINDING_VERSION,
       input.method,
       input.url,
+      input.host,
       input.bodySha256,
       input.contentType.trim(),
       input.cookieSha256,
@@ -43,6 +50,7 @@ export function actionDigest(input: {
     digest: actionDigestFromHashes({
       method: input.method,
       url: input.url,
+      host: hostFromUrl(input.url),
       bodySha256,
       contentType: input.contentType,
       cookieSha256,

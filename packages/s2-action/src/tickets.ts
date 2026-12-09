@@ -44,11 +44,12 @@ export function applyControls(
   tickets: Map<string, Ticket>,
   records: readonly ControlRecord[],
 ): number {
-  const ordered = [...records].sort(
+  const readable = records.filter((record) => typeof record.id === 'string');
+  const ordered = [...readable].sort(
     (left, right) =>
       KIND_ORDER[left.kind] - KIND_ORDER[right.kind] || left.id.localeCompare(right.id),
   );
-  let ignored = 0;
+  let ignored = records.length - readable.length;
   for (const record of ordered) {
     if (record.kind === 'issue') {
       if (record.uid !== AUTHORIZER_UID || !record.digest || record.expiresAt === undefined) {
