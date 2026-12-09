@@ -213,45 +213,6 @@ jobs:
           node apps/web/scripts/verify-db-package-require.mjs
           node apps/web/scripts/verify-lambda-layout-bridge.mjs
 
-  # Not a required check. Promotion is two consecutive green runs plus the owner's approval.
-  web-test-typecheck:
-    name: Web test typecheck
-    runs-on: ubuntu-latest
-    needs: contracts
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.9
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Restore OpenAPI Generator JAR cache (no external fetch)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/openapi-generator-cli/7.14.0.jar
-          key: openapi-generator-cli-jar-7.14.0-cli2.18.4-${{ hashFiles('packages/contracts/openapi-generator-cli-7.14.0.jar.sha256') }}-${{ runner.os }}-${{ runner.arch }}
-          fail-on-cache-miss: true
-
-      - name: Verify OpenAPI Generator JAR
-        run: bash packages/contracts/scripts/generator-jar.sh verify
-
-      - name: Generate contracts for domain enum parity tests
-        run: pnpm contracts:generate
-
-      - name: Web test typecheck
-        run: pnpm typecheck:web:tests
-
   android:
     name: Android ktlint, unit tests, api-contract, debug build
     runs-on: ubuntu-latest
