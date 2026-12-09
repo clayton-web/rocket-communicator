@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { asOrganizationId, asOwnerId } from '@aicaa/domain';
 
 vi.mock('@/lib/owner/require-owner-page', () => ({
   requireOwnerPage: vi.fn(),
@@ -63,7 +64,11 @@ describe('A8.6a Attention page', () => {
     cleanup();
     vi.mocked(requireOwnerPage).mockResolvedValue({
       user: { id: 'owner_1' } as never,
-      actor: { kind: 'owner', ownerId: 'owner_1', organizationId: 'org_1' },
+      actor: {
+        kind: 'owner',
+        ownerId: asOwnerId('owner_1'),
+        organizationId: asOrganizationId('org_1'),
+      },
       session: {
         ownerId: 'owner_1',
         organizationId: 'org_1',

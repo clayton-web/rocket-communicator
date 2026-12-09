@@ -213,6 +213,45 @@ jobs:
           node apps/web/scripts/verify-db-package-require.mjs
           node apps/web/scripts/verify-lambda-layout-bridge.mjs
 
+  # Not a required check. Promotion is two consecutive green runs plus the owner's approval.
+  web-test-typecheck:
+    name: Web test typecheck
+    runs-on: ubuntu-latest
+    needs: contracts
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore OpenAPI Generator JAR cache (no external fetch)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/openapi-generator-cli/7.14.0.jar
+          key: openapi-generator-cli-jar-7.14.0-cli2.18.4-${{ hashFiles('packages/contracts/openapi-generator-cli-7.14.0.jar.sha256') }}-${{ runner.os }}-${{ runner.arch }}
+          fail-on-cache-miss: true
+
+      - name: Verify OpenAPI Generator JAR
+        run: bash packages/contracts/scripts/generator-jar.sh verify
+
+      - name: Generate contracts for domain enum parity tests
+        run: pnpm contracts:generate
+
+      - name: Web test typecheck
+        run: pnpm typecheck:web:tests
+
   android:
     name: Android ktlint, unit tests, api-contract, debug build
     runs-on: ubuntu-latest
@@ -287,3 +326,220 @@ jobs:
       - name: Android debug build
         working-directory: apps/android
         run: ./gradlew assembleDebug --no-daemon
+
+  # C1a. Not a required check. Credentials below are ephemeral placeholders for the
+  # service container only — not repository secrets, and not a production database.
+  db:
+    name: DB tests (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: prisma
+          POSTGRES_PASSWORD: prisma
+          POSTGRES_DB: prisma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prisma -d prisma"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build domain and db packages
+        run: |
+          pnpm build:domain
+          pnpm build:db
+
+      - name: DB tests
+        run: pnpm test:db
+
+  ai:
+    name: AI tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build domain package
+        run: pnpm build:domain
+
+      - name: AI tests
+        run: pnpm test:ai
+
+  docs-decisions:
+    name: Decision register verify and harness tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Verify decision register
+        run: pnpm docs:decisions:verify
+
+      - name: Decision harness tests
+        run: pnpm docs:decisions:test
+
+      - name: Protected acceptance check
+        run: |
+          node scripts/protected-acceptance/check-protected-acceptance.mjs
+          node scripts/protected-acceptance/check-protected-acceptance.mjs --self-test
+          node --test scripts/protected-acceptance/__tests__/check-protected-acceptance.test.mjs
+
+  # C1c. Not a required check.
+  #
+  # Skip mechanisms this job turns off:
+  # - `*.pg.test.ts` calls `describe.skip` / `describe.skipIf` unless
+  #   AICAA_PG_CONCURRENCY_URL is a loopback URL. The ordinary web and db jobs
+  #   leave it unset, so those suites record skips.
+  # - Chromium suites in apps/web/__tests__/core catch Playwright
+  #   "Executable doesn't exist" and call `ctx.skip`. CI never installed Chromium.
+  pg-and-chromium:
+    name: PostgreSQL concurrency and Chromium
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: prisma
+          POSTGRES_PASSWORD: prisma
+          POSTGRES_DB: prisma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prisma -d prisma"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      AICAA_LOCAL_DATABASE_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public
+      AICAA_PG_CONCURRENCY_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public
+      NEXT_PUBLIC_SUPABASE_URL: https://example.invalid
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: test-anon-key
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      OWNER_WORKSPACE_DOMAIN: example.com
+      OWNER_ORGANIZATION_ID: org_ci_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages the suites import
+        run: |
+          pnpm build:domain
+          pnpm build:ai
+          pnpm --filter @aicaa/rocket-core build
+          pnpm build:db
+
+      - name: Apply migrations on the PostgreSQL 17 service
+        run: pnpm db:migrate:local
+
+      - name: Create the spend-suite database
+        run: |
+          container="$(docker ps --filter ancestor=postgres:17 --format '{{.ID}}' | head -n 1)"
+          test -n "$container"
+          docker exec -e PGPASSWORD=prisma "$container" \
+            psql -U prisma -d prisma -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE s1_fresh OWNER prisma;"
+          AICAA_LOCAL_DATABASE_URL="postgresql://prisma:prisma@127.0.0.1:5432/s1_fresh?schema=public" \
+            pnpm db:migrate:local
+
+      - name: Install Chromium
+        run: pnpm --filter @aicaa/web exec playwright install --with-deps chromium
+
+      - name: DB spend concurrency suite
+        env:
+          AICAA_PG_CONCURRENCY_URL: postgresql://prisma:prisma@127.0.0.1:5432/s1_fresh?schema=public
+        run: |
+          pnpm --filter @aicaa/db exec vitest run \
+            __tests__/core-agent1.pg.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/db-spend.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/db-spend.json
+
+      - name: DB PostgreSQL concurrency suites
+        run: |
+          pnpm --filter @aicaa/db exec vitest run \
+            __tests__/a8-4a-occurrence-concurrency.pg.test.ts \
+            __tests__/a8-5a-owner-notification.pg.test.ts \
+            __tests__/a8-5b-notification-concurrency.pg.test.ts \
+            __tests__/a8-5d-producer-concurrency.pg.test.ts \
+            __tests__/a8-6c-missed-notification-read.pg.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/db-pg.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/db-pg.json
+
+      - name: Web PostgreSQL concurrency suites
+        run: |
+          pnpm --filter @aicaa/web exec vitest run \
+            __tests__/owner-reminder-concurrency.pg.test.ts \
+            __tests__/reminder-advance-waiting-skip.pg.test.ts \
+            __tests__/reminder-worker-concurrency.pg.test.ts \
+            __tests__/a8-5e-worker-concurrency.pg.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/web-pg.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/web-pg.json
+
+      - name: Chromium suites
+        run: |
+          pnpm --filter @aicaa/web exec vitest run \
+            __tests__/core/ai-chromium-continuation.test.ts \
+            __tests__/core/ai-loop-chromium.test.ts \
+            __tests__/core/playwright-adapter.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/chromium.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/chromium.json

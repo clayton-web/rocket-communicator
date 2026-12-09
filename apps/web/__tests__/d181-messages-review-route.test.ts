@@ -39,6 +39,7 @@ import {
   upsertTemporaryCommunicationExcerpt,
 } from '@aicaa/db';
 import {
+  asCommunicationEventId,
   asOrganizationId,
   asOwnerId,
   ownerActor,
@@ -550,7 +551,10 @@ describe('D181 POST /api/v1/messages/reviews', () => {
     await upsertCommunicationEvent(db.prisma, {
       organizationId: ORG,
       accountId: 'acct_d181_review',
-      message: inboxMessage({ eventId: 'evt_d181_gmail', providerMessageId: 'msg_d181_gmail' }),
+      message: inboxMessage({
+        eventId: asCommunicationEventId('evt_d181_gmail'),
+        providerMessageId: 'msg_d181_gmail',
+      }),
     });
     await upsertTemporaryCommunicationExcerpt(db.prisma, {
       organizationId: ORG,

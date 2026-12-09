@@ -124,7 +124,7 @@ describe('A8.5c transport: destination resolution', () => {
   });
 
   it('resolves the destination fresh for every notification, caching nothing', async () => {
-    let current = MAILBOX_A;
+    let current: { readonly email: string } = MAILBOX_A;
     const authorize = vi.fn(async () => ({
       state: 'available' as const,
       mailbox: current,

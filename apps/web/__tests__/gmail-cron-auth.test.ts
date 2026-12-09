@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { asProcessEnv } from './helpers/process-env';
 import {
   authorizeCronRequest,
   getCronSecretFromEnv,
@@ -21,9 +22,9 @@ function requestWithAuth(header: string | null | undefined, extra?: HeadersInit)
 
 describe('A5.5 cron auth', () => {
   it('reads CRON_SECRET and rejects empty/missing', () => {
-    expect(getCronSecretFromEnv({ CRON_SECRET: SECRET })).toBe(SECRET);
-    expect(getCronSecretFromEnv({ CRON_SECRET: '' })).toBeNull();
-    expect(getCronSecretFromEnv({})).toBeNull();
+    expect(getCronSecretFromEnv(asProcessEnv({ CRON_SECRET: SECRET }))).toBe(SECRET);
+    expect(getCronSecretFromEnv(asProcessEnv({ CRON_SECRET: '' }))).toBeNull();
+    expect(getCronSecretFromEnv(asProcessEnv())).toBeNull();
   });
 
   it('compares equal secrets in constant-time helper', () => {
@@ -33,14 +34,15 @@ describe('A5.5 cron auth', () => {
   });
 
   it('accepts a valid Bearer secret', () => {
-    const result = authorizeCronRequest(requestWithAuth(`Bearer ${SECRET}`), {
-      CRON_SECRET: SECRET,
-    });
+    const result = authorizeCronRequest(
+      requestWithAuth(`Bearer ${SECRET}`),
+      asProcessEnv({ CRON_SECRET: SECRET }),
+    );
     expect(result).toEqual({ ok: true });
   });
 
   it('returns 500 when CRON_SECRET is not configured', () => {
-    const result = authorizeCronRequest(requestWithAuth(`Bearer ${SECRET}`), {});
+    const result = authorizeCronRequest(requestWithAuth(`Bearer ${SECRET}`), asProcessEnv());
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.status).toBe(500);
@@ -50,7 +52,10 @@ describe('A5.5 cron auth', () => {
   });
 
   it('rejects missing Authorization', () => {
-    const result = authorizeCronRequest(requestWithAuth(null), { CRON_SECRET: SECRET });
+    const result = authorizeCronRequest(
+      requestWithAuth(null),
+      asProcessEnv({ CRON_SECRET: SECRET }),
+    );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.status).toBe(401);
@@ -59,19 +64,28 @@ describe('A5.5 cron auth', () => {
   });
 
   it('rejects malformed Authorization and wrong scheme', () => {
-    expect(authorizeCronRequest(requestWithAuth('Bearer'), { CRON_SECRET: SECRET }).ok).toBe(false);
     expect(
-      authorizeCronRequest(requestWithAuth(`Basic ${SECRET}`), { CRON_SECRET: SECRET }).ok,
+      authorizeCronRequest(requestWithAuth('Bearer'), asProcessEnv({ CRON_SECRET: SECRET })).ok,
     ).toBe(false);
     expect(
-      authorizeCronRequest(requestWithAuth(`bearer ${SECRET}`), { CRON_SECRET: SECRET }).ok,
+      authorizeCronRequest(
+        requestWithAuth(`Basic ${SECRET}`),
+        asProcessEnv({ CRON_SECRET: SECRET }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      authorizeCronRequest(
+        requestWithAuth(`bearer ${SECRET}`),
+        asProcessEnv({ CRON_SECRET: SECRET }),
+      ).ok,
     ).toBe(false);
   });
 
   it('rejects wrong secret without echoing it', () => {
-    const result = authorizeCronRequest(requestWithAuth('Bearer totally-wrong-secret-value'), {
-      CRON_SECRET: SECRET,
-    });
+    const result = authorizeCronRequest(
+      requestWithAuth('Bearer totally-wrong-secret-value'),
+      asProcessEnv({ CRON_SECRET: SECRET }),
+    );
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.status).toBe(401);
@@ -82,7 +96,10 @@ describe('A5.5 cron auth', () => {
   });
 
   it('rejects empty bearer token', () => {
-    const result = authorizeCronRequest(requestWithAuth('Bearer  '), { CRON_SECRET: SECRET });
+    const result = authorizeCronRequest(
+      requestWithAuth('Bearer  '),
+      asProcessEnv({ CRON_SECRET: SECRET }),
+    );
     expect(result.ok).toBe(false);
   });
 });

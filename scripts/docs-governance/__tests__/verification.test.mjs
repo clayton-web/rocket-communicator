@@ -16,6 +16,7 @@ import { runVerification } from '../lib/verify.mjs';
 import { scanTextForCitations } from '../lib/checks/citations.mjs';
 import { splitTableRow } from '../lib/markdown-table.mjs';
 import { BASELINE_PATH, REGISTER_PATH, REPO_ROOT } from '../paths.mjs';
+import { assertRegisterIdentityFile } from './register-census.mjs';
 
 const FIXTURES = path.join(import.meta.dirname, 'fixtures');
 const fixture = (name) => readFileSync(path.join(FIXTURES, name), 'utf8');
@@ -508,7 +509,10 @@ test('the live fully converted register verifies with no hard failure', () => {
     [],
   );
   assert.deepEqual(result.representations, ['heading']);
-  assert.equal(result.records.length, 181);
+  assert.deepEqual(
+    result.records.map((record) => record.id),
+    assertRegisterIdentityFile(REGISTER_PATH).expected,
+  );
   assert.equal(result.ordering.state, 'converted');
 });
 
@@ -730,5 +734,5 @@ test('the live register verifies green against the committed frozen baseline', (
     [],
   );
   assert.equal(result.classifications.identical, 165);
-  assert.equal(result.highestAssignedId, 'D181');
+  assert.equal(result.highestAssignedId, assertRegisterIdentityFile(REGISTER_PATH).highestId);
 });

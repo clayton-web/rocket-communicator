@@ -15,6 +15,7 @@
     "test:contracts": "pnpm --filter @aicaa/contracts test",
     "test:db": "pnpm --filter @aicaa/db test",
     "test:ai": "pnpm --filter @aicaa/ai test",
+    "typecheck:web:tests": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/ai build && pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/db build && pnpm --filter @aicaa/web exec tsc -p tsconfig.tests.json --noEmit --pretty false",
     "build": "pnpm build:domain && pnpm build:ai && pnpm build:db && pnpm build:web",
     "build:vercel": "pnpm build:domain && pnpm build:ai && pnpm build:db && pnpm --filter @aicaa/web build",
     "build:web": "pnpm --filter @aicaa/web build",
@@ -41,6 +42,7 @@
     "docs:decisions:verify": "node scripts/docs-governance/verify-decisions.mjs",
     "docs:decisions:baseline": "node scripts/docs-governance/build-baseline.mjs",
     "docs:decisions:test": "node --test \"scripts/docs-governance/__tests__/*.test.mjs\"",
+    "verify:prepush": "node scripts/ci/verify-prepush.mjs",
     "verify": "pnpm format:check && pnpm lint && pnpm contracts:validate && pnpm contracts:generate && pnpm contracts:check-drift && pnpm test && pnpm build:web && pnpm build:domain && pnpm android:ktlint && pnpm android:test && pnpm android:api-contract && pnpm android:assemble"
   },
   "devDependencies": {

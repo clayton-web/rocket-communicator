@@ -217,7 +217,7 @@ describe('Recipient connectivity feedback', () => {
           createdAt: '2026-07-14T19:00:00.000Z',
           attribution: { kind: 'recipient', recipientId: 'rcp_conn' },
         },
-      ] as TaskDto['notes'],
+      ] as unknown as TaskDto['notes'],
     });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, saved)));
     renderPanel();

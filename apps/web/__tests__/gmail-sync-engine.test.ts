@@ -7,6 +7,7 @@ import {
   getCommunicationEventByProviderMessageId,
   getTemporaryCommunicationExcerptByEventId,
   persistGmailConnectionTransaction,
+  type DbClient,
 } from '@aicaa/db';
 import * as aicaaDb from '@aicaa/db/runtime';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
@@ -177,6 +178,8 @@ describe('A5.4 Gmail sync engine', () => {
 
   it('initial sync seeds history via getProfile only and creates zero events', async () => {
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(async () => ({ historyId: '5000' })),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -206,6 +209,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '1100',
@@ -256,6 +261,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '8100',
@@ -329,6 +336,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '8300',
@@ -380,6 +389,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '8500',
@@ -440,6 +451,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi
         .fn()
@@ -496,6 +509,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi
         .fn()
@@ -551,6 +566,8 @@ describe('A5.4 Gmail sync engine', () => {
     const overlongMessageId = `msg_${'x'.repeat(260)}`;
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '3100',
@@ -585,6 +602,8 @@ describe('A5.4 Gmail sync engine', () => {
     const pageTokenCalls: Array<string | undefined> = [];
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async ({ pageToken }) => {
         const pageIndex = pageTokenCalls.length;
@@ -635,6 +654,8 @@ describe('A5.4 Gmail sync engine', () => {
     // First page: 49 unique messages (under 50). Second page: 2 messages would exceed remaining 1.
     const firstPageIds = Array.from({ length: 49 }, (_, i) => `msg_budget_${i}`);
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async ({ pageToken }) => {
         if (!pageToken) {
@@ -689,6 +710,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const firstClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '5100',
@@ -717,6 +740,8 @@ describe('A5.4 Gmail sync engine', () => {
     expect(afterFirst?.purgedAt).toBeNull();
 
     const secondClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '5200',
@@ -758,6 +783,8 @@ describe('A5.4 Gmail sync engine', () => {
 
     const messageId = 'msg_archive_reentry';
     const ingestClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '7100',
@@ -783,6 +810,8 @@ describe('A5.4 Gmail sync engine', () => {
     const originalPurgeAt = afterIngest!.purgeAt;
 
     const archiveClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '7200',
@@ -808,6 +837,8 @@ describe('A5.4 Gmail sync engine', () => {
     expect(afterArchive?.purgeAt).toBe(originalPurgeAt);
 
     const reentryClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '7300',
@@ -850,6 +881,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => {
         throw new GmailSyncError('invalid_history');
@@ -877,6 +910,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -918,6 +953,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(async () => ({ historyId: '9900' })),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -978,6 +1015,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -1013,6 +1052,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(async () => {
         throw new GmailSyncError('network_failure');
       }),
@@ -1053,6 +1094,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const reseedClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(async () => ({ historyId: '9900' })),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -1065,6 +1108,8 @@ describe('A5.4 Gmail sync engine', () => {
     expect(reseeded.run.historyIdAfter).toBe('9900');
 
     const incrementalClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(async () => ({
         historyId: '9950',
@@ -1101,6 +1146,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -1132,6 +1179,8 @@ describe('A5.4 Gmail sync engine', () => {
     expect(lock.acquired).toBe(true);
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(),
       listHistory: vi.fn(),
       getMessage: vi.fn(),
@@ -1154,6 +1203,8 @@ describe('A5.4 Gmail sync engine', () => {
     });
 
     const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
       getProfile: vi.fn(async () => {
         await gate;
         return { historyId: '9000' };
@@ -1193,6 +1244,8 @@ describe('A5.4 Gmail sync engine', () => {
 
     function incrementalClient(messageId: string): GmailApiClient {
       return {
+        getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+        sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
         getProfile: vi.fn(),
         listHistory: vi.fn(async () => ({
           historyId: '5100',
@@ -1494,11 +1547,8 @@ describe('A5.4 Gmail sync engine', () => {
         leakyPrismaMessage,
       ].join(' ');
 
-      function failingTransactionDb(
-        input: { db: unknown },
-        run: () => Promise<never>,
-      ): typeof input.db {
-        return { $transaction: run } as typeof input.db;
+      function failingTransactionDb(_input: { db: unknown }, run: () => Promise<never>): DbClient {
+        return { $transaction: run } as unknown as DbClient;
       }
 
       it('emits prismaTransactionDurationMs for a delayed interactive $transaction rejection', async () => {

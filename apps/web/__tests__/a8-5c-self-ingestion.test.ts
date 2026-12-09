@@ -127,6 +127,8 @@ async function sync(messages: ReturnType<typeof message>[]) {
   });
 
   const gmailClient: GmailApiClient = {
+    getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+    sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
     getProfile: vi.fn(),
     listHistory: vi.fn(async () => ({
       historyId: '1100',

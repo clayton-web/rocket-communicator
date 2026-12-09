@@ -37,6 +37,7 @@ import {
   upsertTemporaryCommunicationExcerpt,
 } from '@aicaa/db';
 import {
+  asCommunicationEventId,
   asOrganizationId,
   asOwnerId,
   ownerActor,
@@ -174,7 +175,7 @@ async function seedEligible(input: {
     organizationId: input.organizationId,
     accountId: input.accountId,
     message: inboxMessage({
-      eventId: input.eventId,
+      eventId: asCommunicationEventId(input.eventId),
       providerMessageId: input.providerMessageId,
       ...input.extras,
     }),

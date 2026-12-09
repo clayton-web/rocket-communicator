@@ -251,14 +251,14 @@ describe('Recipient capability application services (Phase 4D)', () => {
       ...baseCmd(created.task.id, token, version),
       body: 'Recipient note',
     });
-    expect(noted.task.notes.some((n) => n.body === 'Recipient note')).toBe(true);
+    expect(noted.task.notes!.some((n) => n.body === 'Recipient note')).toBe(true);
     version = noted.task.version;
 
     const clarified = await requestCapabilityClarification({
       ...baseCmd(created.task.id, token, version),
       message: 'Need more info',
     });
-    expect(clarified.task.notes.some((n) => n.body === 'Need more info')).toBe(true);
+    expect(clarified.task.notes!.some((n) => n.body === 'Need more info')).toBe(true);
     version = clarified.task.version;
 
     const completed = await completeCapabilityTask({
@@ -345,7 +345,7 @@ describe('Recipient capability application services (Phase 4D)', () => {
     });
 
     expect(result.task.assignment).toBeUndefined();
-    expect(result.task.notes.some((n) => n.body === 'Done on my side')).toBe(true);
+    expect(result.task.notes!.some((n) => n.body === 'Done on my side')).toBe(true);
     expect(result.audit.action).toBe('return_task_to_owner');
 
     const cap = await getCapabilityById(db.prisma, org, issued.capability.id);

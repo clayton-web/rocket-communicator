@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AuthConfigError, getAuthConfig, getPublicAuthConfig } from '@/lib/auth/config';
+import { getAuthConfig, getPublicAuthConfig } from '@/lib/auth/config';
+import { AuthConfigError } from '@/lib/auth/errors';
 
 const ORIGINAL_ENV = { ...process.env };
 const configSourcePath = path.join(

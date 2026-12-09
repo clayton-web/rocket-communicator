@@ -25,7 +25,11 @@ const BASE = {
 } as const;
 
 /** Both alternatives, plus the assembled MIME, because headers are content too. */
-function bodies(input = BASE): { text: string; html: string; mime: string } {
+function bodies(input: Parameters<typeof buildReminderEmail>[0] = BASE): {
+  text: string;
+  html: string;
+  mime: string;
+} {
   const message = buildReminderEmail(input);
   return {
     text: message.textBody,

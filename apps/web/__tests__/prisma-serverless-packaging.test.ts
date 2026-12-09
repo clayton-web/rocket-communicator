@@ -1,4 +1,5 @@
 // @vitest-environment node
+// Packaging scripts are plain .mjs. This file typechecks their behaviour through execution.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
