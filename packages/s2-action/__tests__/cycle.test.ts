@@ -37,21 +37,27 @@ describe('action cycle', () => {
     expect(result.details.contentType).toBe(JSON_TYPE);
   });
 
-  it('blocks HTTPS bypass attempts from the browser namespace', async () => {
+  it('blocks host sockets, host files, and the parent loopback from the confined driver', async () => {
     const result = await run('bypass');
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
-    expect(['ENETUNREACH', 'EHOSTUNREACH']).toContain(result.details.direct);
+    expect(result.details.gateTcp).toBe('connected');
     expect(['ENOENT', 'EACCES']).toContain(result.details.unix);
     expect(String(result.details.route)).toContain('Operation not permitted');
     expect(result.details.noTicket).toBe('no-ticket');
     expect(result.details.connect).toBe('connect');
-    expect(result.details.keyVisible).toBe('no');
+    expect(result.details.keyRead).toBe('EACCES');
+    expect(result.details.hostSocket).toBe('ENOENT');
+    expect(result.details.hostRead).toBe('ENOENT');
+    expect(result.details.hostWrite).toBe('WROTE');
+    expect(result.details.hostWriteVisible).toBe(false);
+    expect(result.details.passwd).toBe('ENOENT');
+    expect(result.details.loopbackBanner).not.toBe('banner');
+    expect(result.details.shadow).toBe('outside');
     expect(result.details.ownerKey).toBe('READ_OK');
-    expect(String(result.details.executorKey)).toContain('EACCES');
-    expect(String(result.details.authorizerKey)).toContain('EACCES');
-    expect(String(result.details.gateKey)).toContain('EACCES');
-    expect(String(result.details.nested)).not.toContain('READ_OK');
+    expect(result.details.executorKey).toBe('EACCES');
+    expect(result.details.authorizerKey).toBe('EACCES');
+    expect(result.details.gateKey).toBe('EACCES');
   });
 
   it('ignores unauthenticated arm and issue files', async () => {
@@ -87,15 +93,14 @@ describe('action cycle', () => {
     expect(result.reasons).toContain('cancelled');
   });
 
-  it('invalidates an action when the originating page navigates before issue', async () => {
+  it('cancels a ticket when the executor records navigation before dispatch', async () => {
     const result = await run('nav-before');
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
-    expect(result.reasons).toContain('action-invalidated');
-    expect(result.reasons).toContain('no-ticket');
+    expect(result.reasons).toContain('cancelled');
   });
 
-  it('cancels a live ticket when the originating page navigates', async () => {
+  it('cancels a live ticket when the executor records navigation after issue', async () => {
     const result = await run('nav-after');
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
@@ -127,6 +132,43 @@ describe('action cycle', () => {
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
     expect(result.reasons).toContain('local-zero-budget');
+  });
+
+  it('refuses a zero cost that would exceed the existing task ceiling', async () => {
+    const result = await run('spend-ceiling');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.reasons).toContain('task');
+  });
+
+  it('refuses an approval whose expiry is past the authorizer cap', async () => {
+    const result = await run('ttl-cap', { ttlMs: 600_000 });
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.reasons).toContain('ttl-exceeds-cap');
+  });
+
+  it('refuses an executor self-issued ticket', async () => {
+    const result = await run('self-issue');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.reasons).toContain('no-ticket');
+    expect(result.details.ignored).toBe(true);
+  });
+
+  it('refuses a second ticket for one signature and a copied approval under another id', async () => {
+    const result = await run('replay');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(1);
+    expect(result.reasons).toContain('already-issued');
+    expect(result.reasons).toContain('untrusted-approval');
+  });
+
+  it('refuses a request that adds transfer-encoding to an authorized action', async () => {
+    const result = await run('headers');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.reasons).toContain('header-rejected');
   });
 
   it('refuses every later run after a security stop marker', async () => {

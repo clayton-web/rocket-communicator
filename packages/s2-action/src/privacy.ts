@@ -1,7 +1,15 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-const SKIP_DIRS = new Set(['control', 'executor', 'private', 'owner', 'certs', 'node_modules']);
+const SKIP_DIRS = new Set([
+  'control',
+  'executor',
+  'private',
+  'owner',
+  'certs',
+  'node_modules',
+  'stage',
+]);
 
 function skipFile(relative: string): boolean {
   const parts = relative.split(path.sep);

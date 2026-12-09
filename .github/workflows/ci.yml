@@ -126,6 +126,11 @@ jobs:
       - name: Rocket Core build
         run: pnpm --filter @aicaa/rocket-core build
 
+      # Ephemeral GitHub runner only. Current ubuntu-latest images set
+      # kernel.apparmor_restrict_unprivileged_userns=1, which blocks the
+      # unprivileged user namespaces these tests use. This does not change the
+      # repository, GitHub settings, or any other job. The owner needs to sign
+      # off on this runner exception before the pull request merges.
       - name: Allow unprivileged user namespaces for S2 action tests
         run: |
           if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -426,7 +431,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: pnpm
 
       - name: Verify decision register
         run: pnpm docs:decisions:verify

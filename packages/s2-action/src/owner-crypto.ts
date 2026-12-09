@@ -1,7 +1,39 @@
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 
-export function approvalPayload(digest: string, expiresAt: number, cost: string): string {
-  return `S2-OWNER-V1\n${digest}\n${expiresAt}\n${cost}\n`;
+export interface ApprovalClaims {
+  readonly id: string;
+  readonly digest: string;
+  readonly expiresAt: number;
+  readonly cost: string;
+  readonly approvalNonce: string;
+}
+
+/** The signed message. The action id and an owner-chosen nonce make it single-use. */
+export function approvalPayload(claims: ApprovalClaims): string {
+  return [
+    'S2-OWNER-V2',
+    claims.id,
+    claims.digest,
+    String(claims.expiresAt),
+    claims.cost,
+    claims.approvalNonce,
+    '',
+  ].join('\n');
+}
+
+export function parseApprovalPayload(payload: string): ApprovalClaims | null {
+  const lines = payload.split('\n');
+  if (lines[0] !== 'S2-OWNER-V2' || lines.length < 7) return null;
+  const expiresAt = Number(lines[3]);
+  if (!Number.isInteger(expiresAt)) return null;
+  if (!lines[1] || !lines[2] || !lines[4] || !lines[5]) return null;
+  return {
+    id: lines[1],
+    digest: lines[2],
+    expiresAt,
+    cost: lines[4],
+    approvalNonce: lines[5],
+  };
 }
 
 export function signApproval(privateKeyPem: string, payload: string): Buffer {

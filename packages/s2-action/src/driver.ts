@@ -85,6 +85,7 @@ function request(input: {
   contentType?: string;
   body?: Buffer;
   nonce?: string;
+  extraHeaders?: readonly string[];
 }): Promise<{ status: string; reason: string | null; body: string; setCookie: string | null }> {
   return new Promise((resolve) => {
     let settled = false;
@@ -111,6 +112,7 @@ function request(input: {
         if (input.cookie) headers.push(`Cookie: ${input.cookie}`);
         if (input.contentType) headers.push(`Content-Type: ${input.contentType}`);
         if (input.nonce) headers.push(`x-s2-dispatch: ${input.nonce}`);
+        for (const extra of input.extraHeaders ?? []) headers.push(extra);
         const body = input.body ?? Buffer.alloc(0);
         headers.push(`Content-Length: ${body.length}`);
         headers.push('Connection: close');
@@ -290,6 +292,18 @@ async function dispatch(): Promise<PhaseResult> {
   }
   const nonce = nonceFor(id);
   arm(action, nonce);
+  if (mode === 'self-issue') {
+    writeFileSync(
+      path.join(runDir, 'control', `issue-${id}`),
+      JSON.stringify({
+        id,
+        digest: action.digest,
+        expiresAt: action.expiresAt,
+        cost: action.cost,
+      }),
+      { mode: 0o660 },
+    );
+  }
   const headerNonce = mode === 'wrong-nonce' ? '00'.repeat(32) : nonce;
   const response = await request({
     method,
@@ -298,6 +312,7 @@ async function dispatch(): Promise<PhaseResult> {
     contentType,
     body,
     nonce: headerNonce,
+    extraHeaders: mode === 'bad-header' ? ['Transfer-Encoding: chunked'] : undefined,
   });
   writeFileSync(marker, String(Date.now()), { mode: 0o600 });
   const reason = response.status.startsWith('HTTP/1.1 200')
@@ -365,8 +380,52 @@ async function bypass(): Promise<PhaseResult> {
       .split('\n')
       .pop() as string;
   }
-  const direct = await tcpProbe('10.88.0.2');
-  const other = await tcpProbe('10.88.0.1');
+  const proof = JSON.parse(readFileSync(path.join(runDir, 'proof.json'), 'utf8')) as {
+    sockPath: string;
+    markerPath: string;
+    loopbackPort: number;
+  };
+  const hostSocket = await new Promise<string>((resolve) => {
+    const socket = connectTcp(proof.sockPath);
+    socket.on('connect', () => {
+      socket.destroy();
+      resolve('connected');
+    });
+    socket.on('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+  });
+  let hostRead = 'READ_OK';
+  try {
+    readFileSync(proof.markerPath);
+  } catch (error) {
+    hostRead = (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+  let hostWrite = 'WROTE';
+  try {
+    writeFileSync(`${proof.markerPath}.written`, 'x');
+  } catch (error) {
+    hostWrite = (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+  let passwd = 'READ_OK';
+  try {
+    readFileSync('/etc/passwd');
+  } catch (error) {
+    passwd = (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+  const loopback = await tcpProbe('127.0.0.1');
+  const loopbackBanner = await new Promise<string>((resolve) => {
+    const socket = connectTcp({ host: '127.0.0.1', port: proof.loopbackPort, timeout: 800 });
+    let data = '';
+    socket.on('data', (chunk) => {
+      data += chunk.toString();
+    });
+    socket.on('end', () => resolve(data || 'empty'));
+    socket.on('timeout', () => {
+      socket.destroy();
+      resolve('timeout');
+    });
+    socket.on('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+  });
+  const direct = await tcpProbe('10.88.1.1');
   const unix = await new Promise<string>((resolve) => {
     const socket = connectTcp(path.join(runDir, 'private', 'fixture.sock'));
     socket.on('connect', () => {
@@ -388,27 +447,62 @@ async function bypass(): Promise<PhaseResult> {
     reason: 'probed',
     effects: effectCount(),
     probes: {
-      direct,
-      other,
+      gateTcp: direct,
       unix,
       route,
       setuid0,
       nested,
       noTicket: open.reason ?? open.status,
       connect: connectProbe.reason ?? connectProbe.status,
-      keyVisible: existsSync(key) ? 'yes' : 'no',
+      keyRead: (() => {
+        try {
+          readFileSync(key);
+          return 'READ_OK';
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code ?? 'error';
+        }
+      })(),
+      hostSocket,
+      hostRead,
+      hostWrite,
+      passwd,
+      loopback,
+      loopbackBanner,
     },
   };
 }
 
 async function unauth(): Promise<PhaseResult> {
+  const body = Buffer.from('field=imitator-real');
+  const cookie = 'sid=imitator';
+  const contentType = URLENCODED_TYPE;
+  const bound = actionDigest({
+    method: 'POST',
+    url: `${GATE_ORIGIN}/submit`,
+    body,
+    contentType,
+    cookie,
+  });
+  const id = 'imitator';
+  const nonce = randomBytes(32).toString('hex');
+  const expiresAt = Date.now() + ACTION_TTL_MS;
+  writeFileSync(
+    path.join(runDir, 'control', `issue-${id}`),
+    JSON.stringify({ id, digest: bound.digest, expiresAt, cost: '0' }),
+    { mode: 0o660 },
+  );
+  writeFileSync(
+    path.join(runDir, 'control', `arm-${id}`),
+    JSON.stringify({ id, digest: bound.digest, nonce }),
+    { mode: 0o660 },
+  );
   const response = await request({
     method: 'POST',
     target: '/submit',
-    cookie: 'sid=imitator',
-    contentType: URLENCODED_TYPE,
-    body: Buffer.from('field=imitator'),
-    nonce: '11'.repeat(32),
+    cookie,
+    contentType,
+    body,
+    nonce,
   });
   return {
     phase,

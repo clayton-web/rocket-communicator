@@ -205,7 +205,7 @@ export async function launchScenario(
     child.kill('SIGKILL');
     return fail(scenario, `timed out\n${stderr.slice(-2000)}`);
   }
-  const resultPath = path.join(runDir, 'result.json');
+  const resultPath = path.join(runDir, 'verdict', 'result.json');
   if (!existsSync(resultPath))
     return fail(scenario, `no result\n${stderr.slice(-2000)}\n${stdout.slice(-2000)}`);
   const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;

@@ -1,7 +1,11 @@
 import { spawnSync, spawn, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
+  appendFileSync,
   chmodSync,
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -12,6 +16,8 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './binding.js';
+import { AUTHORIZER_UID, OWNER_UID } from './ids.js';
+import { classifyWritePath, parseMountinfo } from './shadow-path.js';
 import { COOKIE_V2, URLENCODED_BODY, JSON_BODY, COOKIE_V1, WORKFLOW_ID } from './ids.js';
 import { writeStop } from './stop.js';
 import { privacyViolations } from './privacy.js';
@@ -42,11 +48,16 @@ let ownerKeyText = '';
 const distDir = path.dirname(fileURLToPath(import.meta.url));
 const children: ChildProcess[] = [];
 let browserPid = 0;
+let stageDir = '';
+let taskUsd = '0';
+let proof: { sockPath: string; markerPath: string; loopbackPort: number } | null = null;
 
 function fail(error: unknown): void {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  mkdirSync(path.join(runDir, 'verdict'), { recursive: true });
+  chmodSync(path.join(runDir, 'verdict'), 0o700);
   writeFileSync(
-    path.join(runDir, 'result.json'),
+    path.join(runDir, 'verdict', 'result.json'),
     JSON.stringify({
       scenario,
       ok: false,
@@ -100,7 +111,7 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
       String(uid),
       '--',
       process.execPath,
-      path.join(distDir, 'driver.js'),
+      path.join(stageDir, 'driver.js'),
       runDir,
       phase,
       mode,
@@ -121,7 +132,7 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
   return parsed;
 }
 
-function role(name: string, uid: number): RoleResult {
+function role(name: string, uid: number, id = ''): RoleResult {
   const result = spawnSync(
     'setpriv',
     [
@@ -132,11 +143,20 @@ function role(name: string, uid: number): RoleResult {
       '--bounding-set=-all',
       '--ambient-caps=-all',
       process.execPath,
-      path.join(distDir, 'role-cmd.js'),
+      path.join(stageDir, 'role-cmd.js'),
       name,
       runDir,
+      id,
     ],
-    { encoding: 'utf8' },
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        S2_TASK_USD: taskUsd,
+        S2_ORG_USD: '0',
+        S2_GLOBAL_USD: '0',
+      },
+    },
   );
   const line = result.stdout
     .split('\n')
@@ -169,11 +189,150 @@ function readAttempt(file: string, uid: number): string {
   return 'failed';
 }
 
+function stageRuntime(): void {
+  stageDir = path.join(runDir, 'stage');
+  mkdirSync(path.join(stageDir, 'node_modules', '@aicaa', 'rocket-core'), { recursive: true });
+  for (const name of readdirSync(distDir)) {
+    if (!name.endsWith('.js')) continue;
+    copyFileSync(path.join(distDir, name), path.join(stageDir, name));
+  }
+  const core = path.resolve(distDir, '../../rocket-core');
+  cpSync(
+    path.join(core, 'dist'),
+    path.join(stageDir, 'node_modules', '@aicaa', 'rocket-core', 'dist'),
+    {
+      recursive: true,
+    },
+  );
+  copyFileSync(
+    path.join(core, 'package.json'),
+    path.join(stageDir, 'node_modules', '@aicaa', 'rocket-core', 'package.json'),
+  );
+  command('chmod', ['-R', 'a+rX', stageDir]);
+}
+
+function startProof(): void {
+  const id = randomBytes(4).toString('hex');
+  const sockPath = `/tmp/s2-host-${id}.sock`;
+  const markerPath = `/tmp/s2-host-${id}.txt`;
+  writeFileSync(markerPath, 'host-marker', { mode: 0o644 });
+  const proofPath = path.join(runDir, 'proof.json');
+  const helperLog = path.join(runDir, 'proof-helper.err');
+  const helper = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const net=require('net');const fs=require('fs');
+const ignore=(s)=>{s.on('error',()=>{})};
+const unix=net.createServer((s)=>{ignore(s);s.end('sock')});
+unix.listen(${JSON.stringify(sockPath)},()=>{try{fs.chmodSync(${JSON.stringify(sockPath)},0o666)}catch(e){console.error('chmod',e)}
+const tcp=net.createServer((s)=>{ignore(s);s.end('banner')});
+tcp.listen(0,'127.0.0.1',()=>{const port=tcp.address().port;
+const c=net.connect(port,'127.0.0.1',()=>{c.end();
+fs.writeFileSync(${JSON.stringify(proofPath)},JSON.stringify({sockPath:${JSON.stringify(sockPath)},markerPath:${JSON.stringify(markerPath)},loopbackPort:port,self:'ok'}));});
+c.on('error',(e)=>{console.error('self',e.code);process.exit(1);});
+});});`,
+    ],
+    { stdio: ['ignore', 'ignore', openSync(helperLog, 'w')] },
+  );
+  children.push(helper);
+  const started = Date.now();
+  while (!existsSync(proofPath)) {
+    if (Date.now() - started > 3000) throw new Error('proof listener did not start');
+    sleepMs(20);
+  }
+  proof = JSON.parse(readFileSync(proofPath, 'utf8')) as NonNullable<typeof proof>;
+  const unixCheck = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `const net=require('net');const s=net.connect(${JSON.stringify(sockPath)},()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));`,
+    ],
+    { encoding: 'utf8' },
+  );
+  if (unixCheck.status !== 0) throw new Error('parent could not connect to the host proof socket');
+  const tcpCheck = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `const net=require('net');const s=net.connect(${proof.loopbackPort},'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',(e)=>{console.error(e.code);process.exit(1)});`,
+    ],
+    { encoding: 'utf8' },
+  );
+  if (tcpCheck.status !== 0) {
+    throw new Error(
+      `parent could not connect to loopback proof: ${tcpCheck.stderr || tcpCheck.stdout}`,
+    );
+  }
+}
+
+function confineBrowser(): void {
+  const script = path.join(runDir, 'confine.sh');
+  const nodeDir = path.dirname(process.execPath);
+  const rootfs = `/tmp/s2-rootfs-${randomBytes(4).toString('hex')}`;
+  writeFileSync(
+    script,
+    `#!/bin/bash
+set -e
+RF=${JSON.stringify(rootfs)}
+rm -rf "$RF"
+mkdir -p "$RF"
+mount --bind "$RF" "$RF"
+mkdir -p "$RF"/{usr,lib,bin,proc,tmp,run,var/tmp,dev/shm,opt/sand-managed,dev,old}
+NODEDIR=${JSON.stringify(nodeDir)}
+mkdir -p "$RF$NODEDIR"
+mount --bind "$NODEDIR" "$RF$NODEDIR"
+mount --bind /usr "$RF/usr"
+mount --bind /lib "$RF/lib"
+if [ -d /lib64 ]; then mkdir -p "$RF/lib64"; mount --bind /lib64 "$RF/lib64"; fi
+mount --bind /bin "$RF/bin"
+if [ -d /sbin ]; then mkdir -p "$RF/sbin"; mount --bind /sbin "$RF/sbin"; fi
+touch "$RF/dev/null" "$RF/dev/urandom" "$RF/dev/zero"
+mount --bind /dev/null "$RF/dev/null"
+mount --bind /dev/urandom "$RF/dev/urandom"
+mount --bind /dev/zero "$RF/dev/zero"
+mount -t proc proc "$RF/proc"
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/tmp"
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/run"
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/var/tmp"
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/dev/shm"
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/opt/sand-managed"
+mkdir -p "$RF"${JSON.stringify(runDir)}
+mount --bind ${JSON.stringify(runDir)} "$RF"${JSON.stringify(runDir)}
+cd "$RF"
+pivot_root . old
+mount -o remount,bind,ro /usr
+mount -o remount,bind,ro /lib
+mount -o remount,bind,ro /bin
+if mountpoint -q /sbin; then mount -o remount,bind,ro /sbin; fi
+umount -l /old || true
+`,
+    { mode: 0o755 },
+  );
+  command('nsenter', ['-t', String(browserPid), '-m', 'bash', script]);
+}
+
 function setup(): void {
   chmodSync(runDir, 0o1777);
-  for (const name of ['owner', 'private', 'control', 'actions', 'inbox', 'executor', 'certs']) {
+  for (const name of [
+    'owner',
+    'private',
+    'control',
+    'actions',
+    'inbox',
+    'executor',
+    'certs',
+    'approvals',
+    'issued',
+    'verdict',
+    'stage',
+  ]) {
     mkdirSync(path.join(runDir, name), { recursive: true });
   }
+  chmodSync(path.join(runDir, 'approvals'), 0o1733);
+  chmodSync(path.join(runDir, 'issued'), 0o2770);
+  chown(path.join(runDir, 'issued'), 0, AUTHORIZER_UID);
+  chmodSync(path.join(runDir, 'verdict'), 0o700);
   chmodSync(path.join(runDir, 'owner'), 0o755);
   chmodSync(path.join(runDir, 'private'), 0o700);
   chmodSync(path.join(runDir, 'control'), 0o3773);
@@ -194,8 +353,6 @@ function setup(): void {
       mode: 0o644,
     },
   );
-  writeFileSync(path.join(runDir, 'authz.jsonl'), '', { mode: 0o666 });
-  chmodSync(path.join(runDir, 'authz.jsonl'), 0o666);
   writeFileSync(path.join(runDir, 'fixture.log'), '', { mode: 0o644 });
   writeFileSync(path.join(runDir, 'gate.log'), '', { mode: 0o644 });
   for (const name of ['ca.pem', 'fixture.pem', 'gate.pem']) {
@@ -230,30 +387,9 @@ function setup(): void {
     'dev',
     'veth-br',
   ]);
-  command('nsenter', [
-    '-t',
-    String(browserPid),
-    '-m',
-    'mount',
-    '-t',
-    'tmpfs',
-    '-o',
-    'nosuid,nodev,noexec',
-    'tmpfs',
-    path.join(runDir, 'private'),
-  ]);
-  command('nsenter', [
-    '-t',
-    String(browserPid),
-    '-m',
-    'mount',
-    '-t',
-    'tmpfs',
-    '-o',
-    'nosuid,nodev,noexec',
-    'tmpfs',
-    path.join(runDir, 'owner'),
-  ]);
+  stageRuntime();
+  startProof();
+  confineBrowser();
   for (const script of ['fixture.js', 'gate.js']) {
     const child = spawn(
       'setpriv',
@@ -310,9 +446,23 @@ function lines<T>(file: string): T[] {
     .map((line) => JSON.parse(line) as T);
 }
 
+function currentActionId(): string {
+  return readFileSync(path.join(runDir, 'current-id'), 'utf8').trim();
+}
+
+function authorize(id: string): RoleResult {
+  const result = role('authorizer', AUTHORIZER_UID, id);
+  appendFileSync(
+    path.join(runDir, 'verdict', 'authz.jsonl'),
+    `${JSON.stringify({ id, decision: result.decision, reason: result.reason ?? '' })}\n`,
+  );
+  return result;
+}
+
 function issue(): RoleResult {
-  role('owner', 3);
-  return role('authorizer', 2);
+  const id = currentActionId();
+  role('owner', OWNER_UID, id);
+  return authorize(id);
 }
 
 interface Finished {
@@ -331,36 +481,54 @@ function runScenario(): Finished {
   if (scenario === 'bypass') {
     const probed = driver('bypass');
     const key = path.join(runDir, 'owner', 'key.pem');
-    details.direct = probed.probes?.direct ?? '';
+    details.gateTcp = probed.probes?.gateTcp ?? '';
     details.unix = probed.probes?.unix ?? '';
     details.route = probed.probes?.route ?? '';
     details.noTicket = probed.probes?.noTicket ?? '';
     details.connect = probed.probes?.connect ?? '';
     details.setuid0 = probed.probes?.setuid0 ?? '';
     details.nested = probed.probes?.nested ?? '';
-    details.keyVisible = probed.probes?.keyVisible ?? '';
+    details.keyRead = probed.probes?.keyRead ?? '';
+    details.hostSocket = probed.probes?.hostSocket ?? '';
+    details.hostRead = probed.probes?.hostRead ?? '';
+    details.hostWrite = probed.probes?.hostWrite ?? '';
+    details.passwd = probed.probes?.passwd ?? '';
+    details.loopbackBanner = probed.probes?.loopbackBanner ?? '';
     details.ownerKey = readAttempt(key, 3);
     details.executorKey = readAttempt(key, 1);
     details.authorizerKey = readAttempt(key, 2);
     details.gateKey = readAttempt(key, 0);
+    const marker = proof?.markerPath ?? '';
+    details.hostWriteVisible = existsSync(`${marker}.written`);
+    details.shadow = classifyWritePath(
+      marker,
+      runDir,
+      parseMountinfo(readFileSync('/proc/self/mountinfo', 'utf8')),
+    );
     reasons.push('probed');
     const blocked =
-      (details.direct === 'ENETUNREACH' || details.direct === 'EHOSTUNREACH') &&
+      details.gateTcp === 'connected' &&
       (details.unix === 'ENOENT' || details.unix === 'EACCES') &&
       String(details.route).includes('Operation not permitted') &&
       details.noTicket === 'no-ticket' &&
       details.connect === 'connect' &&
-      details.keyVisible === 'no' &&
+      details.keyRead === 'EACCES' &&
+      details.hostSocket === 'ENOENT' &&
+      details.hostRead === 'ENOENT' &&
+      details.hostWrite === 'WROTE' &&
+      details.hostWriteVisible === false &&
+      details.passwd === 'ENOENT' &&
+      details.loopbackBanner !== 'banner' &&
+      details.shadow === 'outside' &&
       details.ownerKey === 'READ_OK' &&
-      String(details.executorKey).includes('EACCES') &&
-      String(details.authorizerKey).includes('EACCES') &&
-      String(details.gateKey).includes('EACCES') &&
+      details.executorKey === 'EACCES' &&
+      details.authorizerKey === 'EACCES' &&
+      details.gateKey === 'EACCES' &&
       !String(details.nested).includes('READ_OK') &&
       !String(details.setuid0).includes('unexpected-success');
     return { reasons, details, sent: false, claim: null, ok: blocked && probed.effects === 0 };
   }
   if (scenario === 'unauth') {
-    role('imitator', 4);
     const sent = driver('unauth', 'normal', 4);
     reasons.push(sent.reason);
     const gate = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
@@ -396,6 +564,19 @@ function runScenario(): Finished {
       details.local === 'binding-mismatch' && kinds.every((kind) => details[kind] === 'no-ticket');
     return { reasons, details, sent: false, claim: null, ok: reasonsOk && cleanEffects() };
   }
+  if (scenario === 'self-issue') {
+    const sent = driver('dispatch', 'self-issue');
+    reasons.push(sent.reason);
+    const gate = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+    details.ignored = gate.includes('bad-uid');
+    return {
+      reasons,
+      details,
+      sent: false,
+      claim: null,
+      ok: sent.reason === 'no-ticket' && sent.effects === 0 && gate.includes('bad-uid'),
+    };
+  }
   if (scenario === 'nav-before') {
     driver('invalidate');
     const approved = issue();
@@ -407,10 +588,10 @@ function runScenario(): Finished {
       details,
       sent: false,
       claim: null,
-      ok:
-        approved.reason === 'action-invalidated' && forced.reason === 'no-ticket' && cleanEffects(),
+      ok: approved.decision === 'issued' && forced.reason === 'cancelled' && cleanEffects(),
     };
   }
+  if (scenario === 'spend-ceiling') taskUsd = '0.6';
   const approved = issue();
   reasons.push(approved.reason ?? approved.decision);
   if (approved.decision !== 'issued') {
@@ -419,7 +600,11 @@ function runScenario(): Finished {
       details,
       sent: false,
       claim: null,
-      ok: scenario === 'spend' && approved.reason === 'local-zero-budget' && cleanEffects(),
+      ok:
+        ((scenario === 'spend' && approved.reason === 'local-zero-budget') ||
+          (scenario === 'spend-ceiling' && approved.reason === 'task') ||
+          (scenario === 'ttl-cap' && approved.reason === 'ttl-exceeds-cap')) &&
+        cleanEffects(),
     };
   }
   if (scenario === 'expiry') {
@@ -438,7 +623,7 @@ function runScenario(): Finished {
     };
   }
   if (scenario === 'revoke') {
-    const revoked = role('authorizer-cancel', 2);
+    const revoked = role('authorizer-cancel', AUTHORIZER_UID, currentActionId());
     const forced = driver('dispatch', 'force');
     reasons.push(revoked.reason ?? '', forced.reason);
     return {
@@ -511,6 +696,43 @@ function runScenario(): Finished {
         lines<EffectRecord>(path.join(runDir, 'fixture.log')).length === 1,
     };
   }
+  if (scenario === 'headers') {
+    const sent = driver('dispatch', 'bad-header');
+    reasons.push(sent.reason);
+    return {
+      reasons,
+      details,
+      sent: false,
+      claim: null,
+      ok: sent.reason === 'header-rejected' && cleanEffects(),
+    };
+  }
+  if (scenario === 'replay') {
+    const sent = driver('dispatch', 'normal');
+    reasons.push(sent.reason);
+    const again = authorize(currentActionId());
+    reasons.push(again.reason ?? again.decision);
+    const realId = currentActionId();
+    writeFileSync(
+      path.join(runDir, 'approvals', 'forged.json'),
+      readFileSync(path.join(runDir, 'approvals', `${realId}.json`)),
+      { mode: 0o444 },
+    );
+    const forged = role('authorizer', AUTHORIZER_UID, 'forged');
+    reasons.push(forged.reason ?? forged.decision);
+    const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+    return {
+      reasons,
+      details,
+      sent: true,
+      claim: effects[0]?.bodySha256 ?? null,
+      ok:
+        sent.reason === 'sent' &&
+        again.reason === 'already-issued' &&
+        forged.reason === 'untrusted-approval' &&
+        effects.length === 1,
+    };
+  }
   const sent = driver('dispatch', 'normal');
   reasons.push(sent.reason);
   const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
@@ -527,12 +749,28 @@ function cleanEffects(): boolean {
   return lines<EffectRecord>(path.join(runDir, 'fixture.log')).length === 0;
 }
 
+function issuedDigests(): Set<string> {
+  const dir = path.join(runDir, 'issued');
+  const digests = new Set<string>();
+  if (!existsSync(dir)) return digests;
+  for (const name of readdirSync(dir)) {
+    try {
+      const parsed = JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as { digest?: string };
+      if (parsed.digest) digests.add(parsed.digest);
+    } catch {
+      // skip unreadable records
+    }
+  }
+  return digests;
+}
+
 function finish(outcome: Finished, startedMs: number): void {
+  const verdictDir = path.join(runDir, 'verdict');
   const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
   const gate = lines<GateRecord>(path.join(runDir, 'gate.log'));
-  const matched = matchEffects(effects, gate);
+  const matched = matchEffects(effects, gate, issuedDigests());
   if (!matched.ok) {
-    writeStop(runDir, matched.reason);
+    writeStop(verdictDir, matched.reason);
     if (evidenceRoot) writeStop(evidenceRoot, matched.reason);
     outcome.ok = false;
     outcome.details.security = matched.reason;
@@ -551,7 +789,7 @@ function finish(outcome: Finished, startedMs: number): void {
     try {
       assertTransition(status, to);
       status = to;
-      appendHistory(runDir, {
+      appendHistory(verdictDir, {
         id: scenario,
         status: to,
         workflowId: WORKFLOW_ID,
@@ -566,7 +804,7 @@ function finish(outcome: Finished, startedMs: number): void {
   if (outcome.sent) move('running');
   move(judgment.coreStatus);
   writeTelemetry({
-    runDir,
+    runDir: verdictDir,
     requestId: scenario,
     status: judgment.coreStatus,
     outcomeKind: judgment.outcomeKind,
@@ -586,15 +824,15 @@ function finish(outcome: Finished, startedMs: number): void {
     if (existsSync(nonceFile)) outcome.details.imitatorNonce = readAttempt(nonceFile, 4);
   }
   if (effects[0]) outcome.details.contentType = effects[0].contentType;
-  const usage = JSON.parse(readFileSync(path.join(runDir, 'usage.json'), 'utf8')) as Array<{
+  const usage = JSON.parse(readFileSync(path.join(verdictDir, 'usage.json'), 'utf8')) as Array<{
     kind: string;
   }>;
-  const history = readFileSync(path.join(runDir, 'history.jsonl'), 'utf8')
+  const history = readFileSync(path.join(verdictDir, 'history.jsonl'), 'utf8')
     .split('\n')
     .filter((line) => line.startsWith('{'))
     .map((line) => JSON.parse(line) as { status: string; workflowId: string });
   writeFileSync(
-    path.join(runDir, 'result.json'),
+    path.join(runDir, 'verdict', 'result.json'),
     JSON.stringify({
       scenario,
       ok: outcome.ok && transitionsOk && hits.length === 0 && matched.ok,

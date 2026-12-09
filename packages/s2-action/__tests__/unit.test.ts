@@ -5,7 +5,9 @@ import { assertS2Spend } from '../src/spend-guard.js';
 import { classifyWritePath, parseMountinfo } from '../src/shadow-path.js';
 import { applyControls, decide, type Ticket } from '../src/tickets.js';
 import { matchEffects } from '../src/verify-effects.js';
-import { AUTHORIZER_UID, EXECUTOR_UID, IMITATOR_UID } from '../src/ids.js';
+import { rejectedHeader } from '../src/headers.js';
+import { approvalPayload, parseApprovalPayload } from '../src/owner-crypto.js';
+import { AUTHORIZER_UID, EXECUTOR_UID, GATE_UID, IMITATOR_UID } from '../src/ids.js';
 
 const body = Buffer.from('field=one');
 
@@ -81,6 +83,42 @@ describe('tickets', () => {
     ]);
     expect(decide(revoked, { digest: 'digest-a', nonce: 'nonce-a', now }).reason).toBe('cancelled');
   });
+
+  it('treats a gate-owned consumed record as a used nonce after a restart', () => {
+    const tickets = new Map<string, Ticket>();
+    applyControls(tickets, [
+      { kind: 'issue', uid: AUTHORIZER_UID, id: 'a', digest: 'digest-a', expiresAt: now + 500 },
+      { kind: 'consumed', uid: GATE_UID, id: 'a', nonce: 'nonce-a' },
+      { kind: 'arm', uid: EXECUTOR_UID, id: 'a', digest: 'digest-a', nonce: 'nonce-a' },
+    ]);
+    expect(decide(tickets, { digest: 'digest-a', nonce: 'nonce-a', now }).reason).toBe('consumed');
+    expect(
+      applyControls(tickets, [{ kind: 'consumed', uid: IMITATOR_UID, id: 'a', nonce: 'other' }]),
+    ).toBe(1);
+  });
+});
+
+describe('approval binding', () => {
+  it('binds the action id into the signed message', () => {
+    const claims = {
+      id: 'action-1',
+      digest: 'abc',
+      expiresAt: 10,
+      cost: '0',
+      approvalNonce: 'nonce',
+    };
+    const payload = approvalPayload(claims);
+    expect(parseApprovalPayload(payload)?.id).toBe('action-1');
+    expect(approvalPayload({ ...claims, id: 'action-2' })).not.toBe(payload);
+  });
+});
+
+describe('forwarded headers', () => {
+  it('refuses transfer-encoding and method override', () => {
+    expect(rejectedHeader(['content-type', 'transfer-encoding'])).toBe('transfer-encoding');
+    expect(rejectedHeader(['x-http-method-override'])).toBe('x-http-method-override');
+    expect(rejectedHeader(['host', 'cookie'])).toBeNull();
+  });
 });
 
 describe('spend guard', () => {
@@ -137,9 +175,13 @@ describe('independent verification', () => {
   };
 
   it('accepts one forward per effect and rejects a duplicate or unbound effect', () => {
-    expect(matchEffects([effect], [forward]).ok).toBe(true);
-    expect(matchEffects([effect, effect], [forward]).ok).toBe(false);
-    expect(matchEffects([effect], []).ok).toBe(false);
+    const issued = new Set(['digest']);
+    expect(matchEffects([effect], [{ ...forward, digest: 'digest' }], issued).ok).toBe(true);
+    expect(matchEffects([effect, effect], [{ ...forward, digest: 'digest' }], issued).ok).toBe(
+      false,
+    );
+    expect(matchEffects([effect], [], issued).ok).toBe(false);
+    expect(matchEffects([], [{ ...forward, digest: 'not-issued' }], issued).ok).toBe(false);
   });
 });
 

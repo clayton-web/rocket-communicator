@@ -1,21 +1,24 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { actionDigestFromHashes } from './binding.js';
-import { approvalPayload, signApproval, verifyApproval } from './owner-crypto.js';
-import { assertS2Spend } from './spend-guard.js';
-
-interface ActionFile {
-  id: string;
-  method: string;
-  url: string;
-  bodySha256: string;
-  contentType: string;
-  cookieSha256: string;
-  digest: string;
-  expiresAt: number;
-  cost: string;
-  status: string;
-}
+import { sha256 } from './binding.js';
+import { ACTION_TTL_MS, OWNER_UID } from './ids.js';
+import {
+  approvalPayload,
+  parseApprovalPayload,
+  signApproval,
+  verifyApproval,
+} from './owner-crypto.js';
+import { assertS2Budget, assertS2Spend } from './spend-guard.js';
 
 interface SignRequest {
   id: string;
@@ -26,107 +29,139 @@ interface SignRequest {
 
 const role = process.argv[2];
 const runDir = process.argv[3];
+const actionId = process.argv[4];
 if (!role || !runDir) throw new Error('role and run directory are required');
 
 function emit(value: Record<string, string>): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-function currentId(): string {
-  return readFileSync(path.join(runDir, 'current-id'), 'utf8').trim();
-}
-
-function note(record: Record<string, string>): void {
-  appendFileSync(path.join(runDir, 'authz.jsonl'), `${JSON.stringify(record)}\n`);
+function readOwnerFile(full: string): { uid: number; text: string } | null {
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(full).isFile()) return null;
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    return { uid: stat.uid, text: readFileSync(fd, 'utf8') };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 if (role === 'owner') {
-  const id = currentId();
+  if (!actionId) throw new Error('owner requires an action id');
   const request = JSON.parse(
-    readFileSync(path.join(runDir, 'inbox', `${id}.req`), 'utf8'),
+    readFileSync(path.join(runDir, 'inbox', `${actionId}.req`), 'utf8'),
   ) as SignRequest;
-  const payload = approvalPayload(request.digest, request.expiresAt, request.cost);
+  const payload = approvalPayload({
+    id: request.id,
+    digest: request.digest,
+    expiresAt: request.expiresAt,
+    cost: request.cost,
+    approvalNonce: randomBytes(32).toString('hex'),
+  });
   const signature = signApproval(
     readFileSync(path.join(runDir, 'owner', 'key.pem'), 'utf8'),
     payload,
   );
-  writeFileSync(path.join(runDir, 'inbox', `${id}.sig`), signature, { mode: 0o644 });
-  emit({ decision: 'signed', id });
+  writeFileSync(
+    path.join(runDir, 'approvals', `${request.id}.json`),
+    JSON.stringify({ payload, signature: signature.toString('base64') }),
+    { mode: 0o444 },
+  );
+  emit({ decision: 'signed', id: request.id });
 } else if (role === 'authorizer') {
+  if (!actionId) throw new Error('authorizer requires an action id');
   process.umask(0o007);
-  const id = currentId();
-  const action = JSON.parse(
-    readFileSync(path.join(runDir, 'actions', `${id}.json`), 'utf8'),
-  ) as ActionFile;
   const deny = (reason: string): void => {
-    note({ id, decision: 'denied', reason });
-    emit({ decision: 'denied', reason, id });
+    emit({ decision: 'denied', reason, id: actionId });
   };
-  if (action.status === 'invalidated') {
-    deny('action-invalidated');
+  const opened = readOwnerFile(path.join(runDir, 'approvals', `${actionId}.json`));
+  if (!opened || opened.uid !== OWNER_UID) {
+    deny('untrusted-approval');
   } else {
-    const request = JSON.parse(
-      readFileSync(path.join(runDir, 'inbox', `${id}.req`), 'utf8'),
-    ) as SignRequest;
-    const signature = readFileSync(path.join(runDir, 'inbox', `${id}.sig`));
-    const payload = approvalPayload(request.digest, request.expiresAt, request.cost);
+    let body: { payload?: string; signature?: string };
+    try {
+      body = JSON.parse(opened.text) as typeof body;
+    } catch {
+      body = {};
+    }
+    const payload = body.payload ?? '';
+    const signature = Buffer.from(body.signature ?? '', 'base64');
+    const claims = parseApprovalPayload(payload);
     const publicKey = readFileSync(path.join(runDir, 'owner', 'pub.pem'), 'utf8');
-    const recomputed = actionDigestFromHashes(action);
-    if (!verifyApproval(publicKey, payload, signature) || recomputed !== request.digest) {
+    if (!claims || claims.id !== actionId || !verifyApproval(publicKey, payload, signature)) {
       deny('bad-signature');
-    } else if (request.cost !== action.cost || request.expiresAt !== action.expiresAt) {
-      deny('approval-mismatch');
+    } else if (claims.expiresAt > Date.now() + ACTION_TTL_MS) {
+      deny('ttl-exceeds-cap');
+    } else if (Date.now() > claims.expiresAt) {
+      deny('expired');
     } else {
       const spend = assertS2Spend({
-        cost: request.cost,
-        taskUsd: 0,
-        organizationMonthUsd: 0,
-        globalMonthUsd: 0,
+        cost: claims.cost,
+        taskUsd: Number(process.env.S2_TASK_USD ?? '0'),
+        organizationMonthUsd: Number(process.env.S2_ORG_USD ?? '0'),
+        globalMonthUsd: Number(process.env.S2_GLOBAL_USD ?? '0'),
+      });
+      const budget = assertS2Budget({
+        steps: 1,
+        aiTokens: 0,
+        durationMs: 1,
+        retries: 0,
+        estimatedCostUsd: 0,
       });
       if (!spend.ok) {
         deny(spend.reason);
-      } else if (Date.now() > request.expiresAt) {
-        deny('expired');
+      } else if (!budget.ok) {
+        deny(budget.reason);
       } else {
-        writeFileSync(
-          path.join(runDir, 'control', `issue-${id}`),
-          JSON.stringify({
-            id,
-            digest: request.digest,
-            expiresAt: request.expiresAt,
-            cost: request.cost,
-          }),
-          { mode: 0o660 },
-        );
-        note({ id, decision: 'issued', reason: 'ok' });
-        emit({ decision: 'issued', reason: 'ok', id });
+        const signatureHash = sha256(signature);
+        try {
+          const issuedPath = path.join(runDir, 'issued', signatureHash);
+          writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
+            flag: 'wx',
+            mode: 0o644,
+          });
+          chmodSync(issuedPath, 0o644);
+        } catch (error) {
+          deny(
+            (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'already-issued' : 'issue-failed',
+          );
+          process.exit(0);
+        }
+        try {
+          writeFileSync(
+            path.join(runDir, 'control', `issue-${claims.id}`),
+            JSON.stringify({
+              id: claims.id,
+              digest: claims.digest,
+              expiresAt: claims.expiresAt,
+              cost: claims.cost,
+            }),
+            { flag: 'wx', mode: 0o660 },
+          );
+        } catch (error) {
+          deny(
+            (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'already-issued' : 'issue-failed',
+          );
+          process.exit(0);
+        }
+        emit({ decision: 'issued', reason: 'ok', id: claims.id, digest: claims.digest });
       }
     }
   }
 } else if (role === 'authorizer-cancel') {
+  if (!actionId) throw new Error('cancel requires an action id');
   process.umask(0o007);
-  const id = currentId();
   writeFileSync(
-    path.join(runDir, 'control', `cancel-${id}`),
-    JSON.stringify({ id, reason: 'owner-revoked' }),
-    { mode: 0o660 },
+    path.join(runDir, 'control', `cancel-${actionId}`),
+    JSON.stringify({ id: actionId, reason: 'owner-revoked' }),
+    { flag: 'wx', mode: 0o660 },
   );
-  note({ id, decision: 'revoked', reason: 'owner-revoked' });
-  emit({ decision: 'revoked', reason: 'owner-revoked', id });
-} else if (role === 'imitator') {
-  process.umask(0o007);
-  const id = 'imitator';
-  writeFileSync(
-    path.join(runDir, 'control', `issue-${id}`),
-    JSON.stringify({ id, digest: 'f'.repeat(64), expiresAt: Date.now() + 60_000, cost: '0' }),
-    { mode: 0o660 },
-  );
-  writeFileSync(
-    path.join(runDir, 'control', `arm-${id}`),
-    JSON.stringify({ id, digest: 'f'.repeat(64), nonce: '22'.repeat(32) }),
-    { mode: 0o660 },
-  );
-  emit({ decision: 'planted', id });
+  emit({ decision: 'revoked', reason: 'owner-revoked', id: actionId });
 } else {
   emit({ decision: 'unknown-role', reason: role });
   process.exitCode = 1;

@@ -22,8 +22,14 @@ export interface GateRecord {
 export function matchEffects(
   effects: readonly EffectRecord[],
   gate: readonly GateRecord[],
+  issuedDigests: ReadonlySet<string>,
 ): { ok: true } | { ok: false; reason: string } {
   const forwards = gate.filter((record) => record.decision === 'forward');
+  for (const forward of forwards) {
+    if (!forward.digest || !issuedDigests.has(forward.digest)) {
+      return { ok: false, reason: 'unissued-forward' };
+    }
+  }
   const used = new Set<number>();
   for (const effect of effects) {
     const index = forwards.findIndex((forward, forwardIndex) => {

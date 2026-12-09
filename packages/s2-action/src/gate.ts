@@ -1,7 +1,18 @@
 import { connect, createServer } from 'node:tls';
-import { appendFileSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { actionDigest } from './binding.js';
+import { FORWARDED_HEADERS, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
 import { serializeRequest, tryParseRequest } from './http-message.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
@@ -18,21 +29,44 @@ function log(record: Record<string, string>): void {
   appendFileSync(logPath, `${JSON.stringify(record)}\n`);
 }
 
+function readControlFile(full: string): { uid: number; text: string } | null {
+  let fd: number | null = null;
+  try {
+    const listed = lstatSync(full);
+    if (!listed.isFile()) return null;
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    return { uid: stat.uid, text: readFileSync(fd, 'utf8') };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 function loadControls(): ControlRecord[] {
   const dir = path.join(runDir, 'control');
   const records: ControlRecord[] = [];
-  for (const name of readdirSync(dir)) {
-    const full = path.join(dir, name);
-    const stat = statSync(full);
-    if (!stat.isFile()) continue;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return records;
+  }
+  for (const name of names) {
     const kind = name.startsWith('issue-')
       ? 'issue'
       : name.startsWith('arm-')
         ? 'arm'
         : name.startsWith('cancel-')
           ? 'cancel'
-          : null;
+          : name.startsWith('consumed-')
+            ? 'consumed'
+            : null;
     if (!kind) continue;
+    const opened = readControlFile(path.join(dir, name));
+    if (!opened) continue;
     let parsed: {
       id?: string;
       digest?: string;
@@ -41,14 +75,14 @@ function loadControls(): ControlRecord[] {
       reason?: string;
     };
     try {
-      parsed = JSON.parse(readFileSync(full, 'utf8')) as typeof parsed;
+      parsed = JSON.parse(opened.text) as typeof parsed;
     } catch {
       continue;
     }
     if (!parsed.id) continue;
     records.push({
       kind,
-      uid: stat.uid,
+      uid: opened.uid,
       id: parsed.id,
       digest: parsed.digest,
       expiresAt: parsed.expiresAt,
@@ -57,6 +91,16 @@ function loadControls(): ControlRecord[] {
     });
   }
   return records;
+}
+
+function forwardedHeaders(headers: Map<string, string>): Array<[string, string]> {
+  const kept: Array<[string, string]> = [];
+  for (const name of FORWARDED_HEADERS) {
+    const value = headers.get(name);
+    if (value !== undefined) kept.push([name, value]);
+  }
+  kept.push(['connection', 'close']);
+  return kept;
 }
 
 function refuse(socket: import('node:tls').TLSSocket, reason: string): void {
@@ -103,6 +147,11 @@ const server = createServer(
         refuse(socket, 'connect');
         return;
       }
+      if (rejectedHeader(request.headers.keys())) {
+        log({ decision: 'refuse', reason: 'header-rejected' });
+        refuse(socket, 'header-rejected');
+        return;
+      }
       const ignored = applyControls(tickets, loadControls());
       if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
       if (
@@ -112,7 +161,7 @@ const server = createServer(
         const payload = serializeRequest({
           method: request.method,
           target: request.target,
-          headers: [...request.headers].filter(([name]) => name !== 'x-s2-dispatch'),
+          headers: forwardedHeaders(request.headers),
           body: request.body,
         });
         log({ decision: 'allow-get', path: request.target });
@@ -151,14 +200,21 @@ const server = createServer(
         return;
       }
       ticket.consumed = true;
-      const headers = [...request.headers].filter(
-        ([name]) => name !== 'x-s2-dispatch' && name !== 'connection',
-      );
-      headers.push(['connection', 'close']);
+      try {
+        writeFileSync(
+          path.join(runDir, 'control', `consumed-${ticket.id}`),
+          JSON.stringify({ id: ticket.id, nonce: ticket.nonce }),
+          { flag: 'wx', mode: 0o640 },
+        );
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
+        return;
+      }
       const payload = serializeRequest({
         method: request.method,
         target: request.target,
-        headers,
+        headers: forwardedHeaders(request.headers),
         body: request.body,
       });
       forward(socket, payload, () => {

@@ -1,4 +1,4 @@
-import { AUTHORIZER_UID, EXECUTOR_UID } from './ids.js';
+import { AUTHORIZER_UID, EXECUTOR_UID, GATE_UID } from './ids.js';
 
 export interface Ticket {
   id: string;
@@ -11,7 +11,7 @@ export interface Ticket {
 }
 
 export interface ControlRecord {
-  kind: 'issue' | 'arm' | 'cancel';
+  kind: 'issue' | 'arm' | 'cancel' | 'consumed';
   uid: number;
   id: string;
   digest?: string;
@@ -32,7 +32,12 @@ export interface Decision {
   id: string | null;
 }
 
-const KIND_ORDER: Record<ControlRecord['kind'], number> = { issue: 0, cancel: 1, arm: 2 };
+const KIND_ORDER: Record<ControlRecord['kind'], number> = {
+  issue: 0,
+  consumed: 1,
+  cancel: 2,
+  arm: 3,
+};
 
 /** Apply control records. Wrong uids are ignored. Consumed tickets stay consumed. */
 export function applyControls(
@@ -60,6 +65,18 @@ export function applyControls(
           cancelReason: null,
           consumed: false,
         });
+      }
+      continue;
+    }
+    if (record.kind === 'consumed') {
+      if (record.uid !== GATE_UID) {
+        ignored += 1;
+        continue;
+      }
+      const ticket = tickets.get(record.id);
+      if (ticket) {
+        ticket.consumed = true;
+        if (record.nonce) ticket.nonce = record.nonce;
       }
       continue;
     }
