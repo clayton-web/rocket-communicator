@@ -51,6 +51,9 @@ node_modules/
 .yarn/install-state.gz
 .pnp.*
 dist/
+
+# Local S2 action runs (generated certs and captured bodies)
+packages/s2-action/.runtime/
 build/
 out/
 coverage/

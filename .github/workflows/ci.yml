@@ -126,6 +126,15 @@ jobs:
       - name: Rocket Core build
         run: pnpm --filter @aicaa/rocket-core build
 
+      - name: Allow unprivileged user namespaces for S2 action tests
+        run: |
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns >/dev/null
+          fi
+
+      - name: S2 action lint, typecheck, test
+        run: pnpm --filter @aicaa/s2-action lint && pnpm --filter @aicaa/s2-action typecheck && pnpm --filter @aicaa/s2-action test
+
   web:
     name: Web format, lint, test, build
     runs-on: ubuntu-latest
