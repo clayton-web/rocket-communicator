@@ -531,3 +531,20 @@ export {
   type ReserveCoreSpendResult,
   type SettleCoreSpendInput,
 } from './core/agent1-repository.js';
+
+export {
+  consumeS2Ticket,
+  listS2ActionHistory,
+  recordS2Event,
+  s2ChainIntact,
+  s2EventRowHash,
+  verifyS2Forward,
+  S2_ACTOR_ROLES,
+  S2_EVENT_KINDS,
+  type RecordS2EventInput,
+  type S2ActorRole,
+  type S2ChainRow,
+  type S2EventKind,
+  type S2VerifyResult,
+} from './core/s2-history.js';
+export { importS2RunDirectory } from './core/s2-history-import.js';

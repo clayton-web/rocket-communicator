@@ -1,0 +1,150 @@
+/**
+ * Real PostgreSQL concurrency and role grants for S2 action history.
+ * Skipped unless AICAA_PG_CONCURRENCY_URL is a loopback database with migrations applied.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createPrismaClient, type DbClient } from '../src/client/create-prisma-client.js';
+import { consumeS2Ticket, listS2ActionHistory, s2ChainIntact } from '../src/core/s2-history.js';
+
+const RAW_URL = process.env.AICAA_PG_CONCURRENCY_URL;
+
+function assertLoopback(raw: string): string {
+  const url = new URL(raw);
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname.toLowerCase())) {
+    throw new Error(`AICAA_PG_CONCURRENCY_URL must be loopback, got ${url.hostname}.`);
+  }
+  return raw;
+}
+
+function sha(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
+  let url = '';
+  const clients: DbClient[] = [];
+
+  beforeAll(() => {
+    url = assertLoopback(RAW_URL ?? '');
+  });
+
+  afterAll(async () => {
+    await Promise.all(clients.map((client) => client.$disconnect()));
+  });
+
+  function client(): DbClient {
+    const created = createPrismaClient(url);
+    clients.push(created);
+    return created;
+  }
+
+  it('lets one of two concurrent consumptions win', async () => {
+    const left = client();
+    const right = client();
+    const stamp = randomBytes(8).toString('hex');
+    const organizationId = `s2c${stamp}`;
+    const actionId = `act${stamp}`;
+    const nonce = `dispatch${stamp}aaaaaaaa`;
+    const fields = {
+      organizationId,
+      actionId,
+      nonce,
+      digest: sha(`digest-${stamp}`),
+      bodySha256: sha(`body-${stamp}`),
+      cookieSha256: sha(`cookie-${stamp}`),
+      contentType: 'application/json',
+      method: 'POST' as const,
+    };
+    const [first, second] = await Promise.all([
+      consumeS2Ticket(left, fields),
+      consumeS2Ticket(right, fields),
+    ]);
+    const outcomes = [first.outcome, second.outcome].sort();
+    expect(outcomes).toEqual(['already_consumed', 'consumed']);
+    const rows = await listS2ActionHistory(left, organizationId, actionId);
+    expect(rows.filter((row) => row.kind === 'ticket_consumed')).toHaveLength(1);
+    expect(s2ChainIntact(rows)).toBe(true);
+    const dumped = JSON.stringify(rows);
+    expect(dumped).not.toContain(nonce);
+    const winner = rows.find((row) => row.kind === 'ticket_consumed');
+    if (!winner) throw new Error('missing consumption row');
+    await expect(
+      left.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, decision
+        ) VALUES (
+          ${`s2e_second_${stamp}`}, ${organizationId}, ${winner.requestId}, ${actionId},
+          ${sha(nonce)}, 'ticket_consumed', 'gate',
+          0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${fields.digest}, 'consumed'
+        )
+      `,
+    ).rejects.toThrow(/already exists|unique|duplicate/i);
+  });
+
+  it('enforces role grants for approvals and keeps the chain append-only', async () => {
+    const db = client();
+    const stamp = randomBytes(8).toString('hex');
+    const organizationId = `s2r${stamp}`;
+    const actionId = `role${stamp}`;
+    const digest = sha(`role-${stamp}`);
+    const signer = sha(`signer-${stamp}`);
+    const signature = Buffer.from(`sig-${stamp}-0123456789`).toString('base64');
+    const nonceHash = sha(`approval-${stamp}`);
+
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE s2_executor`;
+        await tx.$executeRaw`
+          INSERT INTO core_action_event (
+            id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+            seq, prev_hash, row_hash, digest, signer_key_id, signature, decision
+          ) VALUES (
+            ${`s2e_deny_${stamp}`}, ${organizationId}, ${`req_${stamp}`}, ${actionId},
+            ${nonceHash}, 'approval', 'authorizer',
+            0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${digest}, ${signer}, ${signature}, 'approved'
+          )
+        `;
+      }),
+    ).rejects.toThrow();
+
+    await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE s2_executor`;
+      await tx.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, body_sha256, cookie_sha256, content_type, method
+        ) VALUES (
+          ${`s2e_ok_${stamp}`}, ${organizationId}, ${`req_${stamp}`}, ${actionId},
+          ${sha(`prepare-${stamp}`)}, 'action_prepared', 'executor',
+          0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${digest}, ${sha('body')}, ${sha('cookie')},
+          'application/json', 'POST'
+        )
+      `;
+    });
+
+    await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE s2_authorizer`;
+      await tx.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, signer_key_id, signature, decision
+        ) VALUES (
+          ${`s2e_appr_${stamp}`}, ${organizationId}, ${`req_${stamp}`}, ${actionId},
+          ${nonceHash}, 'approval', 'authorizer',
+          0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${digest}, ${signer}, ${signature}, 'approved'
+        )
+      `;
+    });
+
+    const rows = await listS2ActionHistory(db, organizationId, actionId);
+    expect(rows.map((row) => row.kind)).toEqual(['action_prepared', 'approval']);
+    expect(s2ChainIntact(rows)).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE KEY');
+    await expect(
+      db.$executeRaw`UPDATE core_action_event SET decision = 'tampered' WHERE action_id = ${actionId}`,
+    ).rejects.toThrow(/append-only/);
+  });
+});
