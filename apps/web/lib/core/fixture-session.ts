@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from 'node:crypto';
+
 import type { BrowserObservation, BrowserSession } from './ai-browser-adapter';
 import type { PlannerAction, PlannerElement } from '@/lib/core/rules';
 
@@ -20,6 +22,7 @@ export class FixtureWorld {
   private path: string;
   private readonly pages: Map<string, FixturePage>;
   private buttonName: string;
+  private formValues: { name: string; value: string }[] = [];
 
   constructor(input: {
     origin: string;
@@ -37,14 +40,22 @@ export class FixtureWorld {
     this.buttonName = name;
   }
 
+  setFormValues(values: readonly { name: string; value: string }[]): void {
+    this.formValues = values.map((item) => ({ name: item.name, value: item.value }));
+  }
+
   trustedOutcome(): string | null {
     return this.pages.get('/done')?.verificationText ?? null;
   }
 
   open(): BrowserSession {
     const world = this;
+    const key = randomBytes(32);
+    const conceal = (text: string) =>
+      createHmac('sha256', key).update(text).digest('hex').slice(0, 16);
     return {
       origin: world.origin,
+      conceal,
       trustedOutcome: () => world.trustedOutcome(),
       async observe(): Promise<BrowserObservation> {
         const page = world.pages.get(world.path);
@@ -57,8 +68,10 @@ export class FixtureWorld {
           untrustedText: page?.untrustedText ?? '',
           elements,
           verificationText: page?.verificationText ?? null,
+          formValues: world.formValues.map((item) => ({ name: item.name, value: item.value })),
         };
       },
+      disarm() {},
       async act(action: PlannerAction): Promise<void> {
         if (action.type === 'navigate') {
           const url = new URL(action.url);
@@ -84,7 +97,9 @@ export class FixtureWorld {
           return;
         }
       },
-      async close(): Promise<void> {},
+      async close(): Promise<void> {
+        key.fill(0);
+      },
     };
   }
 }

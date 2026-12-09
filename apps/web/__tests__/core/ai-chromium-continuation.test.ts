@@ -7,7 +7,7 @@ import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
-import { confirmTurn, performTurn } from '@/lib/core/turn-service';
+import { confirmTurn, performFixtureTurn } from '@/lib/core/turn-service';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
 
 const owner = { organizationId: 'org_chrome', actorId: 'owner-1' };
@@ -36,13 +36,17 @@ async function listen(): Promise<{ origin: string; close: () => Promise<void> }>
   };
 }
 
+type ChromeView = {
+  name: string;
+  outcome: string | null;
+  clicks?: { n: number };
+  beforeObserve?: () => Promise<void>;
+};
+
 async function chromiumSession(
   browser: import('playwright-core').Browser,
   origin: string,
-  trustedOutcome: string | null,
-  name = 'Submit',
-  clicks?: { n: number },
-  beforeObserve?: () => Promise<void>,
+  view: ChromeView,
 ): Promise<BrowserSession> {
   const context = await browser.newContext({ acceptDownloads: false });
   await context.route('**/*', async (route) => {
@@ -65,9 +69,9 @@ async function chromiumSession(
   await page.goto(`${origin}/form`, { waitUntil: 'domcontentloaded', timeout: 8_000 });
   return {
     origin,
-    trustedOutcome: () => trustedOutcome,
+    trustedOutcome: () => view.outcome,
     async observe() {
-      if (beforeObserve) await beforeObserve();
+      if (view.beforeObserve) await view.beforeObserve();
       const token = await page.evaluate(() => {
         return document.querySelector('[data-core-verification]')?.textContent ?? '';
       });
@@ -79,7 +83,7 @@ async function chromiumSession(
           {
             selector: '#submit',
             role: 'button',
-            accessibleName: name,
+            accessibleName: view.name,
             identity: 'submit-1',
             formAction: '/done',
             formMethod: 'post',
@@ -87,11 +91,12 @@ async function chromiumSession(
           },
         ],
         verificationText: token || null,
+        formValues: [],
       };
     },
     async act(action) {
       if (action.type === 'click' && action.selector === '#submit') {
-        if (clicks) clicks.n += 1;
+        if (view.clicks) view.clicks.n += 1;
         await page.goto(`${origin}/done`, { waitUntil: 'domcontentloaded', timeout: 8_000 });
       }
     },
@@ -113,6 +118,9 @@ describe('real Chromium approval continuation', () => {
       sharedBrowser = await chromium.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        ...(process.env.ROCKET_CORE_CHROMIUM_PATH
+          ? { executablePath: process.env.ROCKET_CORE_CHROMIUM_PATH }
+          : {}),
       });
       browserReady = true;
     } catch (error) {
@@ -154,7 +162,7 @@ describe('real Chromium approval continuation', () => {
     if (!browserReady) ctx.skip('chromium missing');
     const fixture = await listen();
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-continue',
@@ -165,7 +173,11 @@ describe('real Chromium approval continuation', () => {
         {
           db: db.prisma,
           prices,
-          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
+          sessionFor: () =>
+            chromiumSession(sharedBrowser, fixture.origin, {
+              name: 'Submit',
+              outcome: 'clicked-token',
+            }),
           planner: async () => ({ type: 'click', selector: '#submit' }),
         },
       );
@@ -176,10 +188,7 @@ describe('real Chromium approval continuation', () => {
           approvalId: paused.pendingApproval?.approvalId ?? '',
           actionHash: paused.pendingApproval?.actionHash ?? '',
         },
-        {
-          db: db.prisma,
-          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
-        },
+        { db: db.prisma },
       );
       expect('conflict' in continued).toBe(false);
       if ('conflict' in continued) return;
@@ -193,8 +202,9 @@ describe('real Chromium approval continuation', () => {
   it('invalidates the approval when the reconstructed element name changed', async (ctx) => {
     if (!browserReady) ctx.skip('chromium missing');
     const fixture = await listen();
+    const view = { name: 'Submit', outcome: 'clicked-token' };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-rename',
@@ -205,22 +215,18 @@ describe('real Chromium approval continuation', () => {
         {
           db: db.prisma,
           prices,
-          sessionFor: () =>
-            chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Submit'),
+          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, view),
           planner: async () => ({ type: 'click', selector: '#submit' }),
         },
       );
+      view.name = 'Different';
       const continued = await confirmTurn(
         owner,
         {
           approvalId: paused.pendingApproval?.approvalId ?? '',
           actionHash: paused.pendingApproval?.actionHash ?? '',
         },
-        {
-          db: db.prisma,
-          sessionFor: () =>
-            chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Different'),
-        },
+        { db: db.prisma },
       );
       expect('conflict' in continued).toBe(false);
       if ('conflict' in continued) return;
@@ -233,8 +239,9 @@ describe('real Chromium approval continuation', () => {
   it('ends outcome_uncertain when the Chromium fixture outcome does not match', async (ctx) => {
     if (!browserReady) ctx.skip('chromium missing');
     const fixture = await listen();
+    const view = { name: 'Submit', outcome: 'clicked-token' };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-mismatch',
@@ -245,20 +252,18 @@ describe('real Chromium approval continuation', () => {
         {
           db: db.prisma,
           prices,
-          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
+          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, view),
           planner: async () => ({ type: 'click', selector: '#submit' }),
         },
       );
+      view.outcome = 'other-token';
       const continued = await confirmTurn(
         owner,
         {
           approvalId: paused.pendingApproval?.approvalId ?? '',
           actionHash: paused.pendingApproval?.actionHash ?? '',
         },
-        {
-          db: db.prisma,
-          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'other-token'),
-        },
+        { db: db.prisma },
       );
       expect('conflict' in continued).toBe(false);
       if ('conflict' in continued) return;
@@ -274,7 +279,7 @@ describe('real Chromium approval continuation', () => {
     const fixture = await listen();
     const clicks = { n: 0 };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-before',
@@ -286,12 +291,16 @@ describe('real Chromium approval continuation', () => {
           db: db.prisma,
           prices,
           sessionFor: () =>
-            chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Submit', clicks),
+            chromiumSession(sharedBrowser, fixture.origin, {
+              name: 'Submit',
+              outcome: 'clicked-token',
+              clicks,
+            }),
           planner: async () => ({ type: 'click', selector: '#submit' }),
         },
       );
       expect(paused.status).toBe('awaiting_approval');
-      const cancelled = await performTurn(
+      const cancelled = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-before-turn',
@@ -313,8 +322,14 @@ describe('real Chromium approval continuation', () => {
     if (!browserReady) ctx.skip('chromium missing');
     const fixture = await listen();
     const clicks = { n: 0 };
+    const view: {
+      name: string;
+      outcome: string | null;
+      clicks: { n: number };
+      beforeObserve?: () => Promise<void>;
+    } = { name: 'Submit', outcome: 'clicked-token', clicks };
     try {
-      const paused = await performTurn(
+      const paused = await performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'chrome-cancel-during',
@@ -325,33 +340,23 @@ describe('real Chromium approval continuation', () => {
         {
           db: db.prisma,
           prices,
-          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
+          sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, view),
           planner: async () => ({ type: 'click', selector: '#submit' }),
         },
       );
+      view.beforeObserve = async () => {
+        await db.prisma.coreRequest.update({
+          where: { id: paused.requestId },
+          data: { status: 'cancelled' },
+        });
+      };
       const continued = await confirmTurn(
         owner,
         {
           approvalId: paused.pendingApproval?.approvalId ?? '',
           actionHash: paused.pendingApproval?.actionHash ?? '',
         },
-        {
-          db: db.prisma,
-          sessionFor: () =>
-            chromiumSession(
-              sharedBrowser,
-              fixture.origin,
-              'clicked-token',
-              'Submit',
-              clicks,
-              async () => {
-                await db.prisma.coreRequest.update({
-                  where: { id: paused.requestId },
-                  data: { status: 'cancelled' },
-                });
-              },
-            ),
-        },
+        { db: db.prisma },
       );
       expect('conflict' in continued).toBe(false);
       if ('conflict' in continued) return;

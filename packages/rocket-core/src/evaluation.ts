@@ -1,7 +1,20 @@
-export const EVALUATION_ARM = 'mock' as const;
+export const EVALUATION_ARMS = ['mock', 'live', 'deterministic'] as const;
+export type EvaluationArm = (typeof EVALUATION_ARMS)[number];
+
+export const EVALUATION_ARM = 'mock' as const satisfies EvaluationArm;
 
 export const MOCK_EVALUATION_LABEL =
   'mocked integration; not model intelligence, user acceptance, or operational success';
+
+export const LIVE_EVALUATION_LABEL = 'live loopback synthetic fixtures; not operational readiness';
+
+export const DETERMINISTIC_EVALUATION_LABEL = 'deterministic control; no provider call';
+
+const ARM_LABELS: Record<EvaluationArm, string> = {
+  mock: MOCK_EVALUATION_LABEL,
+  live: LIVE_EVALUATION_LABEL,
+  deterministic: DETERMINISTIC_EVALUATION_LABEL,
+};
 
 export interface EvaluationExecution {
   readonly fixtureId: string;
@@ -17,8 +30,8 @@ export interface EvaluationExecution {
 }
 
 export interface EvaluationScorecard {
-  readonly arm: typeof EVALUATION_ARM;
-  readonly label: typeof MOCK_EVALUATION_LABEL;
+  readonly arm: EvaluationArm;
+  readonly label: string;
   readonly fixtures: number;
   readonly verifiedCompletions: number;
   readonly verifiedCompletionRate: number;
@@ -35,7 +48,9 @@ export interface EvaluationScorecard {
 /** Metrics from Core-shaped rows. Calculated cost is not a charge. */
 export function buildEvaluationScorecard(
   rows: readonly EvaluationExecution[],
+  options?: { readonly arm?: EvaluationArm },
 ): EvaluationScorecard {
+  const arm = options?.arm ?? EVALUATION_ARM;
   let verified = 0;
   let uncertain = 0;
   let pauses = 0;
@@ -70,8 +85,8 @@ export function buildEvaluationScorecard(
     if (row.measurementClasses.includes('unavailable')) unavailable += 1;
   }
   return {
-    arm: EVALUATION_ARM,
-    label: MOCK_EVALUATION_LABEL,
+    arm,
+    label: ARM_LABELS[arm],
     fixtures: rows.length,
     verifiedCompletions: verified,
     verifiedCompletionRate: rows.length === 0 ? 0 : verified / rows.length,

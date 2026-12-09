@@ -4,8 +4,17 @@ import type { DbClient } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
 
-const TASK_LIMIT_USD = 0.5;
-const MONTH_LIMIT_USD = 50;
+/**
+ * Fallback only when a caller does not pass ceilings. The named OD-3 constants
+ * live in packages/rocket-core/src/spend.ts. Objective turns always pass them,
+ * or a lower evaluation ceiling. These numbers are not a second authority.
+ */
+const CEILING_FALLBACK = {
+  taskUsd: 0.5,
+  organizationMonthUsd: 50,
+  globalMonthUsd: 50,
+  evaluationUsd: null as number | null,
+};
 
 function utcMonthWindow(now: Date): { start: Date; end: Date } {
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
@@ -82,6 +91,12 @@ export interface ReserveCoreSpendInput {
   reservationUsd: number | null;
   pricingVersion: string | null;
   now?: Date;
+  limits?: {
+    taskUsd: number;
+    organizationMonthUsd: number;
+    globalMonthUsd: number;
+    evaluationUsd?: number | null;
+  };
 }
 
 export type ReserveCoreSpendResult =
@@ -89,7 +104,7 @@ export type ReserveCoreSpendResult =
   | { outcome: 'existing'; id: string; state: string | null; amount: number | null }
   | {
       outcome: 'refused';
-      reason: 'unknown_price' | 'task' | 'organization_month' | 'global_month';
+      reason: 'unknown_price' | 'task' | 'organization_month' | 'global_month' | 'evaluation';
     };
 
 export async function reserveCoreSpend(
@@ -128,14 +143,24 @@ export async function reserveCoreSpend(
       countedUsd(tx, { recordedAt: { gte: month.start, lt: month.end } }),
     ]);
     const reservationUsd = input.reservationUsd;
+    const ceilings = {
+      taskUsd: input.limits?.taskUsd ?? CEILING_FALLBACK.taskUsd,
+      organizationMonthUsd:
+        input.limits?.organizationMonthUsd ?? CEILING_FALLBACK.organizationMonthUsd,
+      globalMonthUsd: input.limits?.globalMonthUsd ?? CEILING_FALLBACK.globalMonthUsd,
+      evaluationUsd: input.limits?.evaluationUsd ?? CEILING_FALLBACK.evaluationUsd,
+    };
     const reason =
-      taskUsd + reservationUsd > TASK_LIMIT_USD
+      taskUsd + reservationUsd > ceilings.taskUsd
         ? 'task'
-        : organizationMonthUsd + reservationUsd > MONTH_LIMIT_USD
+        : organizationMonthUsd + reservationUsd > ceilings.organizationMonthUsd
           ? 'organization_month'
-          : globalMonthUsd + reservationUsd > MONTH_LIMIT_USD
+          : globalMonthUsd + reservationUsd > ceilings.globalMonthUsd
             ? 'global_month'
-            : null;
+            : ceilings.evaluationUsd !== null &&
+                globalMonthUsd + reservationUsd > ceilings.evaluationUsd
+              ? 'evaluation'
+              : null;
     if (reason) {
       return { outcome: 'refused' as const, reason };
     }
@@ -201,11 +226,12 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
       const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
       return { row: updated ?? row, transitioned: true as const };
     }
+    const provider = input.usage.source === 'provider';
     const claimed = await tx.coreUsageRecord.updateMany({
       where: { id: row.id, commitmentState: 'outstanding' },
       data: {
         commitmentState: 'settled',
-        measurementClass: 'estimated',
+        measurementClass: provider ? 'provider_reported' : 'estimated',
         pricingVersion: input.usage.pricingVersion,
         currency: 'USD',
       },
@@ -214,19 +240,21 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
       const current = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
       return { row: current ?? row, transitioned: false as const };
     }
-    const tokenClass = input.usage.source === 'provider' ? 'provider_reported' : 'estimated';
+    const tokenClass = provider ? 'provider_reported' : 'estimated';
+    // Calculated cost is recorded only from provider-reported tokens.
+    // A local bound is estimated and is not labeled calculated.
     await tx.coreUsageRecord.create({
       data: {
         id: newId('cu'),
         executionId: input.executionId,
         organizationId: input.organizationId,
-        kind: 'calculated_cost',
+        kind: provider ? 'calculated_cost' : 'estimated_cost',
         quantity: null,
         unit: 'usd',
         costAmount: input.usage.calculatedUsd,
         currency: 'USD',
         pricingVersion: input.usage.pricingVersion,
-        measurementClass: 'calculated',
+        measurementClass: provider ? 'calculated' : 'estimated',
         commitmentState: null,
         callSequence: null,
         callClass: null,
@@ -267,7 +295,11 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
   });
 }
 
-/** A reservation is released only when the provider call was not sent. */
+/**
+ * A reservation is released only when the provider call was demonstrably not sent.
+ * Outstanding rows only. Uncertain commitments (call sent, usage unknown) stay
+ * counted. Nothing here resets a ledger.
+ */
 export async function releaseCoreSpend(
   db: CoreDb,
   input: { organizationId: string; executionId: string; callSequence: number },

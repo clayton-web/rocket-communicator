@@ -24,7 +24,14 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
-import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import {
+  confirmAndContinue,
+  dropHeldApprovalSession,
+  rejectAndStop,
+  FIXTURE_SESSION,
+  runObjectiveTurn,
+  withFixtureSession,
+} from './ai-turn';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
@@ -212,18 +219,25 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
-  planner?: (prompt: string) => Promise<unknown> | unknown;
+  planner?: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   sessionFor?: (
     targetUrl: string,
   ) =>
     | import('./ai-browser-adapter').BrowserSession
     | Promise<import('./ai-browser-adapter').BrowserSession>;
+  productBrowser?: import('playwright-core').Browser;
   prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
   approvalTtlMs?: number;
   now?: () => Date;
   liveEndpoint?: string | null;
+  sourceCommit?: string | null;
+  fixtureId?: string | null;
+  fixtureContentHash?: string | null;
+  ceilings?: import('./rules').SpendCeilings;
+  evaluationAllowlist?: readonly string[];
+  [FIXTURE_SESSION]?: true;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -385,6 +399,15 @@ async function recordSelectionRefusal(
   });
 }
 
+/** In-memory and custom test sessions. Not used by the HTTP product path. */
+export async function performFixtureTurn(
+  command: TurnCommand,
+  options?: TurnPorts,
+): Promise<TurnPresentation> {
+  if (!options?.sessionFor) return performTurn(command, options);
+  return performTurn(command, withFixtureSession(options));
+}
+
 export async function performTurn(
   command: TurnCommand,
   options?: TurnPorts,
@@ -409,6 +432,10 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  const fixture =
+    options !== undefined &&
+    FIXTURE_SESSION in options &&
+    (options as TurnPorts & { [FIXTURE_SESSION]?: true })[FIXTURE_SESSION] === true;
   if (
     command.capabilityId === 'synthetic-ai-browse' ||
     (command.objective !== undefined && command.capabilityId === undefined) ||
@@ -419,7 +446,10 @@ export async function performTurn(
       {
         db,
         planner: options?.planner,
-        sessionFor: options?.sessionFor,
+        productBrowser: options?.productBrowser,
+        ...(fixture && options?.sessionFor
+          ? { sessionFor: options.sessionFor, [FIXTURE_SESSION]: true as const }
+          : {}),
         prices: options?.prices,
         modelProvider: options?.modelProvider,
         modelId: options?.modelId,
@@ -427,6 +457,11 @@ export async function performTurn(
         now: options?.now,
         registry: options?.registry,
         liveEndpoint: options?.liveEndpoint,
+        sourceCommit: options?.sourceCommit,
+        fixtureId: options?.fixtureId,
+        fixtureContentHash: options?.fixtureContentHash,
+        ceilings: options?.ceilings,
+        evaluationAllowlist: options?.evaluationAllowlist,
       },
       (requestId, created, result) =>
         present(db, command.organizationId, requestId, created, result),
@@ -521,13 +556,19 @@ export async function performTurn(
     if (command.kind === 'cancel') {
       if (decision.coreStatus === 'completed' && command.parentRequestId) {
         try {
-          await (
+          const closed = await (
             await loadCoreIndex()
           ).closeCancelledRun(db, {
             organizationId: command.organizationId,
             requestId: command.parentRequestId,
             now: new Date(),
           });
+          if (closed.closed) {
+            const execution = await (
+              await loadCoreIndex()
+            ).getCoreExecutionForRequest(db, command.organizationId, command.parentRequestId);
+            if (execution) await dropHeldApprovalSession(execution.id);
+          }
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
             throw error;
@@ -771,6 +812,7 @@ export async function confirmTurn(
       modelId: options?.modelId,
       registry: options?.registry,
       now: options?.now,
+      evaluationAllowlist: options?.evaluationAllowlist,
     },
     now: options?.now,
   });

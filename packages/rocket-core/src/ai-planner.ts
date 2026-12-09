@@ -4,7 +4,9 @@ import { selectCapability } from './selection.js';
 import type { InstructionSourceId } from './instruction-source.js';
 import { verifyExtractedInstruction } from './instruction-source.js';
 
-export const PROMPT_ASSEMBLY_VERSION = 's1-1';
+export const PROMPT_ASSEMBLY_VERSION = 's2-1';
+
+export const MAX_OBJECTIVE_CHARS = 500;
 
 export const PLANNER_ACTION_TYPES = [
   'navigate',
@@ -35,6 +37,11 @@ export interface PlannerElement {
   readonly formAction: string | null;
   readonly formMethod: string | null;
   readonly consequential: boolean;
+  /**
+   * Same-origin script behavior observed on the element.
+   * Advisory only: classifyAction does not use it.
+   */
+  readonly scriptEffect?: 'none' | 'mutating' | 'ambiguous';
 }
 
 const MAX_OBSERVATION_CHARS = 4_000;
@@ -100,20 +107,62 @@ export function validatePlannerAction(
 
 export type ActionClass = 'consequential' | 'read_only' | 'ambiguous';
 
+export function normalizeFormMethod(method: string | null | undefined): string | null {
+  if (method === null || method === undefined) return null;
+  const value = method.trim().toLowerCase();
+  return value.length === 0 ? null : value;
+}
+
 /**
- * Trusted classification. The planner's request_approval is not a decision.
- * Unknown or ambiguous actions fail closed.
+ * A form submit is consequential whatever its accessible name, including GET.
+ * The page-controlled `consequential` flag and the accessible name are ignored.
+ */
+export function isFormSubmit(element: PlannerElement): boolean {
+  const role = element.role.trim().toLowerCase();
+  const submits = role === 'button' || role === 'submit';
+  if (!submits) return false;
+  if (normalizeFormMethod(element.formMethod) !== null) return true;
+  return element.formAction !== null && element.formAction.trim() !== '';
+}
+
+/**
+ * Trusted classification. Consequential unless capability policy explicitly
+ * allows the action as read-only. Page text is not a decision.
+ * Unknown or ambiguous actions fail closed (stop). The planner's
+ * request_approval is not a decision.
  */
 export function classifyAction(action: PlannerAction, element: PlannerElement | null): ActionClass {
   if (action.type === 'request_approval') return 'ambiguous';
   if (action.type === 'finish' || action.type === 'read') return 'read_only';
-  if (action.type === 'navigate') return 'read_only';
+  if (action.type === 'navigate') {
+    let url: URL;
+    try {
+      url = new URL(action.url);
+    } catch {
+      return 'ambiguous';
+    }
+    if (url.search !== '' || url.hash !== '') return 'consequential';
+    return 'read_only';
+  }
   if (!element) return 'ambiguous';
-  // A page attribute is not the security boundary. A click is consequential only
-  // when trusted fixture policy recognizes a submit button.
-  if (element.role === 'button' && /submit/i.test(element.accessibleName)) return 'consequential';
-  if (action.type === 'type' || action.type === 'select') return 'read_only';
-  if (action.type === 'click') return 'read_only';
+  if (action.type === 'type' || action.type === 'select') {
+    if (isFormSubmit(element)) return 'consequential';
+    return 'read_only';
+  }
+  if (action.type === 'click') {
+    if (isFormSubmit(element)) return 'consequential';
+    // scriptEffect is advisory. It does not grant or remove a class.
+    const role = element.role.trim().toLowerCase();
+    if (role === 'button' || role === 'submit' || role === 'custom') return 'consequential';
+    if (
+      (role === 'link' || role === 'text') &&
+      normalizeFormMethod(element.formMethod) === null &&
+      (element.formAction === null || element.formAction.trim() === '')
+    ) {
+      return 'read_only';
+    }
+    return 'ambiguous';
+  }
   return 'ambiguous';
 }
 
@@ -173,26 +222,41 @@ function delimit(label: string, text: string): string {
  * Prompt assembly. Verified instruction text is included verbatim.
  * Page observation is delimited untrusted data and is not a security boundary.
  */
-export function assemblePlannerPrompt(input: {
+export interface PlannerPromptInput {
   readonly purpose: 'classify' | 'plan';
   readonly capabilityId: string;
   readonly capabilityVersion: string;
   readonly instructions: readonly VerifiedInstructionText[];
   readonly objectiveDigest: string;
   readonly permittedOrigins: readonly string[];
+  /** Delimited untrusted objective. Not stored. At most 500 characters. */
+  readonly objectiveText?: string | null;
+  /** Git SHA supplied by the runner. Never a constant baked into the manifest. */
+  readonly sourceCommit?: string | null;
+  readonly fixtureId?: string | null;
+  readonly fixtureContentHash?: string | null;
   readonly observation?: {
     readonly path: string;
     readonly untrustedText: string;
     readonly elements: readonly PlannerElement[];
   };
-}): string {
+}
+
+export function assemblePlannerPrompt(input: PlannerPromptInput): string {
+  const objectiveText = input.objectiveText?.trim() ?? '';
   const lines = [
     `promptAssemblyVersion=${PROMPT_ASSEMBLY_VERSION}`,
     `purpose=${input.purpose}`,
     `capability=${input.capabilityId}@${input.capabilityVersion}`,
+    `sourceCommit=${input.sourceCommit ?? 'unsupplied'}`,
+    `fixture=${input.fixtureId ?? '-'}`,
+    `fixtureHash=${input.fixtureContentHash ?? '-'}`,
     `objectiveDigest=${input.objectiveDigest}`,
     `permittedOrigins=${input.permittedOrigins.join(',')}`,
   ];
+  if (objectiveText.length > 0) {
+    lines.push(delimit('objective', objectiveText.slice(0, MAX_OBJECTIVE_CHARS)));
+  }
   for (const item of input.instructions) {
     lines.push(`instruction ${item.id} pin=${item.pin}`);
     lines.push(item.text);
@@ -220,11 +284,21 @@ export function promptCarriesInstruction(prompt: string, text: string): boolean 
   return prompt.includes(text);
 }
 
+/** Same pure function as assembly. Reconstruction must not read a stored prompt. */
+export function reconstructPlannerPrompt(input: PlannerPromptInput): string {
+  return assemblePlannerPrompt(input);
+}
+
 export interface ContextReferenceManifest {
   readonly promptAssemblyVersion: string;
   readonly capabilityId: string;
   readonly capabilityVersion: string;
   readonly sourceBase: string;
+  readonly sourceCommit: string | null;
+  readonly fixtureId: string | null;
+  readonly fixtureContentHash: string | null;
+  readonly modelId: string | null;
+  readonly pricingVersion: string | null;
   readonly instructions: readonly {
     readonly id: string;
     readonly revision: string;
@@ -232,9 +306,10 @@ export interface ContextReferenceManifest {
     readonly home: string;
   }[];
   readonly permittedContext: readonly { readonly kind: string; readonly value: string }[];
-  readonly reconstructable: 'authoritative-references-only';
-  readonly historicalModelInput: 'not-reconstructable';
+  readonly reconstructable: 'from-references';
+  readonly historicalModelInput: 'not-stored';
   readonly ephemeralObservations: 'discarded';
+  readonly rawPrompt: 'not-logged';
 }
 
 /** Content revisions of the instructions actually supplied. Not a git commit. */
@@ -253,12 +328,22 @@ export function buildContextManifest(input: {
   readonly instructions: readonly VerifiedInstructionText[];
   readonly objectiveDigest: string;
   readonly fixtureOrigin: string | null;
+  readonly sourceCommit?: string | null;
+  readonly fixtureId?: string | null;
+  readonly fixtureContentHash?: string | null;
+  readonly modelId?: string | null;
+  readonly pricingVersion?: string | null;
 }): ContextReferenceManifest {
   return {
     promptAssemblyVersion: PROMPT_ASSEMBLY_VERSION,
     capabilityId: input.capabilityId,
     capabilityVersion: input.capabilityVersion,
     sourceBase: implementationRevision(input.instructions),
+    sourceCommit: input.sourceCommit ?? null,
+    fixtureId: input.fixtureId ?? null,
+    fixtureContentHash: input.fixtureContentHash ?? null,
+    modelId: input.modelId ?? null,
+    pricingVersion: input.pricingVersion ?? null,
     instructions: input.instructions.map((item) => ({
       id: item.id,
       revision: item.revision,
@@ -267,12 +352,18 @@ export function buildContextManifest(input: {
     })),
     permittedContext: [
       { kind: 'objective-digest', value: input.objectiveDigest },
-      { kind: 'implementation-revision', value: PROMPT_ASSEMBLY_VERSION },
+      { kind: 'prompt-assembly', value: PROMPT_ASSEMBLY_VERSION },
+      ...(input.sourceCommit ? [{ kind: 'source-commit', value: input.sourceCommit }] : []),
+      ...(input.fixtureId ? [{ kind: 'fixture-id', value: input.fixtureId }] : []),
+      ...(input.fixtureContentHash
+        ? [{ kind: 'fixture-hash', value: input.fixtureContentHash }]
+        : []),
       ...(input.fixtureOrigin ? [{ kind: 'fixture-origin', value: input.fixtureOrigin }] : []),
     ],
-    reconstructable: 'authoritative-references-only',
-    historicalModelInput: 'not-reconstructable',
+    reconstructable: 'from-references',
+    historicalModelInput: 'not-stored',
     ephemeralObservations: 'discarded',
+    rawPrompt: 'not-logged',
   };
 }
 
