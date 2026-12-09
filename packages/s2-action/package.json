@@ -1,0 +1,24 @@
+{
+  "name": "@aicaa/s2-action",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "pretest": "pnpm --filter @aicaa/rocket-core build && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aicaa/rocket-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@aicaa/eslint-config": "workspace:*",
+    "@aicaa/typescript-config": "workspace:*",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

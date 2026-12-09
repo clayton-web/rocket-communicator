@@ -1,0 +1,247 @@
+import { connect, createServer } from 'node:tls';
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import { actionDigest, hostFromUrl } from './binding.js';
+import { FORWARDED_HEADERS, rejectedHeader } from './headers.js';
+import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
+import { isOriginFormTarget, serializeRequest, tryParseRequest } from './http-message.js';
+import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
+
+const runDir = process.argv[2];
+if (!runDir) throw new Error('gate requires a run directory');
+
+const tickets = new Map<string, Ticket>();
+const ca = readFileSync(path.join(runDir, 'certs', 'ca.pem'));
+const sock = path.join(runDir, 'private', 'fixture.sock');
+const logPath = path.join(runDir, 'gate.log');
+
+function log(record: Record<string, string>): void {
+  appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+}
+
+function readControlFile(full: string): { uid: number; text: string } | null {
+  let fd: number | null = null;
+  try {
+    const listed = lstatSync(full);
+    if (!listed.isFile()) return null;
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    return { uid: stat.uid, text: readFileSync(fd, 'utf8') };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function loadControls(): ControlRecord[] {
+  const dir = path.join(runDir, 'control');
+  const records: ControlRecord[] = [];
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return records;
+  }
+  for (const name of names) {
+    const kind = name.startsWith('issue-')
+      ? 'issue'
+      : name.startsWith('arm-')
+        ? 'arm'
+        : name.startsWith('cancel-')
+          ? 'cancel'
+          : name.startsWith('consumed-')
+            ? 'consumed'
+            : null;
+    if (!kind) continue;
+    const opened = readControlFile(path.join(dir, name));
+    if (!opened) continue;
+    let parsed: {
+      id?: string;
+      digest?: string;
+      expiresAt?: number;
+      nonce?: string;
+      reason?: string;
+    };
+    try {
+      parsed = JSON.parse(opened.text) as typeof parsed;
+    } catch {
+      continue;
+    }
+    if (typeof parsed.id !== 'string') continue;
+    records.push({
+      kind,
+      uid: opened.uid,
+      id: parsed.id,
+      digest: parsed.digest,
+      expiresAt: parsed.expiresAt,
+      nonce: parsed.nonce,
+      reason: parsed.reason,
+    });
+  }
+  return records;
+}
+
+function forwardedHeaders(headers: Map<string, string>, url: string): Array<[string, string]> {
+  const kept: Array<[string, string]> = [['host', hostFromUrl(url)]];
+  for (const name of FORWARDED_HEADERS) {
+    if (name === 'host') continue;
+    const value = headers.get(name);
+    if (value !== undefined) kept.push([name, value]);
+  }
+  kept.push(['connection', 'close']);
+  return kept;
+}
+
+function refuse(socket: import('node:tls').TLSSocket, reason: string): void {
+  socket.end(
+    `HTTP/1.1 403 Forbidden\r\nx-s2-reason: ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+  );
+}
+
+function forward(socket: import('node:tls').TLSSocket, payload: Buffer, onSent: () => void): void {
+  const upstream = connect(
+    { path: sock, ca, servername: 'fixture', rejectUnauthorized: true },
+    () => {
+      onSent();
+      upstream.write(payload);
+    },
+  );
+  upstream.on('data', (chunk) => socket.write(chunk));
+  upstream.on('end', () => socket.end());
+  upstream.on('error', () => {
+    refuse(socket, 'upstream');
+  });
+}
+
+const server = createServer(
+  {
+    key: readFileSync(path.join(runDir, 'certs', 'gate.key')),
+    cert: readFileSync(path.join(runDir, 'certs', 'gate.pem')),
+  },
+  (socket) => {
+    let buffer = Buffer.alloc(0);
+    let handled = false;
+    socket.on('data', (chunk) => {
+      if (handled) return;
+      buffer = Buffer.concat([buffer, chunk]);
+      const request = tryParseRequest(buffer);
+      if (request === null) return;
+      handled = true;
+      if (request === 'too-large') {
+        refuse(socket, 'too-large');
+        return;
+      }
+      if (request === 'bad-framing') {
+        log({ decision: 'refuse', reason: 'header-rejected' });
+        refuse(socket, 'header-rejected');
+        return;
+      }
+      if (request.method === 'CONNECT') {
+        log({ decision: 'refuse', reason: 'connect' });
+        refuse(socket, 'connect');
+        return;
+      }
+      if (rejectedHeader(request.headers.keys())) {
+        log({ decision: 'refuse', reason: 'header-rejected' });
+        refuse(socket, 'header-rejected');
+        return;
+      }
+      const ignored = applyControls(tickets, loadControls());
+      if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
+      if (
+        request.method === 'GET' &&
+        (request.target === '/form' || request.target === '/rotate')
+      ) {
+        const payload = serializeRequest({
+          method: request.method,
+          target: request.target,
+          headers: forwardedHeaders(request.headers, `${GATE_ORIGIN}${request.target}`),
+          body: request.body,
+        });
+        log({ decision: 'allow-get', path: request.target });
+        forward(socket, payload, () => undefined);
+        return;
+      }
+      if (!isOriginFormTarget(request.target)) {
+        log({ decision: 'refuse', reason: 'bad-target' });
+        refuse(socket, 'bad-target');
+        return;
+      }
+      const cookie = request.headers.get('cookie') ?? '';
+      const contentType = request.headers.get('content-type') ?? '';
+      const url = `${GATE_ORIGIN}${request.target}`;
+      let bound: ReturnType<typeof actionDigest>;
+      try {
+        bound = actionDigest({
+          method: request.method,
+          url,
+          body: request.body,
+          contentType,
+          cookie,
+        });
+      } catch {
+        log({ decision: 'refuse', reason: 'bad-target' });
+        refuse(socket, 'bad-target');
+        return;
+      }
+      const nonce = request.headers.get('x-s2-dispatch') ?? null;
+      const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
+      const material = {
+        digest: bound.digest,
+        method: request.method,
+        url,
+        bodySha256: bound.bodySha256,
+        cookieSha256: bound.cookieSha256,
+        contentType: contentType.trim(),
+      };
+      if (!decision.allow || !decision.id) {
+        log({ decision: 'refuse', reason: decision.reason, ...material });
+        refuse(socket, decision.reason);
+        return;
+      }
+      const ticket = tickets.get(decision.id);
+      if (!ticket) {
+        log({ decision: 'refuse', reason: 'no-ticket', ...material });
+        refuse(socket, 'no-ticket');
+        return;
+      }
+      ticket.consumed = true;
+      try {
+        writeFileSync(
+          path.join(runDir, 'control', `consumed-${ticket.id}`),
+          JSON.stringify({ id: ticket.id, nonce: ticket.nonce }),
+          { flag: 'wx', mode: 0o640 },
+        );
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
+        return;
+      }
+      const payload = serializeRequest({
+        method: request.method,
+        target: request.target,
+        headers: forwardedHeaders(request.headers, url),
+        body: request.body,
+      });
+      forward(socket, payload, () => {
+        log({ decision: 'forward', reason: 'forward', ...material });
+      });
+    });
+  },
+);
+
+server.listen(GATE_PORT, GATE_HOST, () => {
+  writeFileSync(path.join(runDir, 'gate-ready'), '1');
+});

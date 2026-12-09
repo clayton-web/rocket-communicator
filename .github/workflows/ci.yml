@@ -126,10 +126,94 @@ jobs:
       - name: Rocket Core build
         run: pnpm --filter @aicaa/rocket-core build
 
+  s2-isolation:
+    name: S2 isolation tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Designated S2 isolation job only. This is not a reusable script and it
+      # is not used by production or any other job. GitHub-hosted runners set
+      # kernel.apparmor_restrict_unprivileged_userns=1, which blocks the
+      # unprivileged user namespaces these tests use. The step relaxes that one
+      # sysctl and nothing else, and only when runner.environment is
+      # github-hosted. Anything else fails the job. The runner is ephemeral:
+      # the sysctl dies with the VM. Production hosts keep the restriction.
+      # This job has contents: read and no secrets, credentials, or business data.
+      # CI here is not the production boundary: the host user is still the
+      # trust boundary, and a production deployment must not disable this sysctl.
+      - name: Allow unprivileged user namespaces for S2 isolation tests
+        run: |
+          set -euo pipefail
+          environment="${{ runner.environment }}"
+          if [ "$environment" != "github-hosted" ]; then
+            echo "refusing AppArmor sysctl: runner.environment=${environment:-unset}"
+            exit 1
+          fi
+          sysctl=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ ! -f "$sysctl" ]; then
+            echo "refusing to continue: AppArmor userns sysctl is absent"
+            exit 1
+          fi
+          echo 0 | sudo tee "$sysctl" >/dev/null
+          value="$(cat "$sysctl")"
+          if [ "$value" != "0" ]; then
+            echo "unprivileged user namespaces are still restricted (value=$value)"
+            exit 1
+          fi
+          if ! unshare --user --map-root-user true; then
+            echo "unprivileged user namespace is not usable after the sysctl"
+            exit 1
+          fi
+
+      - name: Build Rocket Core
+        run: pnpm --filter @aicaa/rocket-core build
+
+      - name: S2 action lint, typecheck, test
+        run: |
+          set -euo pipefail
+          pnpm --filter @aicaa/s2-action lint
+          pnpm --filter @aicaa/s2-action typecheck
+          pnpm --filter @aicaa/s2-action test -- --reporter=verbose | tee /tmp/s2-test.txt
+          if ! grep -q "blocks host sockets" /tmp/s2-test.txt; then
+            echo "S2 confinement test did not run"
+            exit 1
+          fi
+          if ! grep -q "does not load a planted module" /tmp/s2-test.txt; then
+            echo "S2 module-planting test did not run"
+            exit 1
+          fi
+          if grep -E "[1-9][0-9]* skipped|[1-9][0-9]* todo" /tmp/s2-test.txt; then
+            echo "S2 tests were skipped or left as todo"
+            exit 1
+          fi
+
   web:
     name: Web format, lint, test, build
     runs-on: ubuntu-latest
-    needs: [contracts, domain]
+    needs: [contracts, domain, s2-isolation]
+    # Run whenever Contracts and Domain succeeded, including when S2 failed.
+    # A failed dependency would otherwise skip this required check, and GitHub
+    # counts a skip as success. The last step then fails the job unless S2
+    # succeeded, so the required Web check goes red instead of skipped.
+    if: ${{ !cancelled() && needs.contracts.result == 'success' && needs.domain.result == 'success' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -212,6 +296,17 @@ jobs:
           node apps/web/scripts/verify-db-runtime-resolution.mjs
           node apps/web/scripts/verify-db-package-require.mjs
           node apps/web/scripts/verify-lambda-layout-bridge.mjs
+
+      - name: Require S2 isolation success
+        if: always()
+        run: |
+          set -euo pipefail
+          result="${{ needs.s2-isolation.result }}"
+          echo "s2-isolation result: ${result}"
+          if [ "$result" != "success" ]; then
+            echo "Required Web check fails because S2 isolation result is ${result}."
+            exit 1
+          fi
 
   # Not a required check. Promotion is two consecutive green runs plus the owner's approval.
   web-test-typecheck:
@@ -417,7 +512,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: pnpm
 
       - name: Verify decision register
         run: pnpm docs:decisions:verify
