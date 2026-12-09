@@ -47,7 +47,9 @@ export {
   AI_BROWSER_BUDGET,
   MS_A_BUDGET,
   UNRESOLVED_GRACE_MS,
+  activeTimeUnresolved,
   budgetBreach,
+  remainingActiveMs,
   canTransition,
   injectionSuspected,
   type BrowserExecutionEngine,
@@ -65,9 +67,11 @@ export {
   CAPABILITY_KINDS,
   CORE_CAPABILITY_REGISTRY,
   REPORT_CAPABILITY,
+  LOCAL_S2_EVALUATION_ORGANIZATIONS,
   SYNTHETIC_AI_BROWSE_CAPABILITY,
   SYNTHETIC_AI_BROWSE_INSTRUCTIONS,
   SYNTHETIC_PAGE_READ_CAPABILITY,
+  s2EvaluationOrganizationAllowed,
   toWorkflowDefinition,
   type AgentCapability,
   type CapabilityKind,
@@ -101,6 +105,7 @@ export {
 
 export {
   checkDelegationPolicy,
+  exactOriginAllowed,
   originAllowed,
   type PolicyCheck,
   type PolicyRefusal,
@@ -115,14 +120,26 @@ export {
 export { buildUsageRows, type AttributedUsageRow } from './usage.js';
 
 export {
+  BROWSER_ACTION_TIMEOUT_MS,
   CALL_CLASSES,
   COMMITMENT_STATES,
   MAX_AI_STEPS,
+  MAX_COMPLETION_TOKENS,
+  MAX_PROMPT_BYTES,
+  MAX_PROVIDER_CALLS_PER_RUN,
+  MODEL_PRICE_TABLE,
   MONTH_LIMIT_USD,
+  OD3_CEILINGS,
+  PRICING_VERSION,
+  PROVIDER_CALL_TIMEOUT_MS,
   TASK_LIMIT_USD,
   calculatedCostUsd,
   conservativeReservationUsd,
   countedCommitmentUsd,
+  promptByteLength,
+  providerTimeoutMs,
+  quoteReservation,
+  resolveModelPrice,
   tokensFromChars,
   utcMonthWindow,
   withinSpendLimits,
@@ -131,18 +148,22 @@ export {
   type CommitmentState,
   type LimitRefusal,
   type ModelPrice,
+  type ReservationQuote,
+  type SpendCeilings,
 } from './spend.js';
 
 export {
   DEFAULT_APPROVAL_TTL_MS,
   actionHash,
   approvalSummary,
+  materialPayloadHash,
   parseStepAuditNote,
   permissionsHash,
   reconstructionDecision,
   sameMaterialEffect,
   stepAuditNote,
   type DerivedStep,
+  type EntitlementSnapshot,
   type MaterialEffect,
   type Reconstruction,
 } from './approval-continuation.js';
@@ -159,14 +180,18 @@ export {
 } from './instruction-source.js';
 
 export {
+  MAX_OBJECTIVE_CHARS,
   PLANNER_ACTION_TYPES,
   PROMPT_ASSEMBLY_VERSION,
   implementationRevision,
   assemblePlannerPrompt,
   buildContextManifest,
   classifyAction,
+  isFormSubmit,
   manifestDigest,
+  normalizeFormMethod,
   promptCarriesInstruction,
+  reconstructPlannerPrompt,
   sameFixtureOrigin,
   selectDeterministicCapability,
   validateClassification,
@@ -178,15 +203,20 @@ export {
   type PlannerAction,
   type PlannerActionType,
   type PlannerElement,
+  type PlannerPromptInput,
   type VerifiedInstructionText,
 } from './ai-planner.js';
 
 export { deriveRunVisibility, type ApprovalVisibility, type RunVisibility } from './visibility.js';
 
 export {
+  DETERMINISTIC_EVALUATION_LABEL,
   EVALUATION_ARM,
+  EVALUATION_ARMS,
+  LIVE_EVALUATION_LABEL,
   MOCK_EVALUATION_LABEL,
   buildEvaluationScorecard,
+  type EvaluationArm,
   type EvaluationExecution,
   type EvaluationScorecard,
 } from './evaluation.js';

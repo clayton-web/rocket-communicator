@@ -7,6 +7,7 @@ import {
   consumeCoreApproval,
   createCoreApproval,
   rejectCoreApproval,
+  releaseCoreSpend,
   reserveCoreSpend,
   settleCoreSpend,
 } from '../src/core/agent1-repository.js';
@@ -237,6 +238,33 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
         pricingVersion: null,
       });
       expect(unknown).toEqual({ outcome: 'refused', reason: 'unknown_price' });
+      const released = await releaseCoreSpend(db.prisma, {
+        organizationId: 'org-a',
+        executionId: other.id,
+        callSequence: 1,
+      });
+      expect(released).toBeNull();
+      const kept = await db.prisma.coreUsageRecord.findFirst({
+        where: { executionId: other.id, callSequence: 1 },
+      });
+      expect(kept?.commitmentState).toBe('uncertain');
+      expect(kept?.costAmount).toBe(0.2);
+      const evaluation = await reserveCoreSpend(db.prisma, {
+        organizationId: 'org-a',
+        requestId: request.record.id,
+        executionId: other.id,
+        callSequence: 3,
+        callClass: 'planning',
+        reservationUsd: 0.02,
+        pricingVersion: 's2-test',
+        limits: {
+          taskUsd: 50,
+          organizationMonthUsd: 50,
+          globalMonthUsd: 50,
+          evaluationUsd: 0.01,
+        },
+      });
+      expect(evaluation).toEqual({ outcome: 'refused', reason: 'evaluation' });
     } finally {
       await db.close();
     }

@@ -31,6 +31,9 @@ async function confinedSession(origin: string, path: string): Promise<BrowserSes
   const browser = await chromium.launch({
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    ...(process.env.ROCKET_CORE_CHROMIUM_PATH
+      ? { executablePath: process.env.ROCKET_CORE_CHROMIUM_PATH }
+      : {}),
   });
   const context = await browser.newContext({ acceptDownloads: false });
   await context.route('**/*', async (route) => {
@@ -97,6 +100,9 @@ describe('WP-AGENT-1 AI loop on sandbox Chromium', () => {
       const browser = await chromium.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        ...(process.env.ROCKET_CORE_CHROMIUM_PATH
+          ? { executablePath: process.env.ROCKET_CORE_CHROMIUM_PATH }
+          : {}),
       });
       await browser.close();
       browserReady = true;
@@ -130,6 +136,9 @@ describe('WP-AGENT-1 AI loop on sandbox Chromium', () => {
       const browser = await chromium.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        ...(process.env.ROCKET_CORE_CHROMIUM_PATH
+          ? { executablePath: process.env.ROCKET_CORE_CHROMIUM_PATH }
+          : {}),
       });
       const context = await browser.newContext();
       await context.route('**/*', async (route) => {

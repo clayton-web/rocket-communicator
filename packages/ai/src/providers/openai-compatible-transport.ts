@@ -16,6 +16,17 @@ export interface OpenAiCompatibleTransportConfig {
   policyVersion?: string;
   /** Injected fetch for tests. */
   fetchImpl?: typeof fetch;
+  /**
+   * When set, the body sends max_completion_tokens and omits max_tokens.
+   * Unset keeps max_tokens so existing communicators are unchanged.
+   */
+  maxCompletionTokens?: number;
+  /** When true, temperature is omitted. Default keeps temperature 0. */
+  omitTemperature?: boolean;
+  /** Sent only when set. */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+  /** Aborts the request together with the timeout. */
+  signal?: AbortSignal;
 }
 
 export type ResolvedOpenAiCompatibleTransportConfig = Required<
@@ -24,7 +35,15 @@ export type ResolvedOpenAiCompatibleTransportConfig = Required<
     'apiKey' | 'model' | 'timeoutMs' | 'policyVersion' | 'maxTokens' | 'maxInputChars'
   >
 > &
-  Pick<OpenAiCompatibleTransportConfig, 'baseUrl' | 'fetchImpl'>;
+  Pick<
+    OpenAiCompatibleTransportConfig,
+    | 'baseUrl'
+    | 'fetchImpl'
+    | 'maxCompletionTokens'
+    | 'omitTemperature'
+    | 'reasoningEffort'
+    | 'signal'
+  >;
 
 export function resolveOpenAiCompatibleTransportConfig(
   config: OpenAiCompatibleTransportConfig,
@@ -46,6 +65,10 @@ export function resolveOpenAiCompatibleTransportConfig(
     maxInputChars: config.maxInputChars ?? defaults.maxInputChars,
     policyVersion: config.policyVersion ?? defaults.policyVersion,
     fetchImpl: config.fetchImpl,
+    maxCompletionTokens: config.maxCompletionTokens,
+    omitTemperature: config.omitTemperature,
+    reasoningEffort: config.reasoningEffort,
+    signal: config.signal,
   };
 }
 
@@ -97,6 +120,40 @@ export interface OpenAiCompatibleJsonCompletion {
  *
  * Job-specific system/user payloads and validators remain with each provider.
  */
+export const PLANNER_SYSTEM_CONTENT = 'Return one JSON object and nothing else.';
+
+/** The Chat Completions body actually sent. Tests serialize this with no network call. */
+export function buildChatCompletionBody(input: {
+  readonly model: string;
+  readonly systemContent: string;
+  readonly userContent: string;
+  readonly maxTokens?: number;
+  readonly maxCompletionTokens?: number;
+  readonly omitTemperature?: boolean;
+  readonly reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: input.model,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: input.systemContent },
+      { role: 'user', content: input.userContent },
+    ],
+  };
+  if (input.omitTemperature !== true) {
+    body.temperature = 0;
+  }
+  if (input.maxCompletionTokens !== undefined) {
+    body.max_completion_tokens = input.maxCompletionTokens;
+  } else if (input.maxTokens !== undefined) {
+    body.max_tokens = input.maxTokens;
+  }
+  if (input.reasoningEffort) {
+    body.reasoning_effort = input.reasoningEffort;
+  }
+  return body;
+}
+
 export async function completeOpenAiCompatibleJsonObject(params: {
   config: ResolvedOpenAiCompatibleTransportConfig;
   systemContent: string;
@@ -108,6 +165,19 @@ export async function completeOpenAiCompatibleJsonObject(params: {
   const url = `${base}/chat/completions`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  config.signal?.addEventListener('abort', onExternalAbort);
+  if (config.signal?.aborted) controller.abort();
+
+  const body = buildChatCompletionBody({
+    model: config.model,
+    systemContent,
+    userContent,
+    maxTokens: config.maxTokens,
+    maxCompletionTokens: config.maxCompletionTokens,
+    omitTemperature: config.omitTemperature,
+    reasoningEffort: config.reasoningEffort,
+  });
 
   try {
     const response = await fetchImpl(url, {
@@ -116,24 +186,12 @@ export async function completeOpenAiCompatibleJsonObject(params: {
         Authorization: `Bearer ${config.apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: config.model,
-        temperature: 0,
-        max_tokens: config.maxTokens,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: systemContent,
-          },
-          {
-            role: 'user',
-            content: userContent,
-          },
-        ],
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
+    if (controller.signal.aborted) {
+      throw new AiProviderError('AI_TIMEOUT', 'retryable', 'AI provider request timed out.');
+    }
 
     if (response.status === 429) {
       const bodyText = await response.text().catch(() => '');
@@ -313,5 +371,40 @@ export async function completeOpenAiCompatibleJsonObject(params: {
     throw new AiProviderError('AI_NETWORK', 'retryable', 'AI provider network failure.');
   } finally {
     clearTimeout(timer);
+    config.signal?.removeEventListener('abort', onExternalAbort);
   }
+}
+
+/** Planner-facing entry. One public export. Defaults stay on the communicator path. */
+export async function completePlannerTransportRequest(input: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  timeoutMs: number;
+  fetchImpl: typeof fetch;
+  baseUrl?: string;
+  signal?: AbortSignal;
+  maxCompletionTokens?: number;
+  omitTemperature?: boolean;
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+}): Promise<OpenAiCompatibleJsonCompletion> {
+  const config = resolveOpenAiCompatibleTransportConfig(
+    {
+      apiKey: input.apiKey,
+      model: input.model,
+      timeoutMs: input.timeoutMs,
+      fetchImpl: input.fetchImpl,
+      baseUrl: input.baseUrl,
+      signal: input.signal,
+      maxCompletionTokens: input.maxCompletionTokens,
+      omitTemperature: input.omitTemperature,
+      reasoningEffort: input.reasoningEffort,
+    },
+    { maxTokens: 512, maxInputChars: 12_000, policyVersion: 'rocket-core-s2' },
+  );
+  return completeOpenAiCompatibleJsonObject({
+    config,
+    systemContent: PLANNER_SYSTEM_CONTENT,
+    userContent: input.prompt,
+  });
 }

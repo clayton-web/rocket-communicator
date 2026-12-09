@@ -1,3 +1,4 @@
+import type { ExecutionBudget } from './execution.js';
 import { canonicalize } from './instructions.js';
 
 export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -14,6 +15,15 @@ export interface MaterialEffect {
   readonly payloadHash: string;
 }
 
+export interface EntitlementSnapshot {
+  readonly enabled: boolean;
+  readonly tools: readonly string[];
+  readonly budget: Pick<
+    ExecutionBudget,
+    'maxSteps' | 'maxAiTokens' | 'maxDurationMs' | 'maxReadOnlyRetries' | 'maxEstimatedCostUsd'
+  >;
+}
+
 export function permissionsHash(
   input: {
     readonly capabilityId: string;
@@ -21,18 +31,46 @@ export function permissionsHash(
     readonly permittedOrigins: readonly string[];
     readonly actorId: string;
     readonly organizationId: string;
+    readonly enabled: boolean;
+    readonly tools: readonly string[];
+    readonly budget: EntitlementSnapshot['budget'];
   },
   digest: (value: string) => string,
 ): string {
   return digest(
     canonicalize({
       actorId: input.actorId,
+      budget: {
+        maxAiTokens: input.budget.maxAiTokens,
+        maxDurationMs: input.budget.maxDurationMs,
+        maxEstimatedCostUsd: input.budget.maxEstimatedCostUsd,
+        maxReadOnlyRetries: input.budget.maxReadOnlyRetries,
+        maxSteps: input.budget.maxSteps,
+      },
       capabilityId: input.capabilityId,
       capabilityVersion: input.capabilityVersion,
+      enabled: input.enabled,
       organizationId: input.organizationId,
       permittedOrigins: [...input.permittedOrigins].sort(),
+      tools: [...input.tools].sort(),
     }),
   );
+}
+
+export function materialPayloadHash(
+  values: readonly { readonly name: string; readonly value: string }[],
+  digest: (value: string) => string,
+): string {
+  const rows = [...values]
+    .map((item) => ({ name: item.name, value: item.value }))
+    .sort((left, right) => {
+      if (left.name < right.name) return -1;
+      if (left.name > right.name) return 1;
+      if (left.value < right.value) return -1;
+      if (left.value > right.value) return 1;
+      return 0;
+    });
+  return digest(canonicalize(rows));
 }
 
 export function actionHash(

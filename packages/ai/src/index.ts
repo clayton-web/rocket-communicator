@@ -46,3 +46,4 @@ export {
   createInterpretationProvider,
   type InterpretationAiEnvConfig,
 } from './interpretation-config.js';
+export { completePlannerTransportRequest } from './providers/openai-compatible-transport.js';

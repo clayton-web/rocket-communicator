@@ -7,7 +7,8 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
-import { confirmTurn, performTurn, type TurnPresentation } from '@/lib/core/turn-service';
+import { dropHeldApprovalSession } from '@/lib/core/ai-turn';
+import { confirmTurn, performFixtureTurn, type TurnPresentation } from '@/lib/core/turn-service';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { buildCoreReport } from '@/lib/core/rules';
 import { SYNTHETIC_AI_BROWSE_CAPABILITY } from '@/lib/core/rules';
@@ -78,7 +79,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
 
   function run(key: string, world: FixtureWorld, script: unknown[]) {
     let index = 0;
-    return performTurn(
+    return performFixtureTurn(
       {
         ...owner,
         idempotencyKey: key,
@@ -110,7 +111,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   it('refuses an unknown capability before any planner call and does not call it unresolved', async () => {
     const calls = { n: 0 };
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('nope') });
-    const result = await performTurn(
+    const result = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'refuse-1',
@@ -150,7 +151,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
 
   it('stops an off-origin objective before the planner runs', async () => {
     const calls = { n: 0 };
-    const result = await performTurn(
+    const result = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'policy-1',
@@ -190,7 +191,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
         },
       ],
     });
-    const result = await performTurn(
+    const result = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'throw-1',
@@ -218,7 +219,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
     const paused = await run('cancel-wait', world, [{ type: 'click', selector: '#submit' }]);
     expect(paused.status).toBe('awaiting_approval');
-    const cancelled = await performTurn(
+    const cancelled = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'cancel-wait-cancel',
@@ -385,7 +386,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   it('keeps request and execution together when an awaited step throws', async () => {
     const calls = { planner: 0, session: 0 };
     const observe = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const observeResult = await performTurn(
+    const observeResult = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'inject-observe',
@@ -417,7 +418,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(calls.planner).toBe(0);
 
     await expect(
-      performTurn(
+      performFixtureTurn(
         {
           ...owner,
           idempotencyKey: 'inject-session',
@@ -466,7 +467,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
         },
       ],
     });
-    const wrapped = await performTurn(
+    const wrapped = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'inject-act-2',
@@ -495,27 +496,27 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
 
     let openedSessions = 0;
     const verify = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    await expect(
-      performTurn(
-        {
-          ...owner,
-          idempotencyKey: 'inject-verify',
-          kind: 'run',
-          targetUrl: `${origin}/form`,
-          capabilityId: 'synthetic-ai-browse',
+    const verified = await performFixtureTurn(
+      {
+        ...owner,
+        idempotencyKey: 'inject-verify',
+        kind: 'run',
+        targetUrl: `${origin}/form`,
+        capabilityId: 'synthetic-ai-browse',
+      },
+      {
+        db: db.prisma,
+        prices,
+        sessionFor: () => {
+          openedSessions += 1;
+          if (openedSessions > 1) throw new Error('injected verification');
+          return verify.open();
         },
-        {
-          db: db.prisma,
-          prices,
-          sessionFor: () => {
-            openedSessions += 1;
-            if (openedSessions > 1) throw new Error('injected verification');
-            return verify.open();
-          },
-          planner: async () => ({ type: 'finish', claim: sha256('tok') }),
-        },
-      ),
-    ).rejects.toThrow('injected verification');
+        planner: async () => ({ type: 'finish', claim: sha256('tok') }),
+      },
+    );
+    expect(openedSessions).toBe(1);
+    expect(verified.status).toBe('outcome_uncertain');
     const verifyRequest = await db.prisma.coreRequest.findFirst({
       where: { idempotencyKey: 'inject-verify' },
     });
@@ -528,7 +529,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
 
   it('refuses an instruction-check failure before any planner or browser call', async () => {
     const calls = { planner: 0, session: 0 };
-    const result = await performTurn(
+    const result = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'instruction-missing',
@@ -565,7 +566,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   });
 
   it('fails each pre-delegation site without leaving the rows disagreed', async () => {
-    const budget = await performTurn(
+    const budget = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-budget',
@@ -582,7 +583,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(budget.outcomeKind).toBe('budget_breach');
     await expectTogether(budget);
 
-    const unconfigured = await performTurn(
+    const unconfigured = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-unconfigured',
@@ -594,7 +595,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(unconfigured.outcomeKind).toBe('planner_unconfigured');
     await expectTogether(unconfigured);
 
-    const thrown = await performTurn(
+    const thrown = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-throw',
@@ -612,7 +613,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(thrown.outcomeKind).toBe('outcome_uncertain');
     await expectTogether(thrown);
 
-    const clarification = await performTurn(
+    const clarification = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-clarify',
@@ -628,7 +629,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(clarification.outcomeKind).toBe('clarification');
     await expectTogether(clarification);
 
-    const unsupported = await performTurn(
+    const unsupported = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-deterministic',
@@ -645,7 +646,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(unsupported.outcomeKind).toBe('unsupported-capability');
     await expectTogether(unsupported);
 
-    const noPlanner = await performTurn(
+    const noPlanner = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'pre-no-planner',
@@ -712,7 +713,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   it('does not click when cancel and confirm are interleaved', async () => {
     const first = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
     const paused = await run('interleave-cancel', first, [{ type: 'click', selector: '#submit' }]);
-    await performTurn(
+    await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'interleave-cancel-turn',
@@ -743,7 +744,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
       { db: db.prisma, sessionFor: () => second.open() },
     );
     expect('conflict' in confirmed).toBe(false);
-    const late = await performTurn(
+    const late = await performFixtureTurn(
       {
         ...owner,
         idempotencyKey: 'interleave-late-cancel',
@@ -783,18 +784,17 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   it('settles a session failure after consume inside the recovery try', async () => {
     const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
     const paused = await run('consume-gap', world, [{ type: 'click', selector: '#submit' }]);
+    const execution = await db.prisma.coreExecution.findFirstOrThrow({
+      where: { requestId: paused.requestId },
+    });
+    dropHeldApprovalSession(execution.id);
     const confirmed = await confirmTurn(
       owner,
       {
         approvalId: paused.pendingApproval?.approvalId ?? '',
         actionHash: paused.pendingApproval?.actionHash ?? '',
       },
-      {
-        db: db.prisma,
-        sessionFor: () => {
-          throw new Error('injected after consume');
-        },
-      },
+      { db: db.prisma },
     );
     expect('conflict' in confirmed).toBe(false);
     if ('conflict' in confirmed) return;
@@ -802,7 +802,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     const stored = await rows(paused.requestId);
     expect(stored.request?.status).toBe('outcome_uncertain');
     expect(stored.execution?.status).toBe('outcome_uncertain');
-    expect(stored.execution?.errorClass).toBe('interrupted_after_approval');
+    expect(stored.execution?.errorClass).toBe('session_lost');
     expect(world.submitCount).toBe(0);
     expect(stored.audits.some((row) => row.action === 'approval_consumed')).toBe(true);
   });

@@ -20,6 +20,7 @@ export class FixtureWorld {
   private path: string;
   private readonly pages: Map<string, FixturePage>;
   private buttonName: string;
+  private formValues: { name: string; value: string }[] = [];
 
   constructor(input: {
     origin: string;
@@ -35,6 +36,10 @@ export class FixtureWorld {
 
   mutateSubmitName(name: string): void {
     this.buttonName = name;
+  }
+
+  setFormValues(values: readonly { name: string; value: string }[]): void {
+    this.formValues = values.map((item) => ({ name: item.name, value: item.value }));
   }
 
   trustedOutcome(): string | null {
@@ -57,6 +62,7 @@ export class FixtureWorld {
           untrustedText: page?.untrustedText ?? '',
           elements,
           verificationText: page?.verificationText ?? null,
+          formValues: world.formValues.map((item) => ({ name: item.name, value: item.value })),
         };
       },
       async act(action: PlannerAction): Promise<void> {

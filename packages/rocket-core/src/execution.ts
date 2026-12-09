@@ -56,6 +56,27 @@ export const AI_BROWSER_BUDGET: ExecutionBudget = {
 /** Elapsed time past the duration budget plus this grace is unresolved, not terminated. */
 export const UNRESOLVED_GRACE_MS = 30_000;
 
+/** Active time still available. Approval waiting is not part of `elapsedActiveMs`. */
+export function remainingActiveMs(input: {
+  readonly elapsedActiveMs: number;
+  readonly maxDurationMs: number;
+}): number {
+  if (!Number.isFinite(input.elapsedActiveMs) || !Number.isFinite(input.maxDurationMs)) return 0;
+  return Math.max(0, input.maxDurationMs - Math.max(0, input.elapsedActiveMs));
+}
+
+/**
+ * The 150 s watchdog on active execution time, not on approval waiting.
+ * It fires when active time exceeds the task budget plus the 30 s grace.
+ */
+export function activeTimeUnresolved(input: {
+  readonly activeMs: number;
+  readonly maxDurationMs: number;
+}): boolean {
+  if (!Number.isFinite(input.activeMs) || input.activeMs < 0) return false;
+  return input.activeMs > input.maxDurationMs + UNRESOLVED_GRACE_MS;
+}
+
 export interface BudgetUsage {
   steps: number;
   aiTokens: number;

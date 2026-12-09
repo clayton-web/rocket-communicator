@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { MS_A_BUDGET, budgetBreach, canTransition, injectionSuspected } from '../src/execution.js';
+import {
+  AI_BROWSER_BUDGET,
+  MS_A_BUDGET,
+  activeTimeUnresolved,
+  budgetBreach,
+  canTransition,
+  injectionSuspected,
+  remainingActiveMs,
+} from '../src/execution.js';
 import { buildCoreReport } from '../src/report.js';
 
 describe('Core execution rules', () => {
@@ -25,6 +33,20 @@ describe('Core execution rules', () => {
         MS_A_BUDGET,
       ),
     ).toBe('ai_tokens');
+  });
+
+  it('counts active time across segments and excludes approval waiting from the 150 s watchdog', () => {
+    expect(AI_BROWSER_BUDGET.maxDurationMs).toBe(120_000);
+    const first = 100_000;
+    const waiting = 10 * 60_000;
+    const second = 50_001;
+    const active = first + second;
+    expect(active).toBe(150_001);
+    expect(remainingActiveMs({ elapsedActiveMs: first, maxDurationMs: 120_000 })).toBe(20_000);
+    expect(remainingActiveMs({ elapsedActiveMs: first + waiting, maxDurationMs: 120_000 })).toBe(0);
+    expect(activeTimeUnresolved({ activeMs: active, maxDurationMs: 120_000 })).toBe(true);
+    expect(activeTimeUnresolved({ activeMs: first, maxDurationMs: 120_000 })).toBe(false);
+    expect(activeTimeUnresolved({ activeMs: 150_000, maxDurationMs: 120_000 })).toBe(false);
   });
 
   it('treats an injected instruction as suspected and ignores ordinary page text', () => {

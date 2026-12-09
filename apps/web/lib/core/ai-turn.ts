@@ -5,48 +5,56 @@ import type { CoreStatus, DbClient } from '@aicaa/db';
 import { loadCoreIndex } from './core-db';
 import { logOperationalFailure } from '@/lib/observability/failure';
 
-import {
-  replayReadOnlySteps,
-  runBrowserLoop,
-  type BrowserSession,
-  type StepRecord,
-} from './ai-browser-adapter';
+import { runBrowserLoop, type BrowserSession, type StepRecord } from './ai-browser-adapter';
 import { createS1Planner } from './ai-planner-transport';
+import { openProductExecutionSession } from './confined-session';
 import { sha256Hex } from './digest';
 import { loadInstructionText } from './instruction-loader';
 import {
   AI_BROWSER_BUDGET,
+  BROWSER_ACTION_TIMEOUT_MS,
   CORE_CAPABILITY_REGISTRY,
   CORE_INSTRUCTION_CATALOG,
   CURRENT_INSTRUCTION_REVISION,
   DEFAULT_APPROVAL_TTL_MS,
+  MAX_OBJECTIVE_CHARS,
+  MAX_PROVIDER_CALLS_PER_RUN,
+  OD3_CEILINGS,
+  PROMPT_ASSEMBLY_VERSION,
   checkDelegationPolicy,
   actionHash,
+  activeTimeUnresolved,
   approvalSummary,
   assemblePlannerPrompt,
   buildContextManifest,
   buildUsageRows,
   calculatedCostUsd,
-  conservativeReservationUsd,
   judgeVerification,
   manifestDigest,
+  materialPayloadHash,
+  normalizeFormMethod,
   parseStepAuditNote,
   permissionsHash,
+  providerTimeoutMs,
+  quoteReservation,
   reconstructionDecision,
   requiredInstructionIds,
+  resolveModelPrice,
   retrieveInstructions,
+  s2EvaluationOrganizationAllowed,
   selectDeterministicCapability,
   usesBrowser,
   validateClassification,
   verifyInstructionSet,
   type AgentCapability,
+  type CallClass,
   type CoreReport,
   type MaterialEffect,
   type ModelPrice,
   type PlannerElement,
+  type SpendCeilings,
 } from './rules';
-
-const MAX_OUTPUT_TOKENS = 256;
+import type { ReserveDecision } from './ai-browser-adapter';
 
 export interface ObjectiveTurnCommand {
   organizationId: string;
@@ -59,10 +67,21 @@ export interface ObjectiveTurnCommand {
   parentRequestId?: string | null;
 }
 
+/** Test fixtures opt in with this. The product path never sets it. */
+export const FIXTURE_SESSION: unique symbol = Symbol('rocket-core-fixture-session');
+
+export function withFixtureSession<T extends object>(ports: T): T & { [FIXTURE_SESSION]: true } {
+  return { ...ports, [FIXTURE_SESSION]: true };
+}
+
 export interface ObjectiveTurnPorts {
   db: DbClient;
-  planner?: (prompt: string) => Promise<unknown> | unknown;
+  planner?: (prompt: string, signal?: AbortSignal) => Promise<unknown> | unknown;
   sessionFor?: (targetUrl: string) => BrowserSession | Promise<BrowserSession>;
+  /** When set, the run builds its session with the product confined constructor. */
+  productBrowser?: import('playwright-core').Browser;
+  /** Set only by withFixtureSession. Product execution leaves this unset. */
+  [FIXTURE_SESSION]?: true;
   prices?: Readonly<Record<string, ModelPrice>>;
   modelProvider?: string;
   modelId?: string;
@@ -70,6 +89,52 @@ export interface ObjectiveTurnPorts {
   now?: () => Date;
   registry?: readonly AgentCapability[];
   liveEndpoint?: string | null;
+  sourceCommit?: string | null;
+  fixtureId?: string | null;
+  fixtureContentHash?: string | null;
+  ceilings?: SpendCeilings;
+  evaluationAllowlist?: readonly string[];
+}
+
+interface HeldApprovalSession {
+  readonly session: BrowserSession;
+  readonly expiresAtMs: number;
+}
+
+const heldSessions = new Map<string, HeldApprovalSession>();
+
+export async function holdApprovalSession(
+  executionId: string,
+  session: BrowserSession,
+  expiresAtMs: number,
+): Promise<void> {
+  const previous = heldSessions.get(executionId);
+  if (previous && previous.session !== session) {
+    await previous.session.close().catch(() => undefined);
+  }
+  heldSessions.set(executionId, { session, expiresAtMs });
+}
+
+export async function dropHeldApprovalSession(executionId: string): Promise<void> {
+  const held = heldSessions.get(executionId);
+  if (!held) return;
+  heldSessions.delete(executionId);
+  await held.session.close().catch(() => undefined);
+}
+
+/** Missing or expired is fail-closed. The session is not rebuilt. */
+export async function takeHeldApprovalSession(
+  executionId: string,
+  nowMs: number,
+): Promise<BrowserSession | 'missing' | 'expired'> {
+  const held = heldSessions.get(executionId);
+  if (!held) return 'missing';
+  heldSessions.delete(executionId);
+  if (held.expiresAtMs <= nowMs) {
+    await held.session.close().catch(() => undefined);
+    return 'expired';
+  }
+  return held.session;
 }
 
 type Present<T> = (
@@ -119,6 +184,12 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
   const db = ports.db;
   const registry = ports.registry ?? CORE_CAPABILITY_REGISTRY;
   const now = ports.now ?? (() => new Date());
+  if (!s2EvaluationOrganizationAllowed(command.organizationId, ports.evaluationAllowlist)) {
+    return refuse(db, command, 'entitlement_denied', present, correlationId);
+  }
+  if ((command.objective?.length ?? 0) > MAX_OBJECTIVE_CHARS) {
+    return refuse(db, command, 'objective_rejected', present, correlationId);
+  }
   const selection = selectDeterministicCapability(registry, {
     capabilityId: command.capabilityId ?? null,
     objective: command.objective ?? null,
@@ -155,6 +226,8 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
   ).markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
   const startedAt = now();
   let executionId: string | null = null;
+  let browserSession: BrowserSession | undefined;
+  let sessionHeld = false;
   try {
     const texts = instructionTexts(
       capability ?? registry.find((entry) => entry.id === 'synthetic-ai-browse')!,
@@ -222,12 +295,18 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     const chosen = capability ?? SYNTHETIC_FALLBACK(registry);
+    const priced = resolveModelPrice(ports.modelId ?? 'mock-planner', ports.prices ?? null);
     const manifest = buildContextManifest({
       capabilityId: chosen.id,
       capabilityVersion: chosen.version,
       instructions: verified.instructions,
       objectiveDigest,
       fixtureOrigin: command.targetUrl ? new URL(command.targetUrl).origin : null,
+      sourceCommit: ports.sourceCommit ?? null,
+      fixtureId: ports.fixtureId ?? null,
+      fixtureContentHash: ports.fixtureContentHash ?? null,
+      modelId: ports.modelId ?? 'mock-planner',
+      pricingVersion: priced?.pricingVersion ?? null,
     });
     const execution = await (
       await loadCoreIndex()
@@ -248,53 +327,115 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     executionId = execution.id;
 
     let sequence = 1;
-    if (needsClassification) {
-      const prompt = assemblePlannerPrompt({
-        purpose: 'classify',
-        capabilityId: chosen.id,
-        capabilityVersion: chosen.version,
-        instructions: verified.instructions,
-        objectiveDigest,
-        permittedOrigins: [...chosen.permittedOrigins],
+    const callCounts = { classification: 0, planning: 0, replan: 0 };
+    const ceilings = ports.ceilings ?? OD3_CEILINGS;
+    const planner = ports.planner
+      ? createS1Planner({
+          liveEndpoint: ports.liveEndpoint ?? null,
+          script: ports.planner,
+        })
+      : null;
+    let lastPrompt = '';
+    let lastClass: CallClass = 'planning';
+    let lastStarted = 0;
+    let lastModel: string | null = null;
+
+    const instructionRef = verified.instructions.map((item) => `${item.id}@${item.pin}`).join(',');
+
+    async function recordCall(input: {
+      callSequence: number;
+      callClass: CallClass;
+      prompt: string;
+      latencyMs: number;
+      model: string | null;
+      usage: {
+        inputTokens: number;
+        outputTokens: number;
+        source?: 'provider' | 'estimated';
+      } | null;
+    }): Promise<void> {
+      const measurement = input.usage
+        ? input.usage.source === 'provider'
+          ? 'provider_reported'
+          : 'estimated'
+        : 'unavailable';
+      const tokens = input.usage
+        ? `${measurement}:${input.usage.inputTokens}/${input.usage.outputTokens}`
+        : 'unavailable';
+      const note = [
+        `seq=${input.callSequence}`,
+        `class=${input.callClass}`,
+        `source=${ports.sourceCommit ?? 'unsupplied'}`,
+        `fixture=${ports.fixtureId ?? '-'}`,
+        `fixtureHash=${ports.fixtureContentHash ?? '-'}`,
+        `objective=${objectiveDigest}`,
+        `instructions=${instructionRef}`,
+        `promptDigest=${sha256Hex(input.prompt)}`,
+        `model=${input.model ?? ports.modelId ?? 'mock-planner'}`,
+        `latencyMs=${input.latencyMs}`,
+        `tokens=${tokens}`,
+        `measurement=${measurement}`,
+        `assembly=${PROMPT_ASSEMBLY_VERSION}`,
+      ].join(' ');
+      await (
+        await loadCoreIndex()
+      ).createCoreAuditEvent(db, {
+        organizationId: command.organizationId,
+        actorKind: 'system',
+        ownerId: command.actorId,
+        action: 'planner_call',
+        outcome: 'recorded',
+        requestId: created.record.id,
+        executionId: execution.id,
+        correlationId,
+        note: note.length <= 2000 ? note : note.slice(0, 2000),
       });
-      const reserved = await reserveCall(
-        db,
-        command,
-        created.record.id,
-        execution.id,
-        sequence,
-        'classification',
-        prompt,
-        ports,
-        now,
-      );
-      if (reserved !== 'ok') {
-        await commitTerminal(db, {
-          organizationId: command.organizationId,
-          requestId: created.record.id,
-          executionId: execution.id,
-          status: 'failed',
-          completedAt: now(),
-          durationMs: now().getTime() - startedAt.getTime(),
-          outcomeKind: 'budget_breach',
-          verificationReference: null,
-          errorClass: 'budget_breach',
-          stepCount: 0,
-        });
-        return present(created.record.id, true, {
-          verificationReference: null,
-          outcomeKind: 'budget_breach',
-        });
+    }
+
+    async function gateCall(prompt: string, callClass: CallClass): Promise<ReserveDecision> {
+      if (sequence > MAX_PROVIDER_CALLS_PER_RUN) return 'call_cap';
+      if (callClass === 'classification' && callCounts.classification >= 1) return 'call_cap';
+      if (callClass === 'planning' && callCounts.planning >= 25) return 'call_cap';
+      if (callClass === 'replan' && callCounts.replan >= 1) return 'call_cap';
+      const quote = quoteReservation({ prompt, price: priced?.price ?? null });
+      if (!quote.ok) return quote.reason === 'prompt_bound' ? 'prompt_bound' : 'unknown_price';
+      const budgetMs = (capability ?? chosen).budget.maxDurationMs;
+      if (providerTimeoutMs(budgetMs - (now().getTime() - startedAt.getTime())) <= 0) {
+        return 'duration';
       }
-      if (!ports.planner) {
-        await (
-          await loadCoreIndex()
-        ).settleCoreSpend(db, {
-          organizationId: command.organizationId,
-          executionId: execution.id,
-          callSequence: sequence,
-          usage: null,
-        });
+      lastPrompt = prompt;
+      lastClass = callClass;
+      const reserved = await (
+        await loadCoreIndex()
+      ).reserveCoreSpend(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        callSequence: sequence,
+        callClass,
+        reservationUsd: quote.usd,
+        pricingVersion: priced?.pricingVersion ?? null,
+        now: now(),
+        limits: {
+          taskUsd: ceilings.taskUsd,
+          organizationMonthUsd: ceilings.organizationMonthUsd,
+          globalMonthUsd: ceilings.globalMonthUsd,
+          evaluationUsd: ceilings.evaluationUsd,
+        },
+      });
+      if (reserved.outcome === 'existing') return 'existing';
+      if (reserved.outcome === 'refused') return reserved.reason;
+      return 'ok';
+    }
+
+    function noteClass(callClass: CallClass): void {
+      if (callClass === 'classification') callCounts.classification += 1;
+      else if (callClass === 'replan') callCounts.replan += 1;
+      else callCounts.planning += 1;
+    }
+
+    if (needsClassification) {
+      if (!planner) {
         await commitTerminal(db, {
           organizationId: command.organizationId,
           requestId: created.record.id,
@@ -312,16 +453,102 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           outcomeKind: 'planner_unconfigured',
         });
       }
+      const prompt = assemblePlannerPrompt({
+        purpose: 'classify',
+        capabilityId: chosen.id,
+        capabilityVersion: chosen.version,
+        instructions: verified.instructions,
+        objectiveDigest,
+        objectiveText: command.objective ?? null,
+        sourceCommit: ports.sourceCommit ?? null,
+        fixtureId: ports.fixtureId ?? null,
+        fixtureContentHash: ports.fixtureContentHash ?? null,
+        permittedOrigins: [...chosen.permittedOrigins],
+      });
+      const reserved = await gateCall(prompt, 'classification');
+      if (reserved !== 'ok') {
+        await commitTerminal(db, {
+          organizationId: command.organizationId,
+          requestId: created.record.id,
+          executionId: execution.id,
+          status: 'failed',
+          completedAt: now(),
+          durationMs: now().getTime() - startedAt.getTime(),
+          outcomeKind: reserved === 'prompt_bound' ? 'policy_rejection' : 'budget_breach',
+          verificationReference: null,
+          errorClass: reserved,
+          stepCount: 0,
+        });
+        return present(created.record.id, true, {
+          verificationReference: null,
+          outcomeKind: reserved === 'prompt_bound' ? 'policy_rejection' : 'budget_breach',
+        });
+      }
       let raw: unknown;
+      const startedCall = Date.now();
+      const current = sequence;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        raw = await ports.planner(prompt);
-      } catch {
+        const timeoutMs = providerTimeoutMs(
+          (capability ?? chosen).budget.maxDurationMs - (now().getTime() - startedAt.getTime()),
+        );
+        const result = await Promise.race([
+          planner(prompt),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('provider_timeout')), timeoutMs);
+          }),
+        ]);
+        noteClass('classification');
+        sequence += 1;
+        raw = result.action;
+        lastModel = result.model;
+        const usage = result.usage;
         await (
           await loadCoreIndex()
         ).settleCoreSpend(db, {
           organizationId: command.organizationId,
           executionId: execution.id,
-          callSequence: sequence,
+          callSequence: current,
+          usage:
+            usage && priced
+              ? {
+                  inputTokens: usage.inputTokens,
+                  outputTokens: usage.outputTokens,
+                  calculatedUsd: calculatedCostUsd({
+                    inputTokens: usage.inputTokens,
+                    outputTokens: usage.outputTokens,
+                    price: priced.price,
+                  }),
+                  pricingVersion: priced.pricingVersion,
+                  source: usage.source ?? 'estimated',
+                }
+              : null,
+        });
+        await recordCall({
+          callSequence: current,
+          callClass: 'classification',
+          prompt,
+          latencyMs: Date.now() - startedCall,
+          model: result.model,
+          usage,
+        });
+      } catch {
+        noteClass('classification');
+        sequence += 1;
+        await (
+          await loadCoreIndex()
+        ).settleCoreSpend(db, {
+          organizationId: command.organizationId,
+          executionId: execution.id,
+          callSequence: current,
+          usage: null,
+        });
+        await recordCall({
+          callSequence: current,
+          callClass: 'classification',
+          prompt,
+          latencyMs: Date.now() - startedCall,
+          model: null,
           usage: null,
         });
         await commitTerminal(db, {
@@ -340,16 +567,9 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           verificationReference: null,
           outcomeKind: 'outcome_uncertain',
         });
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      await (
-        await loadCoreIndex()
-      ).settleCoreSpend(db, {
-        organizationId: command.organizationId,
-        executionId: execution.id,
-        callSequence: sequence,
-        usage: usageFor(ports, prompt),
-      });
-      sequence += 1;
       const classified = validateClassification(registry, raw);
       if (classified.outcome !== 'selected') {
         await commitTerminal(db, {
@@ -373,6 +593,24 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     const active = capability ?? chosen;
+    if (!active.enabled) {
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'entitlement_denied',
+        verificationReference: null,
+        errorClass: 'entitlement_denied',
+        stepCount: 0,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'entitlement_denied',
+      });
+    }
     if (active.kind !== 'ai') {
       await commitTerminal(db, {
         organizationId: command.organizationId,
@@ -391,7 +629,8 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         outcomeKind: 'unsupported-capability',
       });
     }
-    if (!command.targetUrl || !ports.sessionFor || !ports.planner) {
+    const fixtureSession = ports[FIXTURE_SESSION] === true && Boolean(ports.sessionFor);
+    if (!command.targetUrl || !ports.planner) {
       await commitTerminal(db, {
         organizationId: command.organizationId,
         requestId: created.record.id,
@@ -409,7 +648,26 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         outcomeKind: 'planner_unconfigured',
       });
     }
+    if (!ports.productBrowser && !fixtureSession) {
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'confinement_unconfigured',
+        verificationReference: null,
+        errorClass: 'confinement_unconfigured',
+        stepCount: 0,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'confinement_unconfigured',
+      });
+    }
 
+    const origin = new URL(command.targetUrl).origin;
     const policy = checkDelegationPolicy({
       capability: active,
       targetUrl: command.targetUrl,
@@ -421,6 +679,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         estimatedCostUsd: 0,
       },
       coreEnabled: true,
+      exactOrigin: origin,
     });
     if (policy.outcome === 'refused') {
       await commitTerminal(db, {
@@ -441,8 +700,39 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       });
     }
 
-    const origin = new URL(command.targetUrl).origin;
-    const session = await Promise.resolve(ports.sessionFor(command.targetUrl));
+    let session: BrowserSession;
+    try {
+      session = ports.productBrowser
+        ? await openProductExecutionSession({
+            targetUrl: command.targetUrl,
+            browser: ports.productBrowser,
+            actionTimeoutMs: Math.min(
+              BROWSER_ACTION_TIMEOUT_MS,
+              Math.max(1, active.budget.maxDurationMs),
+            ),
+          })
+        : await Promise.resolve(ports.sessionFor!(command.targetUrl));
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'origin') throw error;
+      await commitTerminal(db, {
+        organizationId: command.organizationId,
+        requestId: created.record.id,
+        executionId: execution.id,
+        status: 'failed',
+        completedAt: now(),
+        durationMs: now().getTime() - startedAt.getTime(),
+        outcomeKind: 'confinement_invalid',
+        verificationReference: null,
+        errorClass: 'confinement_invalid',
+        stepCount: 0,
+      });
+      return present(created.record.id, true, {
+        verificationReference: null,
+        outcomeKind: 'confinement_invalid',
+      });
+    }
+    browserSession = session;
+    let providerTimeMs = 0;
     const perms = permissionsHash(
       {
         capabilityId: active.id,
@@ -450,14 +740,12 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         permittedOrigins: active.permittedOrigins,
         actorId: command.actorId,
         organizationId: command.organizationId,
+        enabled: active.enabled,
+        tools: active.tools,
+        budget: active.budget,
       },
       sha256Hex,
     );
-    const planner = createS1Planner({
-      liveEndpoint: ports.liveEndpoint ?? null,
-      script: ports.planner,
-    });
-    let callSequence = sequence;
     const loop = await runBrowserLoop({
       session,
       budget: active.budget.maxSteps > 0 ? active.budget : AI_BROWSER_BUDGET,
@@ -472,6 +760,10 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           capabilityVersion: active.version,
           instructions: verified.instructions,
           objectiveDigest,
+          objectiveText: command.objective ?? null,
+          sourceCommit: ports.sourceCommit ?? null,
+          fixtureId: ports.fixtureId ?? null,
+          fixtureContentHash: ports.fixtureContentHash ?? null,
           permittedOrigins: [...active.permittedOrigins],
           observation: {
             path: observation.path,
@@ -479,70 +771,84 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
             elements: observation.elements,
           },
         }),
-      reserve: async (promptChars) => {
-        const current = callSequence;
-        const price = priceFor(ports);
-        const reservation = conservativeReservationUsd({
-          promptChars,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          price,
-        });
-        const reserved = await (
-          await loadCoreIndex()
-        ).reserveCoreSpend(db, {
-          organizationId: command.organizationId,
-          requestId: created.record.id,
-          executionId: execution.id,
-          callSequence: current,
-          callClass: 'planning',
-          reservationUsd: reservation,
-          pricingVersion: price ? 's1-mock' : null,
-          now: now(),
-        });
-        if (reserved.outcome === 'refused') return 'refused';
-        if (reserved.outcome === 'existing') return 'existing';
-        return 'ok';
-      },
+      reserve: async (prompt, meta) => gateCall(prompt, meta?.callClass ?? 'planning'),
       plan: async (prompt) => {
-        const current = callSequence;
-        callSequence += 1;
+        lastPrompt = prompt;
+        lastStarted = Date.now();
+        const timeoutMs = providerTimeoutMs(
+          active.budget.maxDurationMs - (now().getTime() - startedAt.getTime()),
+        );
+        const providerStarted = Date.now();
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const abort = () => controller.abort();
+        const planned = planner!(prompt, controller.signal).then((value) => {
+          if (controller.signal.aborted) throw new Error('provider_timeout');
+          return value;
+        });
+        void planned.catch(() => undefined);
         try {
-          return await planner(prompt);
+          const result = await Promise.race([
+            planned,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                abort();
+                reject(new Error('provider_timeout'));
+              }, timeoutMs);
+            }),
+          ]);
+          if (controller.signal.aborted) throw new Error('provider_timeout');
+          noteClass(lastClass);
+          sequence += 1;
+          lastModel = result.model;
+          return result;
         } catch (error) {
-          await (
-            await loadCoreIndex()
-          ).settleCoreSpend(db, {
-            organizationId: command.organizationId,
-            executionId: execution.id,
-            callSequence: current,
-            usage: null,
-          });
+          providerTimeMs = Math.max(providerTimeMs, Date.now() - providerStarted);
+          noteClass(lastClass);
+          sequence += 1;
+          lastModel = null;
           throw error;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       },
       settle: async (usage) => {
-        const settledSequence = callSequence - 1;
-        const price = priceFor(ports);
+        const settledSequence = sequence - 1;
+        const settled =
+          usage && priced
+            ? {
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                calculatedUsd: calculatedCostUsd({
+                  inputTokens: usage.inputTokens,
+                  outputTokens: usage.outputTokens,
+                  price: priced.price,
+                }),
+                pricingVersion: priced.pricingVersion,
+                source: usage.source ?? ('estimated' as const),
+              }
+            : null;
         await (
           await loadCoreIndex()
         ).settleCoreSpend(db, {
           organizationId: command.organizationId,
           executionId: execution.id,
           callSequence: settledSequence,
-          usage:
-            usage && price
-              ? {
-                  inputTokens: usage.inputTokens,
-                  outputTokens: usage.outputTokens,
-                  calculatedUsd: calculatedCostUsd({
-                    inputTokens: usage.inputTokens,
-                    outputTokens: usage.outputTokens,
-                    price,
-                  }),
-                  pricingVersion: 's1-mock',
-                  source: 'estimated',
-                }
-              : null,
+          usage: settled,
+        });
+        await recordCall({
+          callSequence: settledSequence,
+          callClass: lastClass,
+          prompt: lastPrompt,
+          latencyMs: Math.max(0, Date.now() - lastStarted),
+          model: lastModel,
+          usage: settled
+            ? {
+                inputTokens: settled.inputTokens,
+                outputTokens: settled.outputTokens,
+                source: settled.source,
+              }
+            : null,
         });
       },
       isCancelled: async () => {
@@ -552,7 +858,19 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         return request.status === 'cancelled';
       },
     });
-    await session.close();
+    const needsReadBack = loop.kind !== 'pause' && loop.kind !== 'stop';
+    const verificationText = needsReadBack ? (await session.observe()).verificationText : null;
+    if (loop.kind === 'pause') {
+      await holdApprovalSession(
+        execution.id,
+        session,
+        now().getTime() + (ports.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS),
+      );
+      sessionHeld = true;
+    } else {
+      await session.close();
+      browserSession = undefined;
+    }
     await writeSteps(db, {
       organizationId: command.organizationId,
       actorId: command.actorId,
@@ -640,8 +958,14 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
     }
 
     if (loop.kind === 'stop') {
-      const status: CoreStatus =
-        loop.outcomeKind === 'cancelled' || loop.errorClass === 'cancelled'
+      const activeMs = Math.max(loop.durationMs, providerTimeMs);
+      const unresolved = activeTimeUnresolved({
+        activeMs,
+        maxDurationMs: active.budget.maxDurationMs,
+      });
+      const status: CoreStatus = unresolved
+        ? 'outcome_uncertain'
+        : loop.outcomeKind === 'cancelled' || loop.errorClass === 'cancelled'
           ? 'cancelled'
           : loop.outcomeKind === 'outcome_uncertain'
             ? 'outcome_uncertain'
@@ -652,10 +976,10 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
         executionId: execution.id,
         status,
         completedAt: now(),
-        durationMs: loop.durationMs,
-        outcomeKind: loop.outcomeKind,
+        durationMs: activeMs,
+        outcomeKind: unresolved ? 'outcome_uncertain' : loop.outcomeKind,
         verificationReference: null,
-        errorClass: loop.errorClass,
+        errorClass: unresolved ? 'budget_duration' : loop.errorClass,
         stepCount: loop.steps,
         usageRows: buildUsageRows({
           requestId: command.idempotencyKey,
@@ -663,7 +987,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           capabilityVersion: '1',
           organizationId: command.organizationId,
           actorId: command.actorId,
-          durationMs: loop.durationMs,
+          durationMs: activeMs,
           steps: loop.steps,
         }),
       });
@@ -692,13 +1016,12 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       });
     }
 
-    const verificationText = await readVerification(ports, command.targetUrl);
     const readBackDigest = verificationText ? sha256Hex(verificationText) : null;
     const judgment = judgeVerification(
       {
         stopped: false,
         outcomeKind: null,
-        claimDigest: loop.claim,
+        claimDigest: sha256Hex(loop.claim),
         errorClass: null,
         steps: loop.steps,
         attempt: 1,
@@ -744,6 +1067,10 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
       outcomeKind: judgment.outcomeKind,
     });
   } catch (error) {
+    if (sessionHeld && executionId) await dropHeldApprovalSession(executionId);
+    else await browserSession?.close().catch(() => undefined);
+    sessionHeld = false;
+    browserSession = undefined;
     await settleObjectiveFailure(db, command, created.record.id, executionId, correlationId);
     throw error;
   }
@@ -777,73 +1104,6 @@ function instructionTexts(capability: AgentCapability): {
   const texts: Record<string, string | null> = {};
   for (const id of ids) texts[id] = loadInstructionText(id);
   return { ids, texts };
-}
-
-function priceFor(ports: ObjectiveTurnPorts): ModelPrice | null {
-  const modelId = ports.modelId ?? 'mock-planner';
-  return ports.prices?.[modelId] ?? null;
-}
-
-function usageFor(ports: ObjectiveTurnPorts, prompt: string) {
-  const price = priceFor(ports);
-  if (!price) return null;
-  return {
-    inputTokens: Math.max(1, Math.ceil(prompt.length / 4)),
-    outputTokens: 4,
-    calculatedUsd: calculatedCostUsd({
-      inputTokens: Math.max(1, Math.ceil(prompt.length / 4)),
-      outputTokens: 4,
-      price,
-    }),
-    pricingVersion: 's1-mock',
-    source: 'estimated' as const,
-  };
-}
-
-async function reserveCall(
-  db: DbClient,
-  command: ObjectiveTurnCommand,
-  requestId: string,
-  executionId: string,
-  sequence: number,
-  callClass: string,
-  prompt: string,
-  ports: ObjectiveTurnPorts,
-  now: () => Date,
-): Promise<'ok' | 'refused'> {
-  const price = priceFor(ports);
-  const reservation = conservativeReservationUsd({
-    promptChars: prompt.length,
-    maxOutputTokens: MAX_OUTPUT_TOKENS,
-    price,
-  });
-  const reserved = await (
-    await loadCoreIndex()
-  ).reserveCoreSpend(db, {
-    organizationId: command.organizationId,
-    requestId,
-    executionId,
-    callSequence: sequence,
-    callClass,
-    reservationUsd: reservation,
-    pricingVersion: price ? 's1-mock' : null,
-    now: now(),
-  });
-  return reserved.outcome === 'reserved' ? 'ok' : 'refused';
-}
-
-async function readVerification(
-  ports: ObjectiveTurnPorts,
-  targetUrl: string,
-): Promise<string | null> {
-  if (!ports.sessionFor) return null;
-  const session = await Promise.resolve(ports.sessionFor(targetUrl));
-  try {
-    const observation = await session.observe();
-    return observation.verificationText;
-  } finally {
-    await session.close();
-  }
 }
 
 async function commitTerminal(
@@ -1086,25 +1346,6 @@ export async function confirmAndContinue(input: {
       outcomeKind: 'outcome_uncertain',
     };
   }
-  if (!input.ports.sessionFor) {
-    await commitTerminal(input.db, {
-      organizationId: input.organizationId,
-      requestId: consumed.requestId,
-      executionId: consumed.executionId,
-      status: 'outcome_uncertain',
-      completedAt: now(),
-      durationMs: 0,
-      outcomeKind: 'outcome_uncertain',
-      verificationReference: null,
-      errorClass: 'session_missing',
-      stepCount: approval.stepIndex,
-    });
-    return {
-      outcome: 'continued',
-      requestId: consumed.requestId,
-      outcomeKind: 'outcome_uncertain',
-    };
-  }
   const effect: MaterialEffect = {
     actionType: approval.actionType,
     origin: approval.targetOrigin,
@@ -1154,50 +1395,84 @@ export async function confirmAndContinue(input: {
         outcomeKind: 'outcome_uncertain',
       };
     }
-    const notes = await (
-      await loadCoreIndex()
-    ).listCoreStepNotes(input.db, input.organizationId, consumed.executionId);
-    const steps = notes
-      .map((row) => parseStepAuditNote(row.note))
-      .filter((step): step is NonNullable<typeof step> => step !== null);
-    session = await Promise.resolve(input.ports.sessionFor(`${effect.origin}${effect.path}`));
-    const replayComplete = await replayReadOnlySteps({
-      session,
-      steps,
-      consequentialSelector: effect.selector,
-    });
+    const held = await takeHeldApprovalSession(consumed.executionId, now().getTime());
+    if (held === 'missing' || held === 'expired') {
+      await commitTerminal(input.db, {
+        organizationId: input.organizationId,
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        status: 'outcome_uncertain',
+        completedAt: now(),
+        durationMs: 0,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: held === 'expired' ? 'approval_expired' : 'session_lost',
+        stepCount: approval.stepIndex,
+      });
+      return {
+        outcome: 'continued',
+        requestId: consumed.requestId,
+        outcomeKind: 'outcome_uncertain',
+      };
+    }
+    session = held;
     const observation = await session.observe();
-    const liveElement = observation.elements.find(
-      (item: PlannerElement) => item.selector === effect.selector,
-    );
-    const live: MaterialEffect | null = liveElement
-      ? {
-          ...effect,
-          elementIdentity: liveElement.identity,
-          accessibleName: liveElement.accessibleName,
-          formAction: liveElement.formAction,
-          formMethod: liveElement.formMethod,
-          path: observation.path,
-          origin: session.origin,
-        }
-      : null;
-    const decision = reconstructionDecision({ replayComplete, live, approved: effect });
+    const liveElement =
+      effect.selector === ''
+        ? null
+        : observation.elements.find((item: PlannerElement) => item.selector === effect.selector);
+    const livePayload = materialPayloadHash(observation.formValues ?? [], sha256Hex);
+    const live: MaterialEffect | null =
+      effect.actionType === 'navigate'
+        ? {
+            actionType: 'navigate',
+            origin: session.origin,
+            path: observation.path,
+            selector: '',
+            elementIdentity: '',
+            accessibleName: '',
+            formAction: effect.formAction,
+            formMethod: 'get',
+            payloadHash: livePayload,
+          }
+        : liveElement
+          ? {
+              actionType: effect.actionType,
+              origin: session.origin,
+              path: observation.path,
+              selector: liveElement.selector,
+              elementIdentity: liveElement.identity,
+              accessibleName: liveElement.accessibleName,
+              formAction: liveElement.formAction,
+              formMethod: normalizeFormMethod(liveElement.formMethod),
+              payloadHash: livePayload,
+            }
+          : null;
+    const decision = reconstructionDecision({ replayComplete: true, live, approved: effect });
     const currentPerms = approval.permissionsHash;
     const capability = (input.ports.registry ?? CORE_CAPABILITY_REGISTRY).find(
       (entry) => entry.id === request.workflowId,
     );
-    const recomputed = capability
-      ? permissionsHash(
-          {
-            capabilityId: capability.id,
-            capabilityVersion: capability.version,
-            permittedOrigins: capability.permittedOrigins,
-            actorId: input.actorId,
-            organizationId: input.organizationId,
-          },
-          sha256Hex,
-        )
-      : null;
+    const allowlisted = s2EvaluationOrganizationAllowed(
+      input.organizationId,
+      input.ports.evaluationAllowlist,
+    );
+    const recomputed =
+      capability && capability.enabled && allowlisted
+        ? permissionsHash(
+            {
+              capabilityId: capability.id,
+              capabilityVersion: capability.version,
+              permittedOrigins: capability.permittedOrigins,
+              actorId: input.actorId,
+              organizationId: input.organizationId,
+              enabled: capability.enabled,
+              tools: capability.tools,
+              budget: capability.budget,
+            },
+            sha256Hex,
+          )
+        : null;
     const expired = approval.expiresAt.getTime() <= now().getTime();
     const cancelled =
       (
@@ -1287,6 +1562,26 @@ export async function confirmAndContinue(input: {
     const owned = await (
       await loadCoreIndex()
     ).getCoreExecutionForRequest(input.db, input.organizationId, consumed.requestId);
+    const priorActive = owned?.durationMs ?? 0;
+    if (priorActive >= (capability?.budget.maxDurationMs ?? 120_000)) {
+      await commitTerminal(input.db, {
+        organizationId: input.organizationId,
+        requestId: consumed.requestId,
+        executionId: consumed.executionId,
+        status: 'outcome_uncertain',
+        completedAt: now(),
+        durationMs: priorActive,
+        outcomeKind: 'outcome_uncertain',
+        verificationReference: null,
+        errorClass: 'budget_duration',
+        stepCount: approval.stepIndex,
+      });
+      return {
+        outcome: 'continued',
+        requestId: consumed.requestId,
+        outcomeKind: 'outcome_uncertain',
+      };
+    }
     if (owned?.continuationOwner !== lease) {
       await commitTerminal(input.db, {
         organizationId: input.organizationId,
@@ -1306,7 +1601,45 @@ export async function confirmAndContinue(input: {
         outcomeKind: 'outcome_uncertain',
       };
     }
-    await session.act({ type: 'click', selector: effect.selector });
+    const segmentStart = now().getTime();
+    const segmentRealStart = Date.now();
+    const remaining = Math.max(0, (capability?.budget.maxDurationMs ?? 120_000) - priorActive);
+    const actBudget = Math.min(BROWSER_ACTION_TIMEOUT_MS, remaining);
+    let actTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        session.act({ type: 'click', selector: effect.selector }),
+        new Promise<never>((_, reject) => {
+          actTimer = setTimeout(() => reject(new Error('active_budget')), actBudget);
+        }),
+      ]);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'active_budget') {
+        const consumedMs = Math.max(actBudget, Date.now() - segmentRealStart);
+        const activeMs = priorActive + consumedMs;
+        await commitTerminal(input.db, {
+          organizationId: input.organizationId,
+          requestId: consumed.requestId,
+          executionId: consumed.executionId,
+          status: 'outcome_uncertain',
+          completedAt: now(),
+          durationMs: activeMs,
+          outcomeKind: 'outcome_uncertain',
+          verificationReference: null,
+          errorClass: 'budget_duration',
+          stepCount: approval.stepIndex,
+        });
+        return {
+          outcome: 'continued',
+          requestId: consumed.requestId,
+          outcomeKind: 'outcome_uncertain',
+        };
+      }
+      throw error;
+    } finally {
+      if (actTimer) clearTimeout(actTimer);
+    }
+    const continuedActive = priorActive + Math.max(0, now().getTime() - segmentStart);
     const observed = (await session.observe()).verificationText;
     const expected = session.trustedOutcome?.() ?? null;
     const matched = observed !== null && expected !== null && observed === expected;
@@ -1317,7 +1650,7 @@ export async function confirmAndContinue(input: {
       executionId: consumed.executionId,
       status: matched ? 'completed' : 'outcome_uncertain',
       completedAt: now(),
-      durationMs: 0,
+      durationMs: continuedActive,
       outcomeKind: matched ? 'verified_read_back' : 'outcome_uncertain',
       verificationReference: digest,
       errorClass: matched ? null : 'verification_uncertain',
@@ -1391,6 +1724,7 @@ export async function rejectAndStop(input: {
     now: (input.now ?? (() => new Date()))(),
   });
   if (result.outcome !== 'rejected') return { outcome: 'conflict' };
+  await dropHeldApprovalSession(result.executionId);
   await (
     await loadCoreIndex()
   ).createCoreAuditEvent(input.db, {
