@@ -42,15 +42,25 @@ export const MS_A_BUDGET: ExecutionBudget = {
 };
 
 /**
- * OD-3 limits for the synthetic AI browser capability.
- * The dollar caps are enforced again as spend commitments before each provider call.
+ * Action backstop for an AI browser task (OD-3 amended).
+ * This counts actions, not a fixed planner-step quota.
+ */
+export const ACTION_BACKSTOP = 150;
+
+/** Active execution backstop. Time spent waiting for owner approval is not included. */
+export const ACTIVE_EXECUTION_BACKSTOP_MS = 30 * 60 * 1000;
+
+/**
+ * Bounds for the synthetic AI browser capability.
+ * Token and dollar ceilings are not enforced here. Accounting and unusual-spend
+ * notices replace them. A non-finite ceiling means that check is off.
  */
 export const AI_BROWSER_BUDGET: ExecutionBudget = {
-  maxSteps: 25,
-  maxAiTokens: 200_000,
-  maxDurationMs: 120_000,
+  maxSteps: ACTION_BACKSTOP,
+  maxAiTokens: Number.POSITIVE_INFINITY,
+  maxDurationMs: ACTIVE_EXECUTION_BACKSTOP_MS,
   maxReadOnlyRetries: 2,
-  maxEstimatedCostUsd: 0.5,
+  maxEstimatedCostUsd: Number.POSITIVE_INFINITY,
 };
 
 /** Elapsed time past the duration budget plus this grace is unresolved, not terminated. */
@@ -68,7 +78,7 @@ export function budgetBreach(usage: BudgetUsage, budget: ExecutionBudget): strin
   if (usage.steps > budget.maxSteps) {
     return 'steps';
   }
-  if (usage.aiTokens > budget.maxAiTokens) {
+  if (Number.isFinite(budget.maxAiTokens) && usage.aiTokens > budget.maxAiTokens) {
     return 'ai_tokens';
   }
   if (usage.durationMs > budget.maxDurationMs) {
@@ -77,7 +87,10 @@ export function budgetBreach(usage: BudgetUsage, budget: ExecutionBudget): strin
   if (usage.retries > budget.maxReadOnlyRetries) {
     return 'retries';
   }
-  if (usage.estimatedCostUsd > budget.maxEstimatedCostUsd) {
+  if (
+    Number.isFinite(budget.maxEstimatedCostUsd) &&
+    usage.estimatedCostUsd > budget.maxEstimatedCostUsd
+  ) {
     return 'estimated_cost';
   }
   return null;

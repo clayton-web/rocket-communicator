@@ -44,6 +44,8 @@ export {
 
 export {
   CORE_STATUSES,
+  ACTION_BACKSTOP,
+  ACTIVE_EXECUTION_BACKSTOP_MS,
   AI_BROWSER_BUDGET,
   MS_A_BUDGET,
   UNRESOLVED_GRACE_MS,
@@ -119,10 +121,12 @@ export {
   COMMITMENT_STATES,
   MAX_AI_STEPS,
   MONTH_LIMIT_USD,
+  SPEND_LIMITS_OFF,
   TASK_LIMIT_USD,
   calculatedCostUsd,
   conservativeReservationUsd,
   countedCommitmentUsd,
+  parseSpendLimits,
   tokensFromChars,
   utcMonthWindow,
   withinSpendLimits,
@@ -131,7 +135,82 @@ export {
   type CommitmentState,
   type LimitRefusal,
   type ModelPrice,
+  type SpendLimitConfig,
 } from './spend.js';
+
+export {
+  GPT_62_SOL_PRICING,
+  NANO_PER_USD,
+  nanoToUsd,
+  priceGpt62Sol,
+  usdToNano,
+  type PricedUsage,
+  type TokenUsage as PricedTokenUsage,
+} from './pricing.js';
+
+export {
+  NO_PROGRESS_STEP_LIMIT,
+  REPEATED_ACTION_LIMIT,
+  blankSignals,
+  progressDecision,
+  type ProgressAction,
+  type ProgressSignals,
+  type ProgressStep,
+  type ProgressStop,
+} from './progress.js';
+
+export {
+  DEFAULT_ANOMALY,
+  unusualSpendNotices,
+  type AnomalySettings,
+  type SettledTaskCost,
+  type SpendNotice,
+} from './anomaly.js';
+
+export {
+  conversationalSpend,
+  executeSpendSql,
+  spendSql,
+  type SpendAnswer,
+  type SpendLedgerRow,
+  type SpendQuestion,
+} from './spend-query.js';
+
+export {
+  ACTION_LIMIT,
+  ACTIVE_BACKSTOP_MS,
+  DEFAULT_EXECUTION_SLOTS,
+  DEFAULT_RESERVATION,
+  GUEST_SUBUID_COUNT,
+  LIVENESS_INTERVAL_MS,
+  LIVENESS_STALE_MS,
+  ONE_USD_NANO,
+  PHONE_OFFLINE,
+  PHONE_PROGRESS,
+  PHONE_UNKNOWN,
+  PROVIDER_BILLING_LIMIT,
+  SLOT_UID_SPAN,
+  createExecutionCoordinator,
+  createMemoryConsequentialPort,
+  parseSlotCount,
+  phoneHostState,
+  slotWorkspacePaths,
+  subordinateUidBlock,
+  waitingPhone,
+  type ConsequentialDisposition,
+  type ConsequentialOutcomePort,
+  type DispatchNote,
+  type ExecutionCoordinatorOptions,
+  type ExecutionTaskInput,
+  type LivenessRecord,
+  type PhoneSurface,
+  type RuntimeTaskStatus,
+  type ScriptedTurn,
+  type ScriptedUsage,
+  type SlotView,
+  type SubordinateUidBlock,
+  type TaskView,
+} from './runtime.js';
 
 export {
   DEFAULT_APPROVAL_TTL_MS,

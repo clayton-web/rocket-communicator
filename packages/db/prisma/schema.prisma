@@ -1489,3 +1489,38 @@ model CoreActionEvent {
   @@index([organizationId, actionId, kind], map: "core_action_event_org_action_kind_idx")
   @@map("core_action_event")
 }
+
+/// One row per execution worker. The phone derives its host state from this record.
+model ExecutionHostLiveness {
+  workerId       String    @id @map("worker_id") @db.VarChar(64)
+  recordedAt     DateTime  @map("recorded_at") @db.Timestamptz(3)
+  gracefulStopAt DateTime? @map("graceful_stop_at") @db.Timestamptz(3)
+  slotCount      Int       @map("slot_count")
+  busySlots      Int       @map("busy_slots")
+  waitingTasks   Int       @map("waiting_tasks")
+
+  @@map("execution_host_liveness")
+}
+
+/// A task occupying a slot. Interrupted rows stay interrupted until a person restarts them.
+model ExecutionTaskRun {
+  id            String   @id @db.VarChar(64)
+  workerId      String   @map("worker_id") @db.VarChar(64)
+  taskId        String   @map("task_id") @db.VarChar(64)
+  slotIndex     Int?     @map("slot_index")
+  status        String   @db.VarChar(32)
+  capabilityId  String   @map("capability_id") @db.VarChar(128)
+  provider      String?  @db.VarChar(64)
+  modelId       String?  @map("model_id") @db.VarChar(128)
+  profileDir    String   @map("profile_dir") @db.VarChar(512)
+  runDir        String   @map("run_dir") @db.VarChar(512)
+  uidStart      Int      @map("uid_start")
+  uidCount      Int      @map("uid_count")
+  stopReason    String?  @map("stop_reason") @db.VarChar(64)
+  restartedFrom String?  @map("restarted_from") @db.VarChar(64)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workerId, status], map: "execution_task_run_worker_status_idx")
+  @@map("execution_task_run")
+}

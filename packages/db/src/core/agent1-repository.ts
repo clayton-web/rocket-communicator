@@ -4,8 +4,16 @@ import type { DbClient } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
 
-const TASK_LIMIT_USD = 0.5;
-const MONTH_LIMIT_USD = 50;
+/** Dollar limits are optional. Omitted or null means that ceiling is off. */
+export interface CoreSpendLimits {
+  readonly taskLimitUsd: number | null;
+  readonly monthLimitUsd: number | null;
+}
+
+export const SPEND_LIMITS_OFF: CoreSpendLimits = {
+  taskLimitUsd: null,
+  monthLimitUsd: null,
+};
 
 function utcMonthWindow(now: Date): { start: Date; end: Date } {
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
@@ -82,6 +90,8 @@ export interface ReserveCoreSpendInput {
   reservationUsd: number | null;
   pricingVersion: string | null;
   now?: Date;
+  /** Unset by default. Pass numbers to enforce a task or month ceiling. */
+  limits?: CoreSpendLimits;
 }
 
 export type ReserveCoreSpendResult =
@@ -128,12 +138,14 @@ export async function reserveCoreSpend(
       countedUsd(tx, { recordedAt: { gte: month.start, lt: month.end } }),
     ]);
     const reservationUsd = input.reservationUsd;
+    const limits = input.limits ?? SPEND_LIMITS_OFF;
     const reason =
-      taskUsd + reservationUsd > TASK_LIMIT_USD
+      limits.taskLimitUsd !== null && taskUsd + reservationUsd > limits.taskLimitUsd
         ? 'task'
-        : organizationMonthUsd + reservationUsd > MONTH_LIMIT_USD
+        : limits.monthLimitUsd !== null &&
+            organizationMonthUsd + reservationUsd > limits.monthLimitUsd
           ? 'organization_month'
-          : globalMonthUsd + reservationUsd > MONTH_LIMIT_USD
+          : limits.monthLimitUsd !== null && globalMonthUsd + reservationUsd > limits.monthLimitUsd
             ? 'global_month'
             : null;
     if (reason) {

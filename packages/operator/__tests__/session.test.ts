@@ -29,7 +29,7 @@ describe('operator session', () => {
     }
   });
 
-  it('accounts reported tokens at zero cost under the recorded task cap', async () => {
+  it('accounts reported tokens at zero cost with no task cap configured', async () => {
     const session = startSession('openai');
     await session.operator.step({ response: openaiFixture });
     const usage = session.operator.usage();
@@ -39,7 +39,7 @@ describe('operator session', () => {
     expect(usage.report.outputTokens).toBe(4);
     expect(usage.report.costUsd).toBe(0);
     expect(usage.report.taskLimitUsd).toBe(TASK_LIMIT_USD);
-    expect(usage.report.taskLimitUsd).toBe(0.5);
+    expect(usage.report.taskLimitUsd).toBeNull();
     expect(usage.report.browserTimeSource).toBe('estimated');
     expect(usage.report.tokenSource).toBe('reported');
     expect(usage.report.rows.map((row) => row.kind)).toEqual([

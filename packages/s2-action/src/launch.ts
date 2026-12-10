@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { subordinateUidBlock } from '@aicaa/rocket-core';
 import { actionDigestFromHashes, hostFromUrl } from './binding.js';
 import { sleepMs } from './sleep.js';
 import { stopFile } from './stop.js';
@@ -115,15 +116,28 @@ function distPath(name: string): string {
   return path.resolve(here, here.endsWith(`${path.sep}src`) ? '../dist' : '.', name);
 }
 
-function subStart(): number {
+function subuidRange(): { start: number; count: number } {
   const user = execFileSync('id', ['-un'], { encoding: 'utf8' }).trim();
   const line = readFileSync('/etc/subuid', 'utf8')
     .split('\n')
     .find((entry) => entry.startsWith(`${user}:`));
   if (!line) throw new Error(`no subuid range for ${user}`);
   const [, start, count] = line.split(':');
-  if (Number(count) < 5) throw new Error('subuid range is smaller than 5');
-  return Number(start);
+  return { start: Number(start), count: Number(count) };
+}
+
+/**
+ * The default launch keeps the original 4-id map.
+ * A worker slot asks for its own block inside a 64-id subordinate range.
+ */
+function subordinateMap(slotIndex: number | null): { hostStart: number; count: number } {
+  const range = subuidRange();
+  if (slotIndex === null) {
+    if (range.count < 5) throw new Error('subuid range is smaller than 5');
+    return { hostStart: range.start + 1, count: 4 };
+  }
+  const block = subordinateUidBlock(slotIndex, range.start, range.count);
+  return { hostStart: block.hostStart, count: block.count };
 }
 
 function writeCerts(runDir: string): void {
@@ -213,7 +227,12 @@ function writeCerts(runDir: string): void {
  */
 export async function launchScenario(
   scenario: string,
-  options: { evidenceRoot?: string; scenarioFile?: Record<string, string | number> } = {},
+  options: {
+    evidenceRoot?: string;
+    scenarioFile?: Record<string, string | number>;
+    /** Set to use that slot's subordinate uid block. Omit to keep the 4-id map. */
+    slotIndex?: number;
+  } = {},
 ): Promise<LaunchResult> {
   if (options.evidenceRoot && existsSync(stopFile(options.evidenceRoot))) {
     return {
@@ -240,7 +259,12 @@ export async function launchScenario(
     path.join(runDir, 'scenario.json'),
     JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
   );
-  const { child, logs } = startConfined(runDir, scenario, options.evidenceRoot ?? '');
+  const { child, logs } = startConfined(
+    runDir,
+    scenario,
+    options.evidenceRoot ?? '',
+    options.slotIndex ?? null,
+  );
   const finished = await waitExit(child, 180_000);
   if (!finished) {
     child.kill('SIGKILL');
@@ -275,7 +299,7 @@ export async function withAdapterRun(
   mkdirSync(path.join(runDir, 'owner'), { mode: 0o755 });
   writeFileSync(path.join(runDir, 'owner', 'key.pem'), keys.privateKeyPem, { mode: 0o600 });
   writeFileSync(path.join(runDir, 'owner', 'pub.pem'), keys.publicKeyPem, { mode: 0o644 });
-  const { child, logs } = startConfined(runDir, 'adapter', '');
+  const { child, logs } = startConfined(runDir, 'adapter', '', null);
   const exitPromise = waitExit(child, 180_000);
   try {
     const prepared = JSON.parse(
@@ -348,7 +372,12 @@ export async function withAdapterRun(
   return { ...parsed, runDir };
 }
 
-function startConfined(runDir: string, scenario: string, evidenceRoot: string) {
+function startConfined(
+  runDir: string,
+  scenario: string,
+  evidenceRoot: string,
+  slotIndex: number | null,
+) {
   const logs = { stdout: '', stderr: '' };
   const uid = Number(execFileSync('id', ['-u'], { encoding: 'utf8' }).trim());
   const gid = Number(execFileSync('id', ['-g'], { encoding: 'utf8' }).trim());
@@ -378,14 +407,15 @@ function startConfined(runDir: string, scenario: string, evidenceRoot: string) {
     logs.stderr += chunk.toString();
   });
   const mapped = waitForChild(child.pid ?? 0);
+  const ids = subordinateMap(slotIndex);
   execFileSync('newuidmap', [
     String(mapped),
     '0',
     String(uid),
     '1',
     '1',
-    String(subStart() + 1),
-    '4',
+    String(ids.hostStart),
+    String(ids.count),
   ]);
   execFileSync('newgidmap', [
     String(mapped),
@@ -393,8 +423,8 @@ function startConfined(runDir: string, scenario: string, evidenceRoot: string) {
     String(gid),
     '1',
     '1',
-    String(subStart() + 1),
-    '4',
+    String(ids.hostStart),
+    String(ids.count),
   ]);
   writeFileSync(path.join(runDir, 'go'), '1');
   return { child, logs };
