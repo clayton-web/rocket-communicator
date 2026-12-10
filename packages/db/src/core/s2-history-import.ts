@@ -13,8 +13,8 @@ import path from 'node:path';
 import type { DbClient } from '../client/create-prisma-client.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
 import {
-  consumeS2Ticket,
-  recordS2Event,
+  parseS2ApprovalPayload,
+  recordS2Events,
   s2ApprovalSignatureOk,
   verifyS2Forward,
   type S2VerifyResult,
@@ -112,16 +112,6 @@ function names(dir: string): string[] {
   }
 }
 
-function parseApproval(payload: string): { id: string; digest: string; nonce: string } | null {
-  const lines = payload.split('\n');
-  if (lines[0] !== 'S2-OWNER-V2' || lines.length < 7) return null;
-  const id = lines[1] ?? '';
-  const digest = lines[2] ?? '';
-  const nonce = lines[5] ?? '';
-  if (!TOKEN.test(id) || !HEX64.test(digest) || nonce.length < 8) return null;
-  return { id, digest, nonce };
-}
-
 function httpMethod(value: string | undefined): string | null {
   if (value === 'GET' || value === 'POST' || value === 'PUT' || value === 'PATCH') return value;
   if (value === 'DELETE' || value === 'HEAD' || value === 'OPTIONS') return value;
@@ -136,7 +126,7 @@ function hexOrNull(value: string | undefined): string | null {
  * Same comparison as packages/s2-action matchEffects, including the effect path.
  * Forwards are the unfiltered gate lines whose decision is forward.
  */
-function matchEffects(
+export function matchImportedEffects(
   effects: readonly EffectLine[],
   gate: readonly GateLine[],
   issuedDigests: ReadonlySet<string>,
@@ -185,7 +175,7 @@ function discoverActionId(runDir: string, issued: readonly IssuedRecord[]): stri
     const match = /^(?:issue|consumed|arm)-([a-z0-9][a-z0-9_-]{0,63})$/.exec(name);
     if (match?.[1]) return match[1];
   }
-  return 's2-refused';
+  return `run${createHash('sha256').update(path.resolve(runDir)).digest('hex').slice(0, 24)}`;
 }
 
 function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } | null {
@@ -209,7 +199,7 @@ function readVerifiedApproval(runDir: string, actionId: string): VerifiedApprova
     path.join(runDir, 'approvals', `${actionId}.json`),
   );
   if (!approval) return null;
-  const claims = approval.payload ? parseApproval(approval.payload) : null;
+  const claims = approval.payload ? parseS2ApprovalPayload(approval.payload) : null;
   const publicKey = readText(path.join(runDir, 'owner', 'pub.pem'));
   const signature = approval.signature ?? '';
   const spki = publicKey && !publicKey.includes('PRIVATE KEY') ? spkiFromPem(publicKey) : null;
@@ -241,12 +231,16 @@ function judgeDecision(
   gate: readonly GateLine[],
   issuedDigests: ReadonlySet<string>,
   stopReason: string | null,
+  approval: VerifiedApproval | null,
 ): string {
+  if (issuedDigests.size > 0 && [...issuedDigests].some((digest) => approval?.digest !== digest)) {
+    return 'unapproved-issue';
+  }
   const forwards = gate.filter((line) => line.decision === 'forward');
   if (forwards.length === 0 && (issuedDigests.size === 0 || effects.length === 0)) {
     return stopReason ?? 'refused';
   }
-  const judged = matchEffects(effects, gate, issuedDigests);
+  const judged = matchImportedEffects(effects, gate, issuedDigests);
   if (!judged.ok) return judged.reason;
   return stopReason ?? 'matched';
 }
@@ -276,14 +270,15 @@ export async function importS2RunDirectory(
   const gate = readJsonLines<GateLine>(path.join(input.runDir, 'gate.log'));
   const effects = readJsonLines<EffectLine>(path.join(input.runDir, 'fixture.log'));
   const issuedDigests = new Set(issued.map((row) => row.digest));
-  const decision = judgeDecision(effects, gate, issuedDigests, stopReason);
+  const decision = judgeDecision(effects, gate, issuedDigests, stopReason, approval);
   const forwards = gate.filter((line) => line.decision === 'forward' && hexOrNull(line.digest));
   const matchedForward = forwards.find((line) => line.digest && issuedDigests.has(line.digest));
   const digest = issued[0]?.digest ?? hexOrNull(forwards[0]?.digest) ?? approval?.digest ?? null;
 
   const base = { organizationId: input.organizationId, actionId };
+  const events: Parameters<typeof recordS2Events>[1][number][] = [];
   if (stopReason) {
-    await recordS2Event(db, {
+    events.push({
       ...base,
       nonce: `stop:${stopReason}`,
       kind: 'security_stop',
@@ -292,7 +287,7 @@ export async function importS2RunDirectory(
     });
   }
   if (approval) {
-    await recordS2Event(db, {
+    events.push({
       ...base,
       nonce: approval.nonce,
       kind: 'approval',
@@ -318,7 +313,7 @@ export async function importS2RunDirectory(
     preparedType &&
     preparedMethod
   ) {
-    await recordS2Event(db, {
+    events.push({
       ...base,
       nonce: `prepare:${actionId}`,
       kind: 'action_prepared',
@@ -331,7 +326,7 @@ export async function importS2RunDirectory(
     });
   }
   for (const row of issued) {
-    await recordS2Event(db, {
+    events.push({
       ...base,
       nonce: `issued:${row.digest}`,
       kind: 'ticket_issued',
@@ -343,7 +338,7 @@ export async function importS2RunDirectory(
   for (const [index, forward] of forwards.entries()) {
     const forwardDigest = hexOrNull(forward.digest);
     if (!forwardDigest) continue;
-    await recordS2Event(db, {
+    events.push({
       ...base,
       nonce: `gate:${index}:${forwardDigest}`,
       kind: 'gate_dispatch',
@@ -359,18 +354,23 @@ export async function importS2RunDirectory(
   const consumed = readJson<{ nonce?: string }>(
     path.join(input.runDir, 'control', `consumed-${actionId}`),
   );
-  if (digest && consumed?.nonce && consumed.nonce.length >= 8) {
-    await consumeS2Ticket(db, {
+  // A consumed file with no forward is not a gate dispatch. Recording it would
+  // look like a ticket was spent.
+  if (forwards.length > 0 && digest && consumed?.nonce && consumed.nonce.length >= 8) {
+    events.push({
       ...base,
       nonce: consumed.nonce,
+      kind: 'ticket_consumed',
+      actorRole: 'gate',
       digest,
       bodySha256: preparedBody,
       cookieSha256: preparedCookie,
       contentType: preparedType,
       method: preparedMethod,
+      decision: 'consumed',
     });
   }
-  await recordS2Event(db, {
+  events.push({
     ...base,
     nonce: `verify:${actionId}`,
     kind: 'verification',
@@ -378,6 +378,7 @@ export async function importS2RunDirectory(
     digest,
     decision,
   });
+  await recordS2Events(db, events);
   const forwardDigest = hexOrNull(forwards[0]?.digest) ?? digest;
   const verification = forwardDigest
     ? await verifyS2Forward(db, {

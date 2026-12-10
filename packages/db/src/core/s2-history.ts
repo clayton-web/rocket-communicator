@@ -11,10 +11,10 @@ import {
   canTransitionCoreStatus,
   createCoreAuditEvent,
   createCoreExecution,
-  createCoreRequest,
   finishCoreExecution,
   getCoreRequest,
   markCoreRequestStatus,
+  type CoreDb,
   type CoreStatus,
 } from './core-repository.js';
 
@@ -122,6 +122,7 @@ export type S2VerifyFailure =
   | 'unissued-forward'
   | 'unmatched-effect'
   | 'unmatched-forward'
+  | 'unapproved-issue'
   | 'broken-chain'
   | 'refused'
   | 'failed';
@@ -131,6 +132,19 @@ export type S2VerifyResult =
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+/** The signed S2 owner message. Returns null when the text is not that message. */
+export function parseS2ApprovalPayload(
+  payload: string,
+): { id: string; digest: string; nonce: string } | null {
+  const lines = payload.split('\n');
+  if (lines[0] !== 'S2-OWNER-V2' || lines.length < 7) return null;
+  const id = lines[1] ?? '';
+  const digest = lines[2] ?? '';
+  const nonce = lines[5] ?? '';
+  if (!id || !HEX64.test(digest) || nonce.length < 8) return null;
+  return { id, digest, nonce };
 }
 
 function newId(): string {
@@ -288,21 +302,28 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
   if (kind === 'action_prepared' && (!bodySha256 || !cookieSha256 || !contentType || !method)) {
     throw persistenceValidation('S2 prepared action stores digest fields only.');
   }
-  if (
-    kind === 'approval' &&
-    (!signerKeyId ||
+  if (kind === 'approval') {
+    const claims = approvalPayload ? parseS2ApprovalPayload(approvalPayload) : null;
+    if (
+      !signerKeyId ||
       !signature ||
       !signerSpki ||
       !approvalPayload ||
+      !digest ||
       decision !== 'approved' ||
+      !claims ||
+      claims.id !== input.actionId ||
+      claims.digest !== digest ||
+      sha256(claims.nonce) !== sha256(input.nonce) ||
       !s2ApprovalSignatureOk({
         payload: approvalPayload,
         signature,
         signerSpki,
         signerKeyId,
-      }))
-  ) {
-    throw persistenceValidation('S2 approval signature did not verify.');
+      })
+    ) {
+      throw persistenceValidation('S2 approval is not bound to this action.');
+    }
   }
   if (
     (kind === 'verification' || kind === 'security_stop' || kind === 'ticket_issued') &&
@@ -457,113 +478,160 @@ async function alignOperationalState(
   }
 }
 
-async function insertS2Event(
-  db: DbClient,
+async function ensureS2Request(db: CoreDb, input: NormalizedS2Event) {
+  const existing = await db.coreRequest.findFirst({
+    where: { organizationId: input.organizationId, idempotencyKey: input.actionId },
+  });
+  if (existing) return existing;
+  try {
+    const created = await db.coreRequest.create({
+      data: {
+        id: `cr_${randomBytes(16).toString('hex')}`,
+        organizationId: input.organizationId,
+        actorId: S2_ACTOR,
+        source: S2_ACTOR,
+        derivedDescription: `s2-action ${input.actionId}`,
+        workflowId: S2_ACTOR,
+        workflowVersion: '1',
+        status: 'pending',
+        idempotencyKey: input.actionId,
+      },
+    });
+    await createCoreAuditEvent(db, {
+      organizationId: input.organizationId,
+      actorKind: 'owner',
+      ownerId: S2_ACTOR,
+      action: 'turn_accepted',
+      outcome: 'recorded',
+      requestId: created.id,
+      executionId: null,
+      correlationId: input.actionId,
+      note: `s2-action ${input.actionId}`,
+    });
+    return created;
+  } catch (error) {
+    if (isUniqueConflict(error)) throw error;
+    throw error;
+  }
+}
+
+async function writeS2Event(
+  db: CoreDb,
   input: NormalizedS2Event,
 ): Promise<{ record: S2ChainRow & { id: string; requestId: string }; created: boolean }> {
-  const request = await createCoreRequest(db, {
-    organizationId: input.organizationId,
-    actorId: S2_ACTOR,
-    source: S2_ACTOR,
-    derivedDescription: `s2-action ${input.actionId}`,
-    workflowId: S2_ACTOR,
-    workflowVersion: '1',
-    idempotencyKey: input.actionId,
-  });
-
-  return db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
-    if (input.kind === 'ticket_consumed') {
-      const consumed = await tx.coreActionEvent.findFirst({
-        where: {
-          organizationId: input.organizationId,
-          actionId: input.actionId,
-          kind: 'ticket_consumed',
-        },
-      });
-      if (consumed) return { record: consumed, created: false };
-    }
-    const existing = await tx.coreActionEvent.findFirst({
+  const request = await ensureS2Request(db, input);
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
+  const tx = db;
+  if (input.kind === 'ticket_consumed') {
+    const consumed = await tx.coreActionEvent.findFirst({
       where: {
         organizationId: input.organizationId,
         actionId: input.actionId,
-        nonceSha256: input.nonceSha256,
-        kind: input.kind,
+        kind: 'ticket_consumed',
       },
     });
-    if (existing) {
-      if (!sameMaterial(existing, input)) {
-        throw idempotencyKeyConflict('S2 action event was reused with different material.');
-      }
-      return { record: existing, created: false };
-    }
-
-    let executionId: string | null = null;
-    if (input.kind !== 'action_prepared' && input.kind !== 'approval') {
-      const prior = await tx.coreExecution.findFirst({
-        where: { organizationId: input.organizationId, requestId: request.record.id },
-        orderBy: { startedAt: 'desc' },
-      });
-      if (prior) {
-        executionId = prior.id;
-      } else {
-        const created = await createCoreExecution(tx, {
-          requestId: request.record.id,
-          organizationId: input.organizationId,
-          method: 'browser-deterministic',
-          engine: 's2-gate',
-          status: 'running',
-          attempt: 1,
-          isRetry: false,
-          startedAt: new Date(),
-          contextDigest: input.digest,
-        });
-        executionId = created.id;
-      }
-    }
-
-    const inserted = await tx.coreActionEvent.create({
-      data: {
-        id: newId(),
-        organizationId: input.organizationId,
-        requestId: request.record.id,
-        executionId,
-        actionId: input.actionId,
-        nonceSha256: input.nonceSha256,
-        kind: input.kind,
-        actorRole: input.actorRole,
-        seq: 0,
-        prevHash: GENESIS,
-        rowHash: GENESIS,
-        digest: input.digest,
-        bodySha256: input.bodySha256,
-        cookieSha256: input.cookieSha256,
-        contentType: input.contentType,
-        method: input.method,
-        signerKeyId: input.signerKeyId,
-        signerSpki: input.signerSpki,
-        signature: input.signature,
-        approvalPayload: input.approvalPayload,
-        decision: input.decision,
-      },
-    });
-    const stored = await tx.coreActionEvent.findFirst({ where: { id: inserted.id } });
-    if (!stored) {
-      throw persistenceValidation('S2 action event was not readable after insert.');
-    }
-    await alignOperationalState(tx, request.record.id, executionId ?? stored.executionId, input);
-    return { record: stored, created: true };
+    if (consumed) return { record: consumed, created: false };
+  }
+  const existing = await tx.coreActionEvent.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      actionId: input.actionId,
+      nonceSha256: input.nonceSha256,
+      kind: input.kind,
+    },
   });
+  if (existing) {
+    if (!sameMaterial(existing, input)) {
+      throw idempotencyKeyConflict('S2 action event was reused with different material.');
+    }
+    return { record: existing, created: false };
+  }
+
+  let executionId: string | null = null;
+  if (input.kind !== 'action_prepared' && input.kind !== 'approval') {
+    const prior = await tx.coreExecution.findFirst({
+      where: { organizationId: input.organizationId, requestId: request.id },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (prior) {
+      executionId = prior.id;
+    } else {
+      const created = await createCoreExecution(tx, {
+        requestId: request.id,
+        organizationId: input.organizationId,
+        method: 'browser-deterministic',
+        engine: 's2-gate',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+        contextDigest: input.digest,
+      });
+      executionId = created.id;
+    }
+  }
+
+  const inserted = await tx.coreActionEvent.create({
+    data: {
+      id: newId(),
+      organizationId: input.organizationId,
+      requestId: request.id,
+      executionId,
+      actionId: input.actionId,
+      nonceSha256: input.nonceSha256,
+      kind: input.kind,
+      actorRole: input.actorRole,
+      seq: 0,
+      prevHash: GENESIS,
+      rowHash: GENESIS,
+      digest: input.digest,
+      bodySha256: input.bodySha256,
+      cookieSha256: input.cookieSha256,
+      contentType: input.contentType,
+      method: input.method,
+      signerKeyId: input.signerKeyId,
+      signerSpki: input.signerSpki,
+      signature: input.signature,
+      approvalPayload: input.approvalPayload,
+      decision: input.decision,
+    },
+  });
+  const stored = await tx.coreActionEvent.findFirst({ where: { id: inserted.id } });
+  if (!stored) {
+    throw persistenceValidation('S2 action event was not readable after insert.');
+  }
+  await alignOperationalState(tx, request.id, executionId ?? stored.executionId, input);
+  return { record: stored, created: true };
 }
 
 /** Append one S2 history event. The same action, nonce, and kind returns the existing row. */
 export async function recordS2Event(db: DbClient, input: RecordS2EventInput) {
   const normalized = normalize(input);
+  const write = () => db.$transaction((tx) => writeS2Event(tx, normalized));
   try {
-    return await insertS2Event(db, normalized);
+    return await write();
   } catch (error) {
     if (!isUniqueConflict(error)) throw error;
-    return insertS2Event(db, normalized);
+    return write();
+  }
+}
+
+/** Write several events for one import. One transaction, so a failure keeps none of them. */
+export async function recordS2Events(db: DbClient, events: readonly RecordS2EventInput[]) {
+  const normalized = events.map(normalize);
+  const write = () =>
+    db.$transaction(async (tx) => {
+      const written = [];
+      for (const event of normalized) {
+        written.push(await writeS2Event(tx, event));
+      }
+      return written;
+    });
+  try {
+    return await write();
+  } catch (error) {
+    if (!isUniqueConflict(error)) throw error;
+    return write();
   }
 }
 
@@ -599,7 +667,7 @@ export async function consumeS2Ticket(
   }
 }
 
-export async function listS2ActionHistory(db: DbClient, organizationId: string, actionId: string) {
+export async function listS2ActionHistory(db: CoreDb, organizationId: string, actionId: string) {
   return db.coreActionEvent.findMany({
     where: { organizationId, actionId },
     orderBy: { seq: 'asc' },
@@ -607,11 +675,11 @@ export async function listS2ActionHistory(db: DbClient, organizationId: string, 
 }
 
 /**
- * Compare a gate forward to the digest on the authorizer's ticket_issued row.
- * An executor action_prepared row is not an issued record.
+ * Compare a gate forward to the authorizer's issued digest and to the signed approval.
+ * A security stop on the action makes the comparison fail.
  */
 export async function verifyS2Forward(
-  db: DbClient,
+  db: CoreDb,
   input: { organizationId: string; actionId: string; forwardDigest: string },
 ): Promise<S2VerifyResult> {
   if (!HEX64.test(input.forwardDigest)) {
@@ -619,16 +687,31 @@ export async function verifyS2Forward(
   }
   const rows = await listS2ActionHistory(db, input.organizationId, input.actionId);
   if (!s2ChainIntact(rows)) return { ok: false, reason: 'broken-chain' };
+  if (rows.some((row) => row.kind === 'security_stop')) return { ok: false, reason: 'failed' };
   const issued = new Set(
     rows
       .filter((row) => row.kind === 'ticket_issued' && row.actorRole === 'authorizer')
       .map((row) => row.digest)
       .filter((digest): digest is string => digest !== null),
   );
+  const approved = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.kind === 'approval' && row.actorRole === 'authorizer' && row.decision === 'approved',
+      )
+      .map((row) => row.digest)
+      .filter((digest): digest is string => digest !== null),
+  );
+  if ([...issued].some((digest) => !approved.has(digest))) {
+    return { ok: false, reason: 'unapproved-issue' };
+  }
   const forwards = rows.filter((row) => row.kind === 'gate_dispatch' && row.decision === 'forward');
   if (forwards.some((row) => !row.digest || !issued.has(row.digest))) {
     return { ok: false, reason: 'unissued-forward' };
   }
+  if (!issued.has(input.forwardDigest)) return { ok: false, reason: 'unissued-forward' };
+  if (!approved.has(input.forwardDigest)) return { ok: false, reason: 'unapproved-issue' };
   const verification = [...rows].reverse().find((row) => row.kind === 'verification');
   if (verification && verification.decision !== 'matched') {
     const reason = verification.decision;
@@ -636,6 +719,7 @@ export async function verifyS2Forward(
       reason === 'unissued-forward' ||
       reason === 'unmatched-effect' ||
       reason === 'unmatched-forward' ||
+      reason === 'unapproved-issue' ||
       reason === 'refused' ||
       reason === 'failed'
     ) {
@@ -643,6 +727,5 @@ export async function verifyS2Forward(
     }
     return { ok: false, reason: 'failed' };
   }
-  if (!issued.has(input.forwardDigest)) return { ok: false, reason: 'unissued-forward' };
   return { ok: true, issuedDigest: input.forwardDigest };
 }

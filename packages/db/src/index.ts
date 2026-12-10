@@ -536,6 +536,7 @@ export {
   consumeS2Ticket,
   listS2ActionHistory,
   recordS2Event,
+  recordS2Events,
   s2ApprovalSignatureOk,
   s2ChainIntact,
   s2EventRowHash,

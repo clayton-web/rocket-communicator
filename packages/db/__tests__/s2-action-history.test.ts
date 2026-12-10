@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { importS2RunDirectory } from '../src/core/s2-history-import.js';
+import { importS2RunDirectory, matchImportedEffects } from '../src/core/s2-history-import.js';
 import {
   consumeS2Ticket,
   listS2ActionHistory,
@@ -159,6 +159,13 @@ describe('S2 action history on PGlite', () => {
         digest: fields.digest,
         decision: 'matched',
       });
+      expect(
+        await verifyS2Forward(db.prisma, {
+          organizationId: org,
+          actionId,
+          forwardDigest: fields.digest,
+        }),
+      ).toEqual({ ok: true, issuedDigest: fields.digest });
       await recordS2Event(db.prisma, {
         organizationId: org,
         actionId,
@@ -181,6 +188,11 @@ describe('S2 action history on PGlite', () => {
       ]);
       const consumed = rows.filter((row) => row.kind === 'ticket_consumed');
       expect(consumed).toHaveLength(1);
+      const tampered = rows.map((row, index) =>
+        index === 0 ? { ...row, rowHash: 'ab'.repeat(32) } : row,
+      );
+      expect(s2ChainIntact(tampered)).toBe(false);
+      expect(s2ChainIntact([...rows].reverse())).toBe(false);
       const dumped = JSON.stringify(rows);
       expect(dumped).not.toContain(BODY);
       expect(dumped).not.toContain(COOKIE);
@@ -213,7 +225,7 @@ describe('S2 action history on PGlite', () => {
         actionId,
         forwardDigest: fields.digest,
       });
-      expect(verified).toEqual({ ok: true, issuedDigest: fields.digest });
+      expect(verified.ok).toBe(false);
       const executorDigest = sha('executor-claim');
       await recordS2Event(db.prisma, {
         organizationId: org,
@@ -504,6 +516,7 @@ describe('S2 run import agrees with matchEffects', () => {
       forwardDigest: forward,
       effectPath: '/submit',
       stop: 'unissued-forward',
+      approval: signedApproval(actionId, issued, NONCE),
     });
     try {
       expect(result.verification?.decision).toBe('unissued-forward');
@@ -518,11 +531,13 @@ describe('S2 run import agrees with matchEffects', () => {
 
   it('fails an unissued forward when there is no STOP', async () => {
     const actionId = '2011223344556677';
+    const issued = sha('issued-c');
     const result = await settled('org-unissued', {
       actionId,
-      issuedDigest: sha('issued-c'),
+      issuedDigest: issued,
       forwardDigest: sha('forward-d'),
       effectPath: '/submit',
+      approval: signedApproval(actionId, issued, NONCE),
     });
     try {
       expect(result.verification?.decision).toBe('unissued-forward');
@@ -561,6 +576,14 @@ describe('S2 run import agrees with matchEffects', () => {
       });
       const rows = await listS2ActionHistory(db.prisma, 'org-empty', imported.actionId);
       expect(rows.length).toBeGreaterThan(0);
+      expect(imported.actionId.startsWith('run')).toBe(true);
+      expect(imported.actionId).not.toBe('s2-refused');
+      const otherDir = mkdtempSync(path.join(tmpdir(), 's2-empty-'));
+      const other = await importS2RunDirectory(db.prisma, {
+        organizationId: 'org-empty-other',
+        runDir: otherDir,
+      });
+      expect(other.actionId).not.toBe(imported.actionId);
       expect(rows.find((row) => row.kind === 'verification')?.decision).toBe('refused');
       const request = await db.prisma.coreRequest.findFirst({
         where: { organizationId: 'org-empty', idempotencyKey: imported.actionId },
@@ -572,9 +595,12 @@ describe('S2 run import agrees with matchEffects', () => {
   });
 
   it('records a refused run when an issued record has no forward', async () => {
+    const actionId = '4011223344556677';
+    const issued = sha('issued-only');
     const result = await settled('org-no-forward', {
-      actionId: '4011223344556677',
-      issuedDigest: sha('issued-only'),
+      actionId,
+      issuedDigest: issued,
+      approval: signedApproval(actionId, issued, NONCE),
     });
     try {
       expect(result.rows.length).toBeGreaterThan(0);
@@ -588,12 +614,14 @@ describe('S2 run import agrees with matchEffects', () => {
 
   it('fails an effect whose path is not the forward url', async () => {
     const digest = sha('same-digest');
+    const actionId = '5011223344556677';
     const result = await settled('org-path', {
-      actionId: '5011223344556677',
+      actionId,
       issuedDigest: digest,
       forwardDigest: digest,
       forwardUrl: 'https://10.88.1.1:8443/submit',
       effectPath: '/other',
+      approval: signedApproval(actionId, digest, NONCE),
     });
     try {
       expect(result.verification?.decision).toBe('unmatched-effect');
@@ -630,6 +658,130 @@ describe('S2 run import agrees with matchEffects', () => {
       ).toBe(0);
     } finally {
       await db.close();
+    }
+  });
+
+  it('does not complete an issued forward that has no approval', async () => {
+    const actionId = '7011223344556677';
+    const digest = sha('issued-no-approval');
+    const result = await settled('org-no-approval', {
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+    });
+    try {
+      expect(result.verification?.decision).toBe('unapproved-issue');
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+      expect(result.imported.verification.ok).toBe(false);
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('does not accept an approval signed for a different digest', async () => {
+    const actionId = '8011223344556677';
+    const issued = sha('issued-i');
+    const result = await settled('org-wrong-digest', {
+      actionId,
+      issuedDigest: issued,
+      forwardDigest: issued,
+      effectPath: '/submit',
+      approval: signedApproval(actionId, sha('signed-x'), NONCE),
+    });
+    try {
+      expect(result.verification?.decision).toBe('unapproved-issue');
+      expect(result.request?.status).toBe('failed');
+      expect(result.imported.verification).toEqual({ ok: false, reason: 'unapproved-issue' });
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('rejects an approval payload bound to another action', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = '9011223344556677';
+      const other = signedApproval('aa11223344556677', sha('other-digest'), NONCE);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-bind',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest: sha(`digest-${actionId}`),
+          signerKeyId: other.signerKeyId,
+          signerSpki: other.signerSpki,
+          signature: other.signature,
+          approvalPayload: other.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('not bound');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not record a planted consumed file with no forward as a ticket', async () => {
+    const db = await createTestDatabase();
+    const actionId = 'a011223344556677';
+    const runDir = layoutRun({ actionId });
+    mkdirSync(path.join(runDir, 'control'));
+    writeFileSync(
+      path.join(runDir, 'control', `consumed-${actionId}`),
+      JSON.stringify({ id: actionId, nonce: NONCE }),
+    );
+    try {
+      const imported = await importS2RunDirectory(db.prisma, {
+        organizationId: 'org-planted',
+        runDir,
+      });
+      const rows = await listS2ActionHistory(db.prisma, 'org-planted', imported.actionId);
+      expect(rows.some((row) => row.kind === 'ticket_consumed')).toBe(false);
+      expect(rows.find((row) => row.kind === 'verification')?.decision).toBe('refused');
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+describe('importer matchEffects matches S2', () => {
+  it('returns the same result for the same cases', async () => {
+    const { matchEffects } = await import('../../s2-action/src/verify-effects.js');
+    const effect = {
+      kind: 'effect' as const,
+      method: 'POST',
+      path: '/submit',
+      bodySha256: 'body',
+      cookieSha256: 'cookie',
+      contentType: 'application/x-www-form-urlencoded',
+    };
+    const forward = {
+      decision: 'forward',
+      method: 'POST',
+      url: 'https://10.88.1.1:8443/submit',
+      bodySha256: 'body',
+      cookieSha256: 'cookie',
+      contentType: 'application/x-www-form-urlencoded',
+    };
+    const cases = [
+      { effects: [effect], gate: [{ ...forward, digest: 'digest' }], issued: ['digest'] },
+      { effects: [effect, effect], gate: [{ ...forward, digest: 'digest' }], issued: ['digest'] },
+      { effects: [effect], gate: [], issued: ['digest'] },
+      { effects: [], gate: [{ ...forward, digest: 'not-issued' }], issued: ['digest'] },
+      {
+        effects: [{ ...effect, path: '/other' }],
+        gate: [{ ...forward, digest: 'digest' }],
+        issued: ['digest'],
+      },
+    ];
+    for (const item of cases) {
+      const issued = new Set(item.issued);
+      expect(matchImportedEffects(item.effects, item.gate, issued)).toEqual(
+        matchEffects(item.effects, item.gate, issued),
+      );
     }
   });
 });
