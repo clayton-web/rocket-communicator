@@ -128,7 +128,10 @@ jobs:
 
   s2-isolation:
     name: S2 isolation tests
-    runs-on: ubuntu-latest
+    # ubuntu-latest is rolling to 26.04. playwright-core 1.62 --with-deps
+    # asks apt for font packages that image does not ship, so Chromium never
+    # installs. 24.04 is the image the last green main run used.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     services:

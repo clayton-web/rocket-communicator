@@ -358,9 +358,11 @@ export async function prepareS2OwnerAction(
   };
   if (options?.join) {
     const { recordS2EventInTransaction } = await loadCoreIndex();
-    await recordS2EventInTransaction(db as never, event);
-  } else {
+    await recordS2EventInTransaction(db as DbTransaction, event);
+  } else if ('$connect' in db) {
     await recordS2Event(db, event);
+  } else {
+    throw new Error('S2 prepared action needs a database client.');
   }
   const copy = await loadPreparedOwnerCopy(db, input.organizationId, input.requestId);
   if (!copy || copy.actionId !== input.actionId || copy.nonce !== input.nonce) {
