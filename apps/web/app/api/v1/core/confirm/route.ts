@@ -52,7 +52,8 @@ export async function POST(request?: Request) {
   ) {
     return jsonErrorResponse('VALIDATION_ERROR', 'Owner approval fields must be strings.', 400);
   }
-  const verdict = decideDeliveredOwnerApproval({
+  const verdict = await decideDeliveredOwnerApproval({
+    organizationId: owner.organizationId,
     s2ActionId: body.s2ActionId,
     payload: body.ownerPayload,
     signatureBase64: body.ownerSignature,

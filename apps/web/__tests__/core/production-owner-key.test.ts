@@ -32,7 +32,7 @@ describe('production owner SPKI pin', () => {
     expect(der[der.length - 66]).toBe(0x00);
   });
 
-  it('does not accept a synthetic key as a production owner approval', () => {
+  it('does not accept a synthetic key as a production owner approval', async () => {
     resetSyntheticOwnerEnrollment();
     const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const publicKeyPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -49,14 +49,15 @@ describe('production owner SPKI pin', () => {
     const signature = normalizeLowS(sign(null, Buffer.from(payload), pair.privateKey)).toString(
       'base64',
     );
-    expect(
+    await expect(
       decideDeliveredOwnerApproval({
+        organizationId: 'org_test_123',
         s2ActionId: actionId,
         payload,
         signatureBase64: signature,
         now: Date.now(),
       }),
-    ).toEqual({ ok: false, reason: 'wrong-key' });
+    ).resolves.toEqual({ ok: false, reason: 'wrong-key' });
     resetSyntheticOwnerEnrollment();
   });
 });

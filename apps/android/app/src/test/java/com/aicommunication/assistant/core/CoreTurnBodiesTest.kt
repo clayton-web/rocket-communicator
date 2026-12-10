@@ -76,7 +76,8 @@ class CoreTurnBodiesTest {
               "cookieSha256":"c9dd64414b1f0e1286190eedab1e976de363b2b6d6d435f84ea20c510248bdb7",
               "cost":"0",
               "digest":"9371100dbe14d2e23e9cdbe45df505a5a424697a16bef823b82f782d56bbe4a4",
-              "expiresAtEpochMs":1700000060000
+              "expiresAtEpochMs":1700000060000,
+              "nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             }}
         """.trimIndent()
         val pending = ownerApiMoshi().adapter(CorePendingApproval::class.java).fromJson(json)

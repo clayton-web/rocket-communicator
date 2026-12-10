@@ -2739,6 +2739,8 @@ export interface components {
             digest: string;
             /** Format: int64 */
             expiresAtEpochMs: number;
+            /** @description Approval nonce the phone must sign. The server stored only its sha256. */
+            nonce: string;
         };
         CorePendingApproval: {
             approvalId: string;
@@ -3157,6 +3159,9 @@ export interface operations {
                 "application/json": {
                     approvalId: string;
                     actionHash: string;
+                    s2ActionId: string;
+                    ownerPayload: string;
+                    ownerSignature: string;
                 };
             };
         };

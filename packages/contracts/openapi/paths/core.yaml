@@ -67,7 +67,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [approvalId, actionHash]
+              required: [approvalId, actionHash, s2ActionId, ownerPayload, ownerSignature]
               properties:
                 approvalId:
                   type: string
@@ -75,6 +75,15 @@ paths:
                 actionHash:
                   type: string
                   maxLength: 64
+                s2ActionId:
+                  type: string
+                  maxLength: 64
+                ownerPayload:
+                  type: string
+                  maxLength: 2000
+                ownerSignature:
+                  type: string
+                  maxLength: 512
       responses:
         '200':
           description: The approval was consumed once and the continuation finished or became uncertain

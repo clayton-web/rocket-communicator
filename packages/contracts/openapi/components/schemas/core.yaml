@@ -116,6 +116,7 @@ components:
         - cost
         - digest
         - expiresAtEpochMs
+        - nonce
       properties:
         actionId:
           type: string
@@ -150,6 +151,11 @@ components:
         expiresAtEpochMs:
           type: integer
           format: int64
+        nonce:
+          type: string
+          minLength: 32
+          maxLength: 128
+          description: Approval nonce the phone must sign. The server stored only its sha256.
     CoreSpend:
       type: object
       required: [committed, calculated, measurementClass]

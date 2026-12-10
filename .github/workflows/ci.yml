@@ -672,6 +672,7 @@ jobs:
             __tests__/reminder-advance-waiting-skip.pg.test.ts \
             __tests__/reminder-worker-concurrency.pg.test.ts \
             __tests__/a8-5e-worker-concurrency.pg.test.ts \
+            __tests__/s2-owner-durable.pg.test.ts \
             --reporter=default --reporter=json --outputFile.json=/tmp/web-pg.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/web-pg.json
 
