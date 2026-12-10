@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto';
+import { productionOwnerPublicKeyPem } from '@/lib/core/production-owner-key';
 
 /**
  * Same canonical message and decision as packages/s2-action/src/owner-approval.ts.
@@ -136,18 +137,18 @@ function evaluateOwnerApproval(input: {
 
 /**
  * In-process registry for a synthetic owner key and the prepared action it may sign.
- * Operational enrollment is not this function and is not an HTTP route.
+ * Production verification does not read this key.
  */
 interface PreparedAction {
   readonly digest: string;
 }
 
-let publicKeyPem: string | null = null;
+let syntheticPublicKeyPem: string | null = null;
 const prepared = new Map<string, PreparedAction>();
 const usedReplayKeys = new Set<string>();
 
 export function resetSyntheticOwnerEnrollment(): void {
-  publicKeyPem = null;
+  syntheticPublicKeyPem = null;
   prepared.clear();
   usedReplayKeys.clear();
 }
@@ -163,20 +164,23 @@ export function enrollSyntheticOwnerKey(input: {
   if (!input.actionId || !input.digest) {
     throw new Error('synthetic enrollment needs an action id and digest');
   }
-  publicKeyPem = input.publicKeyPem;
+  syntheticPublicKeyPem = input.publicKeyPem;
   prepared.set(input.actionId, { digest: input.digest });
 }
 
 export type DeliveredOwnerDecision =
   { ok: true } | { ok: false; reason: OwnerRejection | 'not-enrolled' };
 
-export function decideDeliveredOwnerApproval(input: {
-  s2ActionId: string;
-  payload: string;
-  signatureBase64: string;
-  now: number;
-}): DeliveredOwnerDecision {
-  if (!publicKeyPem) return { ok: false, reason: 'not-enrolled' };
+function decideWithKey(
+  keyPem: string | null,
+  input: {
+    s2ActionId: string;
+    payload: string;
+    signatureBase64: string;
+    now: number;
+  },
+): DeliveredOwnerDecision {
+  if (!keyPem) return { ok: false, reason: 'not-enrolled' };
   const claims = parseApprovalPayload(input.payload);
   if (!claims) return { ok: false, reason: 'bad-signature' };
   if (claims.id !== input.s2ActionId) return { ok: false, reason: 'action-mismatch' };
@@ -184,7 +188,7 @@ export function decideDeliveredOwnerApproval(input: {
   if (!action) return { ok: false, reason: 'digest-mismatch' };
   const signature = Buffer.from(input.signatureBase64, 'base64');
   const decision = evaluateOwnerApproval({
-    publicKeyPem,
+    publicKeyPem: keyPem,
     payload: input.payload,
     signature,
     actionId: input.s2ActionId,
@@ -195,4 +199,24 @@ export function decideDeliveredOwnerApproval(input: {
   if (!decision.ok) return decision;
   usedReplayKeys.add(decision.replayKey);
   return { ok: true };
+}
+
+/** Test-only. A synthetic key cannot satisfy production verification. */
+export function decideSyntheticOwnerApproval(input: {
+  s2ActionId: string;
+  payload: string;
+  signatureBase64: string;
+  now: number;
+}): DeliveredOwnerDecision {
+  return decideWithKey(syntheticPublicKeyPem, input);
+}
+
+/** Production owner approvals. Only the pinned SPKI is accepted. */
+export function decideDeliveredOwnerApproval(input: {
+  s2ActionId: string;
+  payload: string;
+  signatureBase64: string;
+  now: number;
+}): DeliveredOwnerDecision {
+  return decideWithKey(productionOwnerPublicKeyPem(), input);
 }

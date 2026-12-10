@@ -14,7 +14,11 @@ import { requireOwnerSession } from '@/lib/auth/require-owner';
 import { POST as confirm } from '@/app/api/v1/core/confirm/route';
 import { approvalPayload } from '../../../../packages/s2-action/src/owner-crypto.js';
 import { flipEcdsaS, normalizeLowS } from '../../../../packages/s2-action/src/owner-signature.js';
-import { enrollSyntheticOwnerKey, resetSyntheticOwnerEnrollment } from '@/lib/core/s2-owner-gate';
+import {
+  decideSyntheticOwnerApproval,
+  enrollSyntheticOwnerKey,
+  resetSyntheticOwnerEnrollment,
+} from '@/lib/core/s2-owner-gate';
 
 const owner = {
   ownerId: 'owner-1',
@@ -87,6 +91,20 @@ describe('confirm route owner signature', () => {
     return { status: response.status, message: json.error?.message ?? '' };
   }
 
+  function syntheticReason(body: {
+    s2ActionId: string;
+    ownerPayload: string;
+    ownerSignature: string;
+  }): string {
+    const decision = decideSyntheticOwnerApproval({
+      s2ActionId: body.s2ActionId,
+      payload: body.ownerPayload,
+      signatureBase64: body.ownerSignature,
+      now,
+    });
+    return decision.ok ? 'accepted' : decision.reason;
+  }
+
   it('rejects a signature from a different key', async () => {
     const other = signed(keyPair());
     const result = await post({
@@ -109,51 +127,44 @@ describe('confirm route owner signature', () => {
       ownerPayload: good.payload,
       ownerSignature: good.signature,
     };
-    const first = await post(base);
-    expect(first.status).toBe(409);
-    expect(first.message).toBe('Approval was not confirmed.');
-    const replay = await post(base);
-    expect(replay.message).toContain('replay');
+    expect(syntheticReason(base)).toBe('accepted');
+    expect(syntheticReason(base)).toBe('replay');
+    const route = await post(base);
+    expect(route.status).toBe(409);
+    expect(route.message).toContain('wrong-key');
 
     const expired = signed(enrolled, { expiresAt: now - 5_000, approvalNonce: 'e'.repeat(64) });
     expect(
-      (
-        await post({
-          ...base,
-          ownerPayload: expired.payload,
-          ownerSignature: expired.signature,
-        })
-      ).message,
-    ).toContain('expired');
+      syntheticReason({
+        s2ActionId: actionId,
+        ownerPayload: expired.payload,
+        ownerSignature: expired.signature,
+      }),
+    ).toBe('expired');
 
     const mismatched = signed(enrolled, {
       digest: 'f'.repeat(64),
       approvalNonce: '1'.repeat(64),
     });
     expect(
-      (
-        await post({
-          ...base,
-          ownerPayload: mismatched.payload,
-          ownerSignature: mismatched.signature,
-        })
-      ).message,
-    ).toContain('digest-mismatch');
+      syntheticReason({
+        s2ActionId: actionId,
+        ownerPayload: mismatched.payload,
+        ownerSignature: mismatched.signature,
+      }),
+    ).toBe('digest-mismatch');
 
     const otherAction = signed(enrolled, {
       id: '1234567890abcdef',
       approvalNonce: '2'.repeat(64),
     });
     expect(
-      (
-        await post({
-          ...base,
-          s2ActionId: actionId,
-          ownerPayload: otherAction.payload,
-          ownerSignature: otherAction.signature,
-        })
-      ).message,
-    ).toContain('action-mismatch');
+      syntheticReason({
+        s2ActionId: actionId,
+        ownerPayload: otherAction.payload,
+        ownerSignature: otherAction.signature,
+      }),
+    ).toBe('action-mismatch');
   });
 
   it('rejects a signature past the TTL cap and a signature with no enrolled key', async () => {
@@ -161,25 +172,38 @@ describe('confirm route owner signature', () => {
       expiresAt: now + 120_000 + 5_000,
       approvalNonce: '3'.repeat(64),
     });
-    const capped = await post({
-      approvalId: 'cap_test',
-      actionHash: 'hash',
-      s2ActionId: actionId,
-      ownerPayload: tooLong.payload,
-      ownerSignature: tooLong.signature,
-    });
-    expect(capped.message).toContain('ttl-exceeds-cap');
+    expect(
+      syntheticReason({
+        s2ActionId: actionId,
+        ownerPayload: tooLong.payload,
+        ownerSignature: tooLong.signature,
+      }),
+    ).toBe('ttl-exceeds-cap');
 
     resetSyntheticOwnerEnrollment();
     const fresh = signed(enrolled, { approvalNonce: '4'.repeat(64) });
-    const missing = await post({
+    expect(
+      decideSyntheticOwnerApproval({
+        s2ActionId: actionId,
+        payload: fresh.payload,
+        signatureBase64: fresh.signature,
+        now,
+      }),
+    ).toEqual({ ok: false, reason: 'not-enrolled' });
+    enrollSyntheticOwnerKey({
+      publicKeyPem: publicPem(enrolled),
+      actionId,
+      digest,
+    });
+    const production = await post({
       approvalId: 'cap_test',
       actionHash: 'hash',
       s2ActionId: actionId,
       ownerPayload: fresh.payload,
       ownerSignature: fresh.signature,
     });
-    expect(missing.message).toBe('Owner key is not enrolled.');
+    expect(production.status).toBe(409);
+    expect(production.message).toContain('wrong-key');
   });
 
   it('rejects a high-S signature of an otherwise valid approval', async () => {
@@ -195,6 +219,13 @@ describe('confirm route owner signature', () => {
     });
     expect(result.status).toBe(409);
     expect(result.message).toContain('bad-signature');
+    expect(
+      syntheticReason({
+        s2ActionId: actionId,
+        ownerPayload: good.payload,
+        ownerSignature: (flipped ?? Buffer.alloc(0)).toString('base64'),
+      }),
+    ).toBe('bad-signature');
   });
 
   it('still accepts a confirm body that has no owner signature fields', async () => {
