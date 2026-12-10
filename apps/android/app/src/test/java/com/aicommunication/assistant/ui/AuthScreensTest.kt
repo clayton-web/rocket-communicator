@@ -72,5 +72,36 @@ class AuthScreensTest {
         composeRule.onNodeWithText("Messages").assertIsDisplayed()
         composeRule.onNodeWithText("Tasks").assertIsDisplayed()
         composeRule.onNodeWithText("Sign out").assertIsDisplayed()
+        composeRule.onNodeWithTag("owner_spki").assertIsDisplayed()
+        composeRule.onNodeWithText("Owner signing key is not available on this device.")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun authenticatedShell_showsTheOwnerPublicKey() {
+        val pem = "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n"
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                AuthenticatedShellScreen(
+                    session =
+                    Session(
+                        ownerId = "owner-1",
+                        organizationId = "org-1",
+                        role = AuthenticatedRole.owner,
+                        displayName = "Ada Owner"
+                    ),
+                    signingOut = false,
+                    onCapture = {},
+                    onGmail = {},
+                    onMessages = {},
+                    onTasks = {},
+                    onSignOut = {},
+                    ownerSpki = pem
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("owner_spki").assertIsDisplayed()
+        composeRule.onNodeWithText(pem, substring = true).assertIsDisplayed()
     }
 }

@@ -7,6 +7,8 @@
     <string name="sign_out_button">Sign out</string>
     <string name="authenticated_shell_title">Owner shell</string>
     <string name="authenticated_shell_subtitle">Capture first. Organize and assign when you are ready.</string>
+    <string name="owner_spki_label">Owner signing public key</string>
+    <string name="owner_spki_missing">Owner signing key is not available on this device.</string>
     <string name="capture_entry">Capture</string>
     <string name="gmail_entry">Gmail</string>
     <string name="messages_entry">Messages</string>

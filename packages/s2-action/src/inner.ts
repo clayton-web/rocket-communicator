@@ -1076,8 +1076,12 @@ function runAdapter(): Finished {
       }
     } else if (cmd.op === 'execute') {
       if (!issued || blocked) {
-        ack.reason = 'refused';
-        ack.effects = 0;
+        // A denial leaves no usable ticket. Force still reaches the gate, which refuses it.
+        const forced = driver('dispatch', issued ? 'wrong-nonce' : 'force');
+        reasons.push(forced.reason);
+        const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+        ack.reason = forced.reason;
+        ack.effects = effects.length;
       } else {
         const dispatched = driver('dispatch', 'normal');
         reasons.push(dispatched.reason);
@@ -1087,6 +1091,9 @@ function runAdapter(): Finished {
         ack.reason = dispatched.reason;
         ack.effects = effects.length;
       }
+    } else if (cmd.op === 'status') {
+      ack.issued = issued ? '1' : '0';
+      ack.reason = blocked ? denial : 'ready';
     } else if (cmd.op === 'plant-executor-cmd') {
       const planted = driver('plant-adapter-cmd');
       ack.reason = planted.reason;

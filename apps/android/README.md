@@ -101,13 +101,28 @@ aicaa://auth-callback
 
 ## Build / sideload
 
+Developer builds on a machine that already has the SDK:
+
 ```bash
 cd apps/android
 ./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint`.
+
+## Owner install
+
+The owner install does not use USB or ADB. A collaborator runs the **Android owner test APK** workflow (`workflow_dispatch` on this repository). That run creates a throwaway signing key, builds a signed test APK, and uploads the APK plus `fingerprints.txt` as an Actions artifact named `android-owner-test-apk`. The artifact is kept for 7 days and can be downloaded only by people who can already read this repository. The workflow prints the same two hashes that are in `fingerprints.txt`:
+
+- `apk-sha256`: SHA-256 of the APK file
+- `cert-sha256`: SHA-256 of the signing certificate
+
+On the phone:
+
+1. Download the artifact from the workflow run and take `rocket-owner-test.apk` and `fingerprints.txt` out of it.
+2. Compute the APK SHA-256 in a file manager or a hash app and confirm it matches `apk-sha256`. Confirm `cert-sha256` against the certificate shown by the installer before you accept it.
+3. Allow installs from that one source only (the browser, or the file manager you used to open the APK). Install the APK. Then turn that unknown-app permission off again.
+4. Open the app and sign in. The owner shell shows **Owner signing public key**. That text is the P-256 SPKI, PEM encoded (`BEGIN PUBLIC KEY`). Creating or showing it does not require a biometric prompt. Copy that PEM and register it as the enrolled owner key. There is no enrollment button in the app. The private key stays in the Android Keystore and is not shown.
 
 ## Notes
 

@@ -79,6 +79,14 @@ internal fun <S> completeBoundSignature(
 }
 
 class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
+    /** SPKI of the owner certificate. Creating or reading it does not require biometric auth. */
+    fun publicSpkiPem(): String {
+        ensureKey()
+        val certificate = keyStore().getCertificate(OwnerKeystore.ALIAS)
+            ?: throw IllegalStateException("owner signing certificate is missing")
+        return spkiPem(certificate.publicKey.encoded)
+    }
+
     override fun sign(
         payload: ByteArray,
         onSigned: (ByteArray) -> Unit,
