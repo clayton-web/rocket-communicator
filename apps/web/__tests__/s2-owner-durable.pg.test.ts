@@ -14,7 +14,7 @@ import { approvalPayload } from '../../../packages/s2-action/src/owner-crypto.js
 import { normalizeLowS } from '../../../packages/s2-action/src/owner-signature.js';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { decideDeliveredOwnerApproval, setOwnerGateTestPublicKey } from '@/lib/core/s2-owner-gate';
-import { prepareS2OwnerAction } from '@/lib/core/s2-owner-store';
+import { prepareS2OwnerAction, prepareS2OwnerActionAtClock } from '@/lib/core/s2-owner-store';
 import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
 
 const RAW_URL = process.env.AICAA_PG_CONCURRENCY_URL;
@@ -52,10 +52,12 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
 
   beforeAll(() => {
     url = assertLoopback(RAW_URL ?? '');
+    process.env.S2_TEST_CLOCK = '1';
     setCoreIndexForTests(dbIndex);
   });
 
   afterAll(async () => {
+    delete process.env.S2_TEST_CLOCK;
     setOwnerGateTestPublicKey(null);
     setCoreIndexForTests(null);
     clearDbTestRuntime();
@@ -77,7 +79,7 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
     const requestId = `cr${tag}${tag}`.slice(0, 35);
     const actionId = tag;
     const nonce = `${tag}${tag}${tag}${tag}`;
-    const copy = await prepareS2OwnerAction(db, {
+    const input = {
       organizationId,
       requestId,
       actionId,
@@ -89,8 +91,11 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       contentType: VECTOR.contentType,
       cookieSha256: VECTOR.cookieSha256,
       cost: '0',
-      recordedAt,
-    });
+      operationKey: createHash('sha256').update(`op-${tag}`, 'utf8').digest('hex'),
+    };
+    const copy = recordedAt
+      ? await prepareS2OwnerActionAtClock(db, input, recordedAt)
+      : await prepareS2OwnerAction(db, input);
     return { copy, organizationId, actionId, requestId };
   }
 

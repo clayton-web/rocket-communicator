@@ -1,14 +1,135 @@
 import { createHash, createPublicKey } from 'node:crypto';
 
-import type { DbClient } from '@aicaa/db';
+import type { DbClient, DbTransaction } from '@aicaa/db';
+
+type OwnerDb = DbClient | DbTransaction;
 
 import { loadCoreIndex } from '@/lib/core/core-db';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
 
-const TOKEN_QUERY =
-  /^(?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|credential|jwt|session)$/i;
+const SENSITIVE_PARAMS = new Set([
+  'token',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'api_key',
+  'apikey',
+  'secret',
+  'password',
+  'passwd',
+  'credential',
+  'jwt',
+  'session',
+  'sig',
+  'code',
+  'auth_token',
+  'auth_code',
+  'authorization_code',
+  'signature',
+  'key',
+  'sessionid',
+  'session_id',
+  'otp',
+  'bearer',
+  'pwd',
+  'password1',
+  'aws_access_key_id',
+]);
 
-/** Reject userinfo and query parameters that would store or send a credential. */
+/** Suffixes that mark a prefixed credential name. `code` stays exact so zip_code is a field. */
+const PREFIXED_PARAMS = [
+  'token',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'api_key',
+  'apikey',
+  'secret',
+  'password',
+  'passwd',
+  'credential',
+  'jwt',
+  'session',
+  'auth_token',
+  'auth_code',
+  'signature',
+  'key',
+] as const;
+
+/** Decode first, split camelCase, then lowercase. Brackets are not part of the name. */
+function normalizeParamName(name: string): string {
+  let decoded = name;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    decoded = name;
+  }
+  const bare = decoded.replace(/\[\]/g, '').trim();
+  const camel = bare
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+  return camel.toLowerCase().replace(/-/g, '_').replace(/_+/g, '_');
+}
+
+function namesFromQuery(query: string): string[] {
+  const raw = query.startsWith('?') ? query.slice(1) : query;
+  if (raw.length === 0) return [];
+  const names: string[] = [];
+  for (const part of raw.split(/[&;]/)) {
+    if (part.length === 0) continue;
+    const eq = part.indexOf('=');
+    const name = eq === -1 ? part : part.slice(0, eq);
+    if (name.length > 0) names.push(name);
+  }
+  return names;
+}
+
+/** Hyphenated, x-prefixed, and auth_-prefixed credential parameter names. */
+export function isCredentialParam(name: string): boolean {
+  const normalized = normalizeParamName(name);
+  if (SENSITIVE_PARAMS.has(normalized)) return true;
+  const stripped = normalized.replace(/^(?:x_)+/, '');
+  if (stripped !== normalized && SENSITIVE_PARAMS.has(stripped)) return true;
+  return PREFIXED_PARAMS.some((base) => normalized.endsWith(`_${base}`));
+}
+
+function namesCarryCredential(names: Iterable<string>): boolean {
+  for (const name of names) {
+    if (isCredentialParam(name)) return true;
+  }
+  return false;
+}
+
+function fragmentCarriesCredential(fragment: string): boolean {
+  const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment;
+  if (raw.length === 0) return false;
+  const queries: string[] = [];
+  const queryAt = raw.indexOf('?');
+  if (queryAt >= 0) queries.push(raw.slice(queryAt + 1));
+  const bang = raw.indexOf('!');
+  if (bang >= 0) queries.push(raw.slice(bang + 1));
+  if (raw.includes('=')) queries.push(raw);
+  for (const query of queries) {
+    if (namesCarryCredential(namesFromQuery(query))) return true;
+  }
+  if (!raw.includes('=') && !raw.includes('?') && !raw.includes('!')) {
+    return isCredentialParam(raw);
+  }
+  return false;
+}
+
+function pathCarriesCredential(pathname: string): boolean {
+  for (const segment of pathname.split('/')) {
+    const semi = segment.indexOf(';');
+    if (semi === -1) continue;
+    if (namesCarryCredential(namesFromQuery(segment.slice(semi + 1).replace(/;/g, '&')))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Reject userinfo, query tokens, and token fragments. */
 export function actionUrlProblem(url: string): string | null {
   let parsed: URL;
   try {
@@ -19,10 +140,19 @@ export function actionUrlProblem(url: string): string | null {
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     return 'S2 prepared URL must not carry userinfo.';
   }
-  for (const name of parsed.searchParams.keys()) {
-    if (TOKEN_QUERY.test(name)) return 'S2 prepared URL must not carry a query token.';
+  const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : parsed.search;
+  if (namesCarryCredential(namesFromQuery(query)) || pathCarriesCredential(parsed.pathname)) {
+    return 'S2 prepared URL must not carry a query token.';
+  }
+  if (fragmentCarriesCredential(parsed.hash)) {
+    return 'S2 prepared URL must not carry a fragment token.';
   }
   return null;
+}
+
+export async function rejectOwnerPreparation(message: string): Promise<never> {
+  const { persistenceValidation } = await ownerHistory();
+  throw persistenceValidation(message);
 }
 
 async function ownerHistory() {
@@ -83,7 +213,18 @@ export interface PrepareOwnerActionInput {
   readonly contentType: string;
   readonly cookieSha256: string;
   readonly cost: string;
+  /** sha256 of the intended operation. Required. A payload digest does not change it. */
+  readonly operationKey: string;
+  /** Attribution only. Duplicate protection ignores the slot. */
+  readonly slotId?: string;
+}
+
+interface PrepareOptions {
+  /** Test-only. Production rejects a caller clock. */
+  readonly allowTestClock?: boolean;
   readonly recordedAt?: Date;
+  /** Insert on a transaction the caller already holds. */
+  readonly join?: boolean;
 }
 
 interface PreparedMeta {
@@ -223,6 +364,12 @@ async function assertPrepareInput(input: PrepareOwnerActionInput): Promise<void>
   if (input.cost.length === 0 || input.cost.length > 32 || /[\r\n]/.test(input.cost)) {
     reject('S2 cost is not a single bounded line.');
   }
+  if (!HEX64.test(input.operationKey)) {
+    reject('S2 operation key must be a sha256 hex digest.');
+  }
+  if (input.slotId !== undefined && !TOKEN.test(input.slotId)) {
+    reject('S2 slot id is not a bounded token.');
+  }
   const urlProblem = actionUrlProblem(input.url);
   if (urlProblem) reject(urlProblem);
   if (hostFromUrl(input.url) !== input.host || input.url.length > 1500) {
@@ -236,8 +383,9 @@ async function assertPrepareInput(input: PrepareOwnerActionInput): Promise<void>
  * nonce_sha256 is sha256 of that nonce, the same hash the history table uses.
  */
 export async function prepareS2OwnerAction(
-  db: DbClient,
+  db: OwnerDb,
   input: PrepareOwnerActionInput,
+  options?: PrepareOptions,
 ): Promise<PreparedOwnerCopy> {
   await assertPrepareInput(input);
   const { recordS2Event, persistenceValidation } = await ownerHistory();
@@ -249,13 +397,15 @@ export async function prepareS2OwnerAction(
     cost: input.cost,
     nonce: input.nonce,
     requestId: input.requestId,
+    operationKey: input.operationKey,
+    ...(input.slotId ? { slotId: input.slotId } : {}),
   });
-  await recordS2Event(db, {
+  const event = {
     organizationId: input.organizationId,
     actionId: input.actionId,
     nonce: input.nonce,
-    kind: 'action_prepared',
-    actorRole: 'authorizer',
+    kind: 'action_prepared' as const,
+    actorRole: 'authorizer' as const,
     digest,
     bodySha256: input.bodySha256,
     cookieSha256: input.cookieSha256,
@@ -263,8 +413,16 @@ export async function prepareS2OwnerAction(
     method: input.method,
     approvalPayload,
     decision: input.requestId,
-    recordedAt: input.recordedAt,
-  });
+    ...(options?.allowTestClock ? { allowTestClock: true, recordedAt: options.recordedAt } : {}),
+  };
+  if (options?.join) {
+    const { recordS2EventInTransaction } = await loadCoreIndex();
+    await recordS2EventInTransaction(db as DbTransaction, event);
+  } else if ('$connect' in db) {
+    await recordS2Event(db, event);
+  } else {
+    throw new Error('S2 prepared action needs a database client.');
+  }
   const copy = await loadPreparedOwnerCopy(db, input.organizationId, input.requestId);
   if (!copy || copy.actionId !== input.actionId || copy.nonce !== input.nonce) {
     throw persistenceValidation('S2 prepared action was not readable after insert.');
@@ -272,9 +430,22 @@ export async function prepareS2OwnerAction(
   return copy;
 }
 
+/**
+ * Test-only clock. The caller must set S2_TEST_CLOCK=1. This function does not.
+ * Production refuses a caller clock even when that flag is set. The rocket_runner
+ * role still overwrites recorded_at with the database clock.
+ */
+export async function prepareS2OwnerActionAtClock(
+  db: DbClient,
+  input: PrepareOwnerActionInput,
+  recordedAt: Date,
+): Promise<PreparedOwnerCopy> {
+  return prepareS2OwnerAction(db, input, { allowTestClock: true, recordedAt });
+}
+
 /** The prepared copy for one core request, scoped to the organization. */
 export async function loadPreparedOwnerCopy(
-  db: DbClient,
+  db: OwnerDb,
   organizationId: string,
   requestId: string,
 ): Promise<PreparedOwnerCopy | null> {
@@ -287,7 +458,7 @@ export async function loadPreparedOwnerCopy(
 }
 
 async function loadPreparedByNonce(
-  db: DbClient,
+  db: OwnerDb,
   organizationId: string,
   actionId: string,
   nonce: string,
@@ -324,8 +495,9 @@ function spkiFields(publicKeyPem: string): { signerSpki: string; signerKeyId: st
 /**
  * Check the prepared row, then insert the approval under the history unique key.
  * A concurrent duplicate insert returns replay. The in-memory replay set is not consulted.
- * Expiry uses the database clock against recorded_at. If confirmTurn fails after this
- * insert commits, the nonce stays consumed and the owner re-signs.
+ * Expiry is a predicate on the insert statement, using the database clock, so a ticket
+ * cannot be accepted in the gap between a read and the insert. If confirmTurn fails
+ * after this insert commits, the nonce stays consumed and the owner re-signs.
  */
 export async function confirmPreparedOwnerDigest(
   db: DbClient,
@@ -349,20 +521,7 @@ export async function confirmPreparedOwnerDigest(
   if (prepared.requestId !== input.expectedRequestId) {
     return { ok: false, reason: 'action-mismatch' };
   }
-  const timing = await db.$queryRaw<Array<{ recorded_at: Date; db_now: Date }>>`
-    SELECT recorded_at, now() AS db_now
-    FROM core_action_event
-    WHERE organization_id = ${input.organizationId}
-      AND action_id = ${input.actionId}
-      AND nonce_sha256 = ${sha256(input.nonce)}
-      AND kind = 'action_prepared'
-  `;
-  const clock = timing[0];
-  if (!clock) return { ok: false, reason: 'digest-mismatch' };
-  const recordedAt = new Date(clock.recorded_at);
-  const dbNow = new Date(clock.db_now);
-  const deadline = recordedAt.getTime() + PREPARED_OWNER_TTL_MS;
-  if (dbNow.getTime() > deadline) return { ok: false, reason: 'expired' };
+  const deadline = prepared.expiresAtEpochMs;
   if (input.expiresAt !== deadline) {
     return {
       ok: false,
@@ -385,12 +544,22 @@ export async function confirmPreparedOwnerDigest(
       signerKeyId: key.signerKeyId,
       enrolledSignerSpki: key.signerSpki,
       decision: 'approved',
-      approvalTime: dbNow.getTime(),
+      // Equality with the signed deadline was checked above. The insert statement
+      // is what decides whether the database clock is still inside the window.
+      approvalTime: input.expiresAt,
+      bindPreparedExpiry: true,
     });
     if (!recorded.created) return { ok: false, reason: 'replay' };
   } catch (error) {
     if (isPersistenceError(error) && error.code === 'IDEMPOTENCY_KEY_CONFLICT') {
       return { ok: false, reason: 'replay' };
+    }
+    if (
+      isPersistenceError(error) &&
+      error.code === 'INVALID_STATE' &&
+      error.message.includes('prepared ticket expired')
+    ) {
+      return { ok: false, reason: 'expired' };
     }
     throw error;
   }
