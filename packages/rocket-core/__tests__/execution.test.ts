@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MS_A_BUDGET, budgetBreach, canTransition, injectionSuspected } from '../src/execution.js';
+import {
+  AI_BROWSER_BUDGET,
+  MS_A_BUDGET,
+  budgetBreach,
+  canTransition,
+  injectionSuspected,
+} from '../src/execution.js';
 import { buildCoreReport } from '../src/report.js';
 
 describe('Core execution rules', () => {
@@ -13,6 +19,28 @@ describe('Core execution rules', () => {
   it('stops when a budget is exceeded and keeps the accepted MS-A limits at zero AI tokens', () => {
     expect(MS_A_BUDGET.maxAiTokens).toBe(0);
     expect(MS_A_BUDGET.maxSteps).toBe(20);
+    expect(AI_BROWSER_BUDGET.maxSteps).toBe(150);
+    expect(AI_BROWSER_BUDGET.maxDurationMs).toBe(1_800_000);
+    expect(Number.isFinite(AI_BROWSER_BUDGET.maxAiTokens)).toBe(false);
+    expect(Number.isFinite(AI_BROWSER_BUDGET.maxEstimatedCostUsd)).toBe(false);
+    expect(
+      budgetBreach(
+        {
+          steps: 150,
+          aiTokens: 9_000_000,
+          durationMs: 1_800_000,
+          retries: 0,
+          estimatedCostUsd: 40,
+        },
+        AI_BROWSER_BUDGET,
+      ),
+    ).toBeNull();
+    expect(
+      budgetBreach(
+        { steps: 151, aiTokens: 0, durationMs: 0, retries: 0, estimatedCostUsd: 0 },
+        AI_BROWSER_BUDGET,
+      ),
+    ).toBe('steps');
     expect(
       budgetBreach(
         { steps: 21, aiTokens: 0, durationMs: 1, retries: 0, estimatedCostUsd: 0 },

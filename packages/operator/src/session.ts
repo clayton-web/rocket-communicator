@@ -1,11 +1,15 @@
 import { AiProviderError } from '@aicaa/ai';
 import {
-  AI_BROWSER_BUDGET,
   TASK_LIMIT_USD,
+  blankSignals,
   buildUsageRows,
   calculatedCostUsd,
   originAllowed,
+  progressDecision,
   type ModelPrice,
+  type ProgressAction,
+  type ProgressSignals,
+  type SpendLimitConfig,
 } from '@aicaa/rocket-core';
 import { assertS2Budget, assertS2Spend, screenUntrusted } from '@aicaa/s2-action';
 import type { ComputerAction, ComputerBrowser, ComputerProvider } from './action.js';
@@ -36,9 +40,13 @@ export interface OperatorStart {
     readonly globalMonthUsd: number;
   };
   readonly publicKeyPem: string;
+  /** Omitted limits stay off. A set limit is enforced; unsetting it is the default. */
+  readonly limits?: SpendLimitConfig;
 }
 
-export type StepInput = { readonly response: unknown } | { readonly approval: OwnerApproval };
+export type StepInput =
+  | { readonly response: unknown; readonly signals?: ProgressSignals }
+  | { readonly approval: OwnerApproval };
 
 export interface ActionNote {
   readonly step: number;
@@ -54,7 +62,7 @@ export interface UsageReport {
   readonly outputTokens: number;
   readonly tokenSource: 'reported' | 'unavailable';
   readonly costUsd: 0;
-  readonly taskLimitUsd: number;
+  readonly taskLimitUsd: number | null;
   readonly rows: ReturnType<typeof buildUsageRows>;
 }
 
@@ -194,9 +202,66 @@ export function createOperator(options: OperatorOptions): Operator {
   let pending: PreparedAction | null = null;
   let stopReason: string | null = null;
   let spend = { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 };
+  let spendLimits: SpendLimitConfig | undefined;
   let attribution: OperatorAttribution | null = null;
   let origins: readonly string[] = [];
+  let activeMs = 0;
+  let activeMark = 0;
+  let activePaused = false;
   const notes: ActionNote[] = [];
+  const progressHistory: { action: ProgressAction | null; signals: ProgressSignals }[] = [];
+
+  const activeElapsed = (): number =>
+    activePaused ? activeMs : activeMs + Math.max(0, now() - activeMark);
+
+  const pauseActive = (): void => {
+    if (activePaused) return;
+    activeMs += Math.max(0, now() - activeMark);
+    activePaused = true;
+  };
+
+  const resumeActive = (): void => {
+    if (!activePaused) return;
+    activeMark = now();
+    activePaused = false;
+  };
+
+  const progressAction = (action: ComputerAction): ProgressAction | null => {
+    if (action.kind === 'screenshot') return null;
+    if (action.kind === 'click') {
+      const target =
+        action.target.kind === 'point'
+          ? `${action.target.x},${action.target.y}`
+          : action.target.ref;
+      return {
+        type: 'click',
+        target,
+        arguments: `${action.button}:${action.clicks}:${action.modified}`,
+      };
+    }
+    if (action.kind === 'type') return { type: 'type', target: '', arguments: action.text };
+    if (action.kind === 'navigate') return { type: 'navigate', target: action.url, arguments: '' };
+    if (action.kind === 'scroll') {
+      return { type: 'scroll', target: '', arguments: `${action.dx},${action.dy}` };
+    }
+    return { type: 'key', target: '', arguments: action.keys.join('+') };
+  };
+
+  const noteProgress = (
+    actions: readonly ComputerAction[],
+    signals: ProgressSignals,
+  ): string | null => {
+    const meaningful = actions
+      .map(progressAction)
+      .filter((item): item is ProgressAction => item !== null);
+    const recorded = meaningful.length > 0 ? meaningful : [null];
+    for (const action of recorded) progressHistory.push({ action, signals });
+    const decision = progressDecision(blankSignals(), progressHistory);
+    if (!decision.stop) return null;
+    stopReason = decision.reason;
+    status = 'stopped';
+    return decision.reason;
+  };
 
   const refused = (reason: string): StepResult => ({ ok: false, reason, steps });
 
@@ -209,7 +274,7 @@ export function createOperator(options: OperatorOptions): Operator {
     const breach = assertS2Budget({
       steps: steps + extra,
       aiTokens: 0,
-      durationMs: now() - startedAt,
+      durationMs: activeElapsed(),
       retries: 0,
       estimatedCostUsd: 0,
     });
@@ -236,9 +301,10 @@ export function createOperator(options: OperatorOptions): Operator {
       ) {
         return { ok: false, reason: 'start' };
       }
-      const allowed = assertS2Spend({ cost: '0', ...input.spend });
+      const allowed = assertS2Spend({ cost: '0', ...input.spend, limits: input.limits });
       if (!allowed.ok) return { ok: false, reason: allowed.reason };
       spend = input.spend;
+      spendLimits = input.limits;
       attribution = input.attribution;
       origins = input.permittedOrigins;
       gate =
@@ -249,6 +315,8 @@ export function createOperator(options: OperatorOptions): Operator {
           spend,
         });
       startedAt = now();
+      activeMark = startedAt;
+      activePaused = false;
       status = 'running';
       return { ok: true };
     },
@@ -271,6 +339,7 @@ export function createOperator(options: OperatorOptions): Operator {
         if (!authorized.ok) {
           if (authorized.reason === 'expired') {
             pending = null;
+            resumeActive();
             status = 'running';
           }
           return refused(authorized.reason);
@@ -279,12 +348,14 @@ export function createOperator(options: OperatorOptions): Operator {
         const id = pending.id;
         if (!executed.ok) {
           pending = null;
+          resumeActive();
           status = 'running';
           return refused(executed.reason);
         }
         const disposition = executed.verification === 'verified' ? 'executed' : 'unverified';
         notes.push({ step: steps, kind: 'effect', disposition });
         pending = null;
+        resumeActive();
         status = 'running';
         return { ok: true, disposition, steps, id };
       }
@@ -302,19 +373,20 @@ export function createOperator(options: OperatorOptions): Operator {
         return refused('injection_suspected');
       }
       if (parsed.usage.reportedCost !== null && parsed.usage.reportedCost !== '0') {
-        const quoted = assertS2Spend({ cost: parsed.usage.reportedCost, ...spend });
+        const quoted = assertS2Spend({
+          cost: parsed.usage.reportedCost,
+          ...spend,
+          limits: spendLimits,
+        });
         return refused(quoted.ok ? 'local-zero-budget' : quoted.reason);
       }
-      const nextTokens =
-        inputTokens + parsed.usage.inputTokens + outputTokens + parsed.usage.outputTokens;
-      if (nextTokens > AI_BROWSER_BUDGET.maxAiTokens) return refused('budget_ai_tokens');
       const cost = calculatedCostUsd({
         inputTokens: parsed.usage.inputTokens,
         outputTokens: parsed.usage.outputTokens,
         price,
       });
       if (cost !== 0) return refused('local-zero-budget');
-      const settled = assertS2Spend({ cost: '0', ...spend });
+      const settled = assertS2Spend({ cost: '0', ...spend, limits: spendLimits });
       if (!settled.ok) return refused(settled.reason);
       inputTokens += parsed.usage.inputTokens;
       outputTokens += parsed.usage.outputTokens;
@@ -322,6 +394,10 @@ export function createOperator(options: OperatorOptions): Operator {
       if (parsed.actions.length === 0) {
         if (budgetBlock(1)) return refused(budgetBlock(1) ?? 'budget_steps');
         note('none', 'read_only');
+        if ('signals' in input && input.signals) {
+          const stalled = noteProgress([], input.signals);
+          if (stalled) return refused(stalled);
+        }
         return { ok: true, disposition: 'no_action', steps };
       }
       for (const action of parsed.actions) {
@@ -359,6 +435,7 @@ export function createOperator(options: OperatorOptions): Operator {
             return refused(prepared.reason);
           }
           pending = prepared.action;
+          pauseActive();
           status = 'awaiting_approval';
           note(action.kind, 'prepared');
           return {
@@ -375,6 +452,10 @@ export function createOperator(options: OperatorOptions): Operator {
           return refused('execution_error');
         }
         note(action.kind, 'read_only');
+      }
+      if ('signals' in input && input.signals) {
+        const stalled = noteProgress(parsed.actions, input.signals);
+        if (stalled) return refused(stalled);
       }
       return { ok: true, disposition: 'read_only', steps };
     },
@@ -408,7 +489,7 @@ export function createOperator(options: OperatorOptions): Operator {
 
     usage() {
       if (status === 'idle' || !attribution) return { ok: false, reason: 'not-started' };
-      const durationMs = Math.max(0, now() - startedAt);
+      const durationMs = Math.max(0, activeElapsed());
       return {
         ok: true,
         report: {

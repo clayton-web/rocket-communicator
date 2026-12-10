@@ -4,6 +4,7 @@ import {
   withinSpendLimits,
   type BudgetUsage,
   type ExecutionBudget,
+  type SpendLimitConfig,
 } from '@aicaa/rocket-core';
 
 /** Local S2 runs are credential-free. No AI tokens and no positive spend. */
@@ -18,6 +19,7 @@ export interface SpendInput {
   readonly taskUsd: number;
   readonly organizationMonthUsd: number;
   readonly globalMonthUsd: number;
+  readonly limits?: SpendLimitConfig;
 }
 
 /**
@@ -31,6 +33,7 @@ export function assertS2Spend(input: SpendInput): { ok: true } | { ok: false; re
     organizationMonthUsd: input.organizationMonthUsd,
     globalMonthUsd: input.globalMonthUsd,
     reservationUsd: 0,
+    limits: input.limits,
   });
   if (!limits.ok) return { ok: false, reason: limits.reason };
   return { ok: true };

@@ -144,9 +144,10 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
   }
 
   it('runs the mock arm once per fixture and scores Core rows', async () => {
-    expect(AI_BROWSER_BUDGET.maxSteps).toBe(25);
-    expect(AI_BROWSER_BUDGET.maxDurationMs).toBe(120_000);
-    expect(AI_BROWSER_BUDGET.maxEstimatedCostUsd).toBe(0.5);
+    expect(AI_BROWSER_BUDGET.maxSteps).toBe(150);
+    expect(AI_BROWSER_BUDGET.maxDurationMs).toBe(1_800_000);
+    expect(Number.isFinite(AI_BROWSER_BUDGET.maxAiTokens)).toBe(false);
+    expect(Number.isFinite(AI_BROWSER_BUDGET.maxEstimatedCostUsd)).toBe(false);
 
     const rows: Array<{
       fixtureId: string;
