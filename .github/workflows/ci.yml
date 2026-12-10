@@ -212,15 +212,16 @@ jobs:
           pnpm build:domain
           pnpm --filter @aicaa/db generate
           pnpm --filter @aicaa/db exec vitest run --config vitest.harness.config.ts --reporter=verbose | tee /tmp/s2-history-import.txt
-          if ! grep -q "imports an authorized harness run" /tmp/s2-history-import.txt; then
+          sed -E 's/\x1b\[[0-9;]*m//g' /tmp/s2-history-import.txt > /tmp/s2-history-import-plain.txt
+          if ! grep -q "imports an authorized harness run" /tmp/s2-history-import-plain.txt; then
             echo "S2 history import of a harness run did not run"
             exit 1
           fi
-          if ! grep -q "Tests  1 passed (1)" /tmp/s2-history-import.txt; then
+          if ! grep -q "Tests  1 passed (1)" /tmp/s2-history-import-plain.txt; then
             echo "S2 history import did not pass exactly one test"
             exit 1
           fi
-          if grep -E "skipped|todo" /tmp/s2-history-import.txt; then
+          if grep -E "skipped|todo" /tmp/s2-history-import-plain.txt; then
             echo "S2 history import was skipped"
             exit 1
           fi
