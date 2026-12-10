@@ -95,7 +95,11 @@ describe('operator session', () => {
     if (!waiting.ok || waiting.disposition !== 'awaiting_approval') return;
     const approval = signPrepared(session.keys.privateKeyPem, waiting.prepared);
     const executed = await session.operator.step({ approval });
-    expect(executed).toMatchObject({ ok: true, disposition: 'executed', id: waiting.prepared.id });
+    expect(executed).toMatchObject({
+      ok: true,
+      disposition: 'unverified',
+      id: waiting.prepared.id,
+    });
     expect(session.browser.dispatched).toEqual(['field=approved-body']);
     const replay = await session.operator.step({ approval });
     expect(replay).toMatchObject({ ok: false, reason: 'no-ticket' });

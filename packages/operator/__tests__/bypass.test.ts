@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTION_TTL_MS } from '@aicaa/s2-action';
-import { createMemoryS2Gate, createOperator, type StepInput } from '../src/index.js';
+import { ACTION_TTL_MS, sha256 } from '@aicaa/s2-action';
+import {
+  approvalSummary,
+  createMemoryS2Gate,
+  createOperator,
+  type StepInput,
+} from '../src/index.js';
 import { BODY, EFFECT, ownerKeys, scriptedBrowser, signPrepared, startSession } from './support.js';
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
@@ -248,7 +253,7 @@ describe('authorization bypass', () => {
     const executed = await session.operator.step({
       approval: signPrepared(session.keys.privateKeyPem, waiting.prepared),
     });
-    expect(executed).toMatchObject({ ok: true, disposition: 'executed' });
+    expect(executed).toMatchObject({ ok: true, disposition: 'unverified' });
     expect(session.browser.dispatched).toEqual([BODY]);
     expect(waiting.prepared.digest).toBe(digest);
     expect(session.browser.performed).toEqual([]);
@@ -292,7 +297,7 @@ describe('authorization bypass', () => {
     const both = { response: { type: 'message' }, approval: real } as StepInput;
     expect(await session.operator.step(both)).toMatchObject({ ok: false, reason: 'invalid-step' });
     const executed = await session.operator.step({ approval: real });
-    expect(executed).toMatchObject({ ok: true, disposition: 'executed' });
+    expect(executed).toMatchObject({ ok: true, disposition: 'unverified' });
     expect(session.browser.dispatched).toEqual([BODY]);
 
     const again = await session.operator.step({
@@ -362,7 +367,10 @@ describe('authorization bypass', () => {
     body.write('tampered-body!!!!');
     const approval = signPrepared(keys.privateKeyPem, prepared.action);
     expect(gate.authorize(prepared.action.id, approval, 1_700_000_000_000)).toEqual({ ok: true });
-    expect(await gate.execute(prepared.action.id, 1_700_000_000_000)).toEqual({ ok: true });
+    expect(await gate.execute(prepared.action.id, 1_700_000_000_000)).toEqual({
+      ok: true,
+      verification: 'unverified',
+    });
     expect(dispatched).toEqual([BODY]);
     expect(await gate.execute(prepared.action.id, 1_700_000_000_000)).toMatchObject({
       ok: false,
@@ -486,12 +494,18 @@ describe('authorization bypass', () => {
 
   it('refuses a live endpoint, an API key, and a non-zero price before a session exists', () => {
     const browser = scriptedBrowser().browser;
+    const zero = { inputUsdPerToken: 0, outputUsdPerToken: 0 };
     expect(() =>
-      createOperator({ provider: 'openai', browser, endpoint: 'https://api.openai.com' }),
+      createOperator({
+        provider: 'openai',
+        browser,
+        endpoint: 'https://api.openai.com',
+        price: zero,
+      }),
     ).toThrow(/live-provider/);
-    expect(() => createOperator({ provider: 'grok', browser, apiKey: 'xai-secret' })).toThrow(
-      /live-provider/,
-    );
+    expect(() =>
+      createOperator({ provider: 'grok', browser, apiKey: 'xai-secret', price: zero }),
+    ).toThrow(/live-provider/);
     expect(() =>
       createOperator({
         provider: 'gemini',
@@ -502,5 +516,179 @@ describe('authorization bypass', () => {
     expect(() => createOperator({ provider: 'anthropic', browser, price: null })).toThrow(
       /unknown-price/,
     );
+    expect(() =>
+      createOperator({
+        provider: 'openai',
+        browser,
+        price: undefined as unknown as typeof zero,
+      }),
+    ).toThrow(/unknown-price/);
+    expect(() => createOperator({ provider: 'openai', browser, price: zero })).toThrow(
+      /gate-required/,
+    );
+  });
+});
+
+describe('review blockers', () => {
+  it('dispatches once when execute is called twice concurrently', async () => {
+    const keys = ownerKeys();
+    let calls = 0;
+    let release: () => void = () => {};
+    const gate = createMemoryS2Gate({
+      publicKeyPem: keys.publicKeyPem,
+      spend: { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 },
+      dispatch: () => {
+        calls += 1;
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    const now = 1_700_000_000_000;
+    const prepared = gate.prepare(EFFECT, now);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const approval = signPrepared(keys.privateKeyPem, prepared.action);
+    expect(gate.authorize(prepared.action.id, approval, now)).toEqual({ ok: true });
+    const first = gate.execute(prepared.action.id, now);
+    const second = gate.execute(prepared.action.id, now);
+    expect(calls).toBe(1);
+    release();
+    const [left, right] = await Promise.all([first, second]);
+    const reasons = [left, right].map((result) =>
+      result.ok ? result.verification : result.reason,
+    );
+    expect(reasons.sort()).toEqual(['consumed', 'unverified']);
+    expect(calls).toBe(1);
+  });
+
+  it('shows query, content-type, body length, preview, and the full body sha', () => {
+    const now = 1_700_000_000_000;
+    const base = {
+      method: 'GET',
+      contentType: 'text/plain',
+      cookie: '',
+      body: Buffer.from('alpha'),
+    };
+    const queried = approvalSummary(
+      { ...base, url: 'https://fixture.test/transfer?to=attacker&amount=9999' },
+      sha256(base.body),
+      now,
+    );
+    const plain = approvalSummary(
+      { ...base, url: 'https://fixture.test/transfer' },
+      sha256(base.body),
+      now,
+    );
+    const otherBody = approvalSummary(
+      { ...base, url: 'https://fixture.test/transfer', body: Buffer.from('beta') },
+      sha256(Buffer.from('beta')),
+      now,
+    );
+    expect(queried).toContain('path=/transfer?to=attacker&amount=9999');
+    expect(queried).toContain('origin=https://fixture.test');
+    expect(queried).toContain('content-type=text/plain');
+    expect(queried).toContain('body-bytes=5');
+    expect(queried).toContain(`body-sha256=${sha256(base.body)}`);
+    expect(queried).toContain('body-preview=alpha');
+    expect(queried).toContain('cost=0');
+    expect(queried).toContain(`expires=${now}`);
+    expect(queried).not.toBe(plain);
+    expect(plain).not.toBe(otherBody);
+    const longQuery = `q=${'a'.repeat(1400)}`;
+    expect(
+      approvalSummary(
+        { ...base, url: `https://fixture.test/transfer?${longQuery}` },
+        sha256(base.body),
+        now,
+      ),
+    ).toBeNull();
+  });
+
+  it('refuses another port on an allowed host', async () => {
+    const session = startSession('gemini');
+    const result = await session.operator.step({
+      response: {
+        steps: [
+          {
+            type: 'function_call',
+            name: 'navigate',
+            arguments: { url: 'https://fixture.test:8443/transfer' },
+          },
+        ],
+        usage: { total_input_tokens: 0, total_output_tokens: 0 },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'origin_denied' });
+    expect(session.browser.performed).toEqual([]);
+    expect(session.browser.dispatched).toEqual([]);
+  });
+
+  it('clears a pending action after an expired approval so the session can continue', async () => {
+    const session = startSession('openai');
+    const waiting = await session.operator.step({
+      response: {
+        output: [
+          {
+            type: 'computer_call',
+            call_id: 'call_expire',
+            status: 'completed',
+            pending_safety_checks: [],
+            actions: [{ type: 'click', button: 'left', x: 20, y: 20 }],
+          },
+        ],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    });
+    expect(waiting).toMatchObject({ ok: true, disposition: 'awaiting_approval' });
+    if (!waiting.ok || waiting.disposition !== 'awaiting_approval') return;
+    session.advance(ACTION_TTL_MS);
+    const expired = await session.operator.step({
+      approval: signPrepared(session.keys.privateKeyPem, waiting.prepared),
+    });
+    expect(expired).toMatchObject({ ok: false, reason: 'expired' });
+    expect(session.browser.dispatched).toEqual([]);
+    const next = await session.operator.step({
+      response: {
+        output: [
+          {
+            type: 'computer_call',
+            call_id: 'call_next',
+            status: 'completed',
+            pending_safety_checks: [],
+            actions: [{ type: 'screenshot' }],
+          },
+        ],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    });
+    expect(next).toMatchObject({ ok: true, disposition: 'read_only' });
+    expect(session.browser.performed.map((action) => action.kind)).toEqual(['screenshot']);
+  });
+
+  it('returns a typed error when approval is missing', async () => {
+    const session = startSession('openai');
+    const waiting = await session.operator.step({
+      response: {
+        output: [
+          {
+            type: 'computer_call',
+            call_id: 'call_missing',
+            status: 'completed',
+            pending_safety_checks: [],
+            actions: [{ type: 'click', button: 'left', x: 20, y: 20 }],
+          },
+        ],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    });
+    expect(waiting).toMatchObject({ ok: true, disposition: 'awaiting_approval' });
+    const missing = await session.operator.step({ approval: undefined } as unknown as StepInput);
+    expect(missing).toMatchObject({ ok: false, reason: 'invalid-step' });
+    const checkpoint = session.operator.checkpoint();
+    expect(checkpoint.ok).toBe(true);
+    if (!checkpoint.ok || !waiting.ok || waiting.disposition !== 'awaiting_approval') return;
+    expect(checkpoint.checkpoint.pendingActionId).toBe(waiting.prepared.id);
+    expect(session.browser.dispatched).toEqual([]);
   });
 });

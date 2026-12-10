@@ -43,7 +43,7 @@ export type StepInput = { readonly response: unknown } | { readonly approval: Ow
 export interface ActionNote {
   readonly step: number;
   readonly kind: string;
-  readonly disposition: 'read_only' | 'prepared' | 'executed' | 'refused';
+  readonly disposition: 'read_only' | 'prepared' | 'executed' | 'unverified' | 'refused';
 }
 
 export interface UsageReport {
@@ -76,7 +76,7 @@ type StepOk =
     }
   | {
       readonly ok: true;
-      readonly disposition: 'executed';
+      readonly disposition: 'executed' | 'unverified';
       readonly steps: number;
       readonly id: string;
     };
@@ -99,10 +99,19 @@ export interface OperatorOptions {
   readonly endpoint?: string | null;
   /** A non-empty API key is a live provider. This stage refuses it. */
   readonly apiKey?: string | null;
-  /** Omitted means the local zero price. Null and any non-zero rate are refused. */
-  readonly price?: ModelPrice | null;
+  /**
+   * Required. An omitted, null, or non-zero price is refused.
+   * The only accepted price in this stage is zero.
+   */
+  readonly price: ModelPrice | null;
   readonly now?: () => number;
+  /** Real S2 gate. Required unless `unsafeInProcessTestGate` is set. */
   readonly gate?: S2ActionPort;
+  /**
+   * Test-only. Builds the in-process stand-in, which reports `unverified`.
+   * It is not the S2 gate.
+   */
+  readonly unsafeInProcessTestGate?: boolean;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -112,9 +121,8 @@ function configured(value: string | null | undefined): boolean {
 }
 
 function zeroPrice(price: ModelPrice | null | undefined): ModelPrice {
-  if (price === undefined) return { inputUsdPerToken: 0, outputUsdPerToken: 0 };
   if (
-    price === null ||
+    price == null ||
     !Number.isFinite(price.inputUsdPerToken) ||
     !Number.isFinite(price.outputUsdPerToken)
   ) {
@@ -169,6 +177,12 @@ export function createOperator(options: OperatorOptions): Operator {
     throw new AiProviderError('AI_DISABLED', 'configuration', 'live-provider');
   }
   const price = zeroPrice(options.price);
+  if (options.gate && options.unsafeInProcessTestGate) {
+    throw new AiProviderError('AI_INVALID_CREDENTIALS', 'configuration', 'gate');
+  }
+  if (!options.gate && options.unsafeInProcessTestGate !== true) {
+    throw new AiProviderError('AI_DISABLED', 'configuration', 'gate-required');
+  }
   const now = options.now ?? Date.now;
   let status: 'idle' | 'running' | 'awaiting_approval' | 'stopped' = 'idle';
   let gate: S2ActionPort | null = null;
@@ -248,9 +262,19 @@ export function createOperator(options: OperatorOptions): Operator {
       if (blocked) return refused(blocked);
       if ('approval' in input && 'response' in input) return refused('invalid-step');
       if ('approval' in input) {
+        const approval = input.approval;
+        if (!approval || typeof approval.payload !== 'string' || approval.signature == null) {
+          return refused('invalid-step');
+        }
         if (!pending) return refused('no-ticket');
-        const authorized = active.authorize(pending.id, input.approval, now());
-        if (!authorized.ok) return refused(authorized.reason);
+        const authorized = active.authorize(pending.id, approval, now());
+        if (!authorized.ok) {
+          if (authorized.reason === 'expired') {
+            pending = null;
+            status = 'running';
+          }
+          return refused(authorized.reason);
+        }
         const executed = await active.execute(pending.id, now());
         const id = pending.id;
         if (!executed.ok) {
@@ -258,10 +282,11 @@ export function createOperator(options: OperatorOptions): Operator {
           status = 'running';
           return refused(executed.reason);
         }
-        notes.push({ step: steps, kind: 'effect', disposition: 'executed' });
+        const disposition = executed.verification === 'verified' ? 'executed' : 'unverified';
+        notes.push({ step: steps, kind: 'effect', disposition });
         pending = null;
         status = 'running';
-        return { ok: true, disposition: 'executed', steps, id };
+        return { ok: true, disposition, steps, id };
       }
       if (!('response' in input)) return refused('invalid-step');
       if (pending) return refused('awaiting-approval');

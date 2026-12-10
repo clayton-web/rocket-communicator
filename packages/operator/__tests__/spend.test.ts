@@ -28,7 +28,12 @@ describe('spend controls', () => {
       globalMonthUsd: 0,
     });
     expect(keys.operator).toBeTruthy();
-    const overTask = createOperator({ provider: 'openai', browser: scriptedBrowser().browser });
+    const overTask = createOperator({
+      provider: 'openai',
+      browser: scriptedBrowser().browser,
+      price: { inputUsdPerToken: 0, outputUsdPerToken: 0 },
+      unsafeInProcessTestGate: true,
+    });
     expect(
       overTask.start({
         task: 'Read the fixture page',
@@ -44,7 +49,12 @@ describe('spend controls', () => {
         publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n',
       }),
     ).toEqual({ ok: true });
-    const overCap = createOperator({ provider: 'openai', browser: scriptedBrowser().browser });
+    const overCap = createOperator({
+      provider: 'openai',
+      browser: scriptedBrowser().browser,
+      price: { inputUsdPerToken: 0, outputUsdPerToken: 0 },
+      unsafeInProcessTestGate: true,
+    });
     expect(
       overCap.start({
         task: 'Read the fixture page',
@@ -60,7 +70,12 @@ describe('spend controls', () => {
         publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n',
       }),
     ).toEqual({ ok: false, reason: 'task' });
-    const overMonth = createOperator({ provider: 'openai', browser: scriptedBrowser().browser });
+    const overMonth = createOperator({
+      provider: 'openai',
+      browser: scriptedBrowser().browser,
+      price: { inputUsdPerToken: 0, outputUsdPerToken: 0 },
+      unsafeInProcessTestGate: true,
+    });
     expect(
       overMonth.start({
         task: 'Read the fixture page',

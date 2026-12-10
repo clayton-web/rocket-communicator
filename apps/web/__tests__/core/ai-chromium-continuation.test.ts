@@ -7,10 +7,15 @@ import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
+import { SYNTHETIC_AI_BROWSE_CAPABILITY } from '@aicaa/rocket-core';
 import { confirmTurn, performTurn } from '@/lib/core/turn-service';
 import type { BrowserSession } from '@/lib/core/ai-browser-adapter';
 
 const owner = { organizationId: 'org_chrome', actorId: 'owner-1' };
+
+function fixtureRegistry(origin: string) {
+  return [{ ...SYNTHETIC_AI_BROWSE_CAPABILITY, permittedOrigins: [origin] }];
+}
 const prices = { 'mock-planner': { inputUsdPerToken: 1e-8, outputUsdPerToken: 1e-8 } };
 
 async function listen(): Promise<{ origin: string; close: () => Promise<void> }> {
@@ -164,6 +169,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           prices,
           sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
           planner: async () => ({ type: 'click', selector: '#submit' }),
@@ -178,6 +184,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
         },
       );
@@ -204,6 +211,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           prices,
           sessionFor: () =>
             chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Submit'),
@@ -218,6 +226,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           sessionFor: () =>
             chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Different'),
         },
@@ -244,6 +253,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           prices,
           sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
           planner: async () => ({ type: 'click', selector: '#submit' }),
@@ -257,6 +267,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'other-token'),
         },
       );
@@ -284,6 +295,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           prices,
           sessionFor: () =>
             chromiumSession(sharedBrowser, fixture.origin, 'clicked-token', 'Submit', clicks),
@@ -298,7 +310,7 @@ describe('real Chromium approval continuation', () => {
           kind: 'cancel',
           parentRequestId: paused.requestId,
         },
-        { db: db.prisma },
+        { db: db.prisma, registry: fixtureRegistry(fixture.origin) },
       );
       expect(cancelled.status).toBe('completed');
       expect(clicks.n).toBe(0);
@@ -324,6 +336,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           prices,
           sessionFor: () => chromiumSession(sharedBrowser, fixture.origin, 'clicked-token'),
           planner: async () => ({ type: 'click', selector: '#submit' }),
@@ -337,6 +350,7 @@ describe('real Chromium approval continuation', () => {
         },
         {
           db: db.prisma,
+          registry: fixtureRegistry(fixture.origin),
           sessionFor: () =>
             chromiumSession(
               sharedBrowser,

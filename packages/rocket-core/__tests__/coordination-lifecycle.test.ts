@@ -66,7 +66,7 @@ describe('coordination lifecycle', () => {
       {
         capabilityId: 'synthetic-page-read',
         capabilityVersion: '1',
-        targetUrl: 'http://127.0.0.1:9/unused',
+        targetUrl: 'http://127.0.0.1/unused',
         coreEnabled: true,
         projected,
       },
@@ -186,7 +186,7 @@ describe('coordination lifecycle', () => {
     const request = {
       capabilityId: 'synthetic-page-read',
       capabilityVersion: '1',
-      targetUrl: 'http://127.0.0.1:9/unused',
+      targetUrl: 'http://127.0.0.1/unused',
       coreEnabled: true,
       projected,
     };

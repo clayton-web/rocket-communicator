@@ -1,15 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import {
   ACTION_TTL_MS,
-  AUTHORIZER_UID,
   actionDigest,
-  applyControls,
+  armTicket,
   assertS2Spend,
+  cancelTicket,
+  consumeTicket,
   decide,
-  EXECUTOR_UID,
-  GATE_UID,
   isActionId,
-  matchEffects,
+  issueTicket,
   parseApprovalPayload,
   sha256,
   verifyApproval,
@@ -46,7 +45,10 @@ export interface S2ActionPort {
     approval: OwnerApproval,
     now: number,
   ): { ok: true } | { ok: false; reason: string };
-  execute(id: string, now: number): Promise<{ ok: true } | { ok: false; reason: string }>;
+  execute(
+    id: string,
+    now: number,
+  ): Promise<{ ok: true; verification: 'verified' | 'unverified' } | { ok: false; reason: string }>;
   cancel(id: string, reason: string): void;
 }
 
@@ -57,7 +59,45 @@ interface Stored {
   cost: '0';
   effect: HttpEffect;
   summary: string;
-  status: 'prepared' | 'authorized' | 'executed' | 'cancelled';
+  status: 'prepared' | 'authorized' | 'executing' | 'executed' | 'cancelled';
+}
+
+const BODY_PREVIEW_MAX = 32;
+const SUMMARY_MAX = 1500;
+
+function bodyPreview(body: Buffer): string {
+  const sample = body.subarray(0, BODY_PREVIEW_MAX);
+  let preview: string;
+  try {
+    preview = new TextDecoder('utf-8', { fatal: true }).decode(sample);
+  } catch {
+    preview = sample.toString('hex');
+  }
+  return preview.replace(/[\u0000-\u001f\u007f]/g, ' ');
+}
+
+/**
+ * What the owner is shown before signing. The query stays visible.
+ * A summary that would have to be cut off is refused instead.
+ */
+export function approvalSummary(
+  effect: HttpEffect,
+  bodySha256: string,
+  expiresAt: number,
+): string | null {
+  const url = new URL(effect.url);
+  const text = [
+    `method=${effect.method}`,
+    `origin=${url.origin}`,
+    `path=${url.pathname}${url.search}`,
+    `content-type=${effect.contentType}`,
+    `body-bytes=${effect.body.length}`,
+    `body-sha256=${bodySha256}`,
+    `body-preview=${bodyPreview(effect.body)}`,
+    'cost=0',
+    `expires=${expiresAt}`,
+  ].join(' ');
+  return text.length <= SUMMARY_MAX ? text : null;
 }
 
 function fail(reason: string): { ok: false; reason: string } {
@@ -103,19 +143,14 @@ function copyEffect(effect: HttpEffect): HttpEffect | null {
   };
 }
 
-function summaryFor(effect: HttpEffect, digest: string): string {
-  const url = new URL(effect.url);
-  const text = `${effect.method} ${url.origin}${url.pathname} digest=${digest.slice(0, 12)}`;
-  return text.length <= 500 ? text : text.slice(0, 500);
-}
-
 function clock(now: number): boolean {
   return Number.isInteger(now) && now >= 0 && now < 10_000_000_000_000;
 }
 
 /**
- * In-memory S2 gate. Tickets, digests, and the owner signature check are the
- * S2 primitives. Dispatch runs only after `decide` allows the armed ticket.
+ * In-process stand-in. It uses S2 ticket and signature primitives, then reports
+ * `unverified` because it compares nothing outside its own record. It is not
+ * the S2 gate. Opt in with `unsafeInProcessTestGate` only in tests.
  */
 export function createMemoryS2Gate(input: {
   readonly publicKeyPem: string;
@@ -124,7 +159,6 @@ export function createMemoryS2Gate(input: {
 }): S2ActionPort {
   const tickets = new Map<string, Ticket>();
   const stored = new Map<string, Stored>();
-  const issued = new Set<string>();
   const usedSignatures = new Set<string>();
   const usedNonces = new Set<string>();
 
@@ -145,7 +179,8 @@ export function createMemoryS2Gate(input: {
       const id = randomBytes(8).toString('hex');
       if (!isActionId(id)) return fail('id');
       const expiresAt = now + ACTION_TTL_MS;
-      const summary = summaryFor(frozen, bound.digest);
+      const summary = approvalSummary(frozen, bound.bodySha256, expiresAt);
+      if (!summary) return fail('summary');
       stored.set(id, {
         id,
         digest: bound.digest,
@@ -189,16 +224,11 @@ export function createMemoryS2Gate(input: {
       if (!verified) return fail('approval');
       usedNonces.add(claims.approvalNonce);
       usedSignatures.add(signatureHash);
-      applyControls(tickets, [
-        {
-          kind: 'issue',
-          uid: AUTHORIZER_UID,
-          id: record.id,
-          digest: record.digest,
-          expiresAt: record.expiresAt,
-        },
-      ]);
-      issued.add(record.digest);
+      issueTicket(tickets, {
+        id: record.id,
+        digest: record.digest,
+        expiresAt: record.expiresAt,
+      });
       record.status = 'authorized';
       return { ok: true };
     },
@@ -206,8 +236,12 @@ export function createMemoryS2Gate(input: {
     async execute(id, now) {
       const record = stored.get(id);
       if (!record) return fail('no-ticket');
-      if (record.status === 'executed') return fail('consumed');
-      if (record.status !== 'authorized') return fail('not-armed');
+      if (record.status !== 'authorized') {
+        return fail(
+          record.status === 'executing' || record.status === 'executed' ? 'consumed' : 'not-armed',
+        );
+      }
+      record.status = 'executing';
       if (!clock(now)) return fail('clock');
       const again = actionDigest({
         method: record.effect.method,
@@ -218,15 +252,7 @@ export function createMemoryS2Gate(input: {
       });
       if (again.digest !== record.digest) return fail('binding-mismatch');
       const nonce = randomBytes(32).toString('hex');
-      applyControls(tickets, [
-        {
-          kind: 'arm',
-          uid: EXECUTOR_UID,
-          id: record.id,
-          digest: record.digest,
-          nonce,
-        },
-      ]);
+      armTicket(tickets, { id: record.id, digest: record.digest, nonce });
       const decision = decide(tickets, { digest: record.digest, nonce, now });
       if (!decision.allow) return fail(decision.reason);
       let dispatched = false;
@@ -237,52 +263,18 @@ export function createMemoryS2Gate(input: {
       } catch {
         dispatchError = 'dispatch-failed';
       } finally {
-        applyControls(tickets, [{ kind: 'consumed', uid: GATE_UID, id: record.id, nonce }]);
+        consumeTicket(tickets, { id: record.id, nonce });
         record.status = 'executed';
       }
       if (!dispatched || dispatchError) return fail(dispatchError ?? 'dispatch-failed');
-      const path = new URL(record.effect.url).pathname;
-      const verified = matchEffects(
-        [
-          {
-            kind: 'effect',
-            method: record.effect.method,
-            path,
-            bodySha256: again.bodySha256,
-            cookieSha256: again.cookieSha256,
-            contentType: record.effect.contentType,
-          },
-        ],
-        [
-          {
-            decision: 'forward',
-            digest: record.digest,
-            method: record.effect.method,
-            url: record.effect.url,
-            path,
-            bodySha256: again.bodySha256,
-            cookieSha256: again.cookieSha256,
-            contentType: record.effect.contentType,
-          },
-        ],
-        issued,
-      );
-      if (!verified.ok) return fail(verified.reason);
-      return { ok: true };
+      return { ok: true, verification: 'unverified' };
     },
 
     cancel(id, reason) {
       const record = stored.get(id);
-      if (!record || record.status === 'executed') return;
+      if (!record || record.status === 'executed' || record.status === 'executing') return;
       record.status = 'cancelled';
-      applyControls(tickets, [
-        {
-          kind: 'cancel',
-          uid: AUTHORIZER_UID,
-          id,
-          reason: reason.slice(0, 200),
-        },
-      ]);
+      cancelTicket(tickets, { id, reason: reason.slice(0, 200) });
     },
   };
 }

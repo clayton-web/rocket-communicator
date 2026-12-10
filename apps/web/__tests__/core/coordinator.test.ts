@@ -87,7 +87,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-ok-0001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       { db: db.prisma, execute, verify: async () => matchedRead() },
     );
@@ -167,7 +167,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-miss-01',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       { db: db.prisma, execute: async () => claim(), verify: async () => null },
     );
@@ -186,7 +186,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-mis-001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       {
         db: db.prisma,
@@ -227,7 +227,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-con-0001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       { db: db.prisma, execute, registry: [consequential] },
     );
@@ -245,7 +245,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-bud-0001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       { db: db.prisma, execute, registry: [tight] },
     );
@@ -267,7 +267,7 @@ describe('coordinator integration', () => {
         actorId: owner.actorId,
         idempotencyKey: 'coord-unk-0001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/ok',
+        targetUrl: 'http://127.0.0.1/ok',
       },
       { db: db.prisma, registry: [] },
     );
@@ -281,7 +281,7 @@ describe('coordinator integration', () => {
     const request = {
       capabilityId: 'synthetic-page-read',
       capabilityVersion: '1',
-      targetUrl: 'http://127.0.0.1:9/ok',
+      targetUrl: 'http://127.0.0.1/ok',
       coreEnabled: true,
       projected: { steps: 1, aiTokens: 0, durationMs: 0, retries: 0, estimatedCostUsd: 0 },
     };

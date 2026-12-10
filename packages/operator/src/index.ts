@@ -11,6 +11,7 @@ export {
 export { GROK_COMPUTER_TOOLS } from './providers/grok.js';
 export { parseComputerResponse } from './parse.js';
 export {
+  approvalSummary,
   createMemoryS2Gate,
   type OwnerApproval,
   type PreparedAction,

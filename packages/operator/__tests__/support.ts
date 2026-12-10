@@ -1,5 +1,5 @@
-import { generateKeyPairSync } from 'node:crypto';
-import { approvalPayload, signApproval, type ApprovalClaims } from '@aicaa/s2-action';
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
+import { approvalPayload, type ApprovalClaims } from '@aicaa/s2-action';
 import {
   createOperator,
   type ComputerAction,
@@ -91,7 +91,10 @@ export function signPrepared(
     approvalNonce: nonce,
   };
   const payload = approvalPayload(claims);
-  return { payload, signature: signApproval(privateKeyPem, payload) };
+  return {
+    payload,
+    signature: sign(null, Buffer.from(payload), createPrivateKey(privateKeyPem)),
+  };
 }
 
 export interface Running {
@@ -112,7 +115,13 @@ export function startSession(
 ): Running {
   const keys = ownerKeys();
   let now = 1_700_000_000_000;
-  const operator = createOperator({ provider, browser: browser.browser, now: () => now });
+  const operator = createOperator({
+    provider,
+    browser: browser.browser,
+    now: () => now,
+    price: { inputUsdPerToken: 0, outputUsdPerToken: 0 },
+    unsafeInProcessTestGate: true,
+  });
   const started = operator.start({
     task: 'Read the fixture page',
     permittedOrigins: ['https://fixture.test'],
