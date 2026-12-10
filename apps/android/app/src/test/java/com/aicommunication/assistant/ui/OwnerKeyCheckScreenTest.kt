@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.aicommunication.assistant.owner.OwnerKeystore
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -59,6 +60,27 @@ class OwnerKeyCheckScreenTest {
         composeRule.onNodeWithTag("owner_key_no_screen_lock").assertIsDisplayed()
         composeRule.onNodeWithText("Owner signing key is not available on this device.")
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun signTimeInvalidationShowsTheReenrollButton() {
+        val failed = ownerKeyCheckAfterSignError(
+            OwnerKeyCheckState(spkiPem = "pem"),
+            OwnerKeystore.REENROLL_MESSAGE
+        )
+        assertTrue(failed.needsReenrollment)
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                OwnerKeyCheckScreen(
+                    state = failed,
+                    onCopy = {},
+                    onTestSign = {},
+                    onReenroll = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("owner_key_reenroll").assertIsDisplayed()
+        composeRule.onNodeWithText("FAIL").assertIsDisplayed()
     }
 
     @Test

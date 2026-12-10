@@ -106,6 +106,14 @@ android {
     }
 }
 
+androidComponents {
+    onVariants { variant ->
+        if (ownerTestMode()) {
+            variant.sources.manifests.addStaticManifestFile("src/ownerTest/AndroidManifest.xml")
+        }
+    }
+}
+
 dependencies {
     implementation(project(":api-contract"))
 

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
@@ -31,8 +32,16 @@ object OwnerKeystore {
     const val ANDROID_KEYSTORE = "AndroidKeyStore"
     const val ALIAS = "rocket-s2-owner-p256"
     const val MIN_SDK = 31
-    const val AUTHENTICATORS =
+
+    /** Keystore key-spec bits. Do not pass these to BiometricPrompt. */
+    const val KEY_AUTHENTICATORS =
         KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+
+    /** Prompt bits. These are not the KeyProperties values. */
+    const val PROMPT_AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
     const val PROMPT_TITLE = "Approve this action"
     const val PROMPT_DESCRIPTION =
         "Use your fingerprint or your screen lock. Each signature needs a fresh authentication."
@@ -49,7 +58,7 @@ object OwnerKeystore {
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setUserAuthenticationRequired(true)
-            .setUserAuthenticationParameters(0, AUTHENTICATORS)
+            .setUserAuthenticationParameters(0, KEY_AUTHENTICATORS)
             .setInvalidatedByBiometricEnrollment(true)
             .setUnlockedDeviceRequired(true)
             .setIsStrongBoxBacked(strongBox)
@@ -59,7 +68,7 @@ object OwnerKeystore {
     fun promptConfig(): OwnerPromptConfig = OwnerPromptConfig(
         title = PROMPT_TITLE,
         description = PROMPT_DESCRIPTION,
-        authenticators = AUTHENTICATORS,
+        authenticators = PROMPT_AUTHENTICATORS,
         usesNegativeButton = false
     )
 
@@ -97,11 +106,24 @@ object OwnerKeystore {
     ): String {
         val perUse = validityDurationSeconds == 0 || validityDurationSeconds == -1
         val current = userAuthenticationRequired &&
-            userAuthenticationType == AUTHENTICATORS &&
+            userAuthenticationType == KEY_AUTHENTICATORS &&
             invalidatedByBiometricEnrollment &&
             perUse
         return if (current) PROVISION_USE else PROVISION_REENROLL
     }
+
+    fun isStrongBoxUnavailable(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is StrongBoxUnavailableException) return true
+            current = current.cause
+        }
+        return false
+    }
+
+    /** A failed StrongBox request falls back to TEE. A TEE failure does not. */
+    fun shouldFallBackFromStrongBox(requestedStrongBox: Boolean, error: Throwable): Boolean =
+        requestedStrongBox && isStrongBoxUnavailable(error)
 
     fun isPermanentInvalidation(error: Throwable): Boolean {
         var current: Throwable? = error
@@ -332,24 +354,28 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
     }
 
     private fun generateKey() {
-        val generator = KeyPairGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_EC,
-            OwnerKeystore.ANDROID_KEYSTORE
-        )
-        val strongBox = activity.packageManager.hasSystemFeature(
+        val wantStrongBox = activity.packageManager.hasSystemFeature(
             PackageManager.FEATURE_STRONGBOX_KEYSTORE
         )
         try {
-            generator.initialize(OwnerKeystore.keySpec(strongBox))
-            generator.generateKeyPair()
-        } catch (_: StrongBoxUnavailableException) {
-            generator.initialize(OwnerKeystore.keySpec(false))
-            generator.generateKeyPair()
+            generateKeyPair(wantStrongBox)
+        } catch (error: Exception) {
+            if (!OwnerKeystore.shouldFallBackFromStrongBox(wantStrongBox, error)) throw error
+            generateKeyPair(false)
         }
         prefs().edit()
             .putBoolean(PROVISIONED, true)
             .putBoolean(REENROLL_PENDING, false)
             .apply()
+    }
+
+    private fun generateKeyPair(strongBox: Boolean) {
+        val generator = KeyPairGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_EC,
+            OwnerKeystore.ANDROID_KEYSTORE
+        )
+        generator.initialize(OwnerKeystore.keySpec(strongBox))
+        generator.generateKeyPair()
     }
 
     @Suppress("DEPRECATION")

@@ -33,6 +33,7 @@ import com.aicommunication.assistant.owner.DeviceOwnerSigner
 import com.aicommunication.assistant.owner.OwnerKeyReenrollmentRequired
 import com.aicommunication.assistant.owner.OwnerKeyReport
 import com.aicommunication.assistant.owner.OwnerKeySnapshot
+import com.aicommunication.assistant.owner.OwnerKeystore
 import com.aicommunication.assistant.ui.theme.AicaaColors
 import com.aicommunication.assistant.ui.theme.AicaaFilledButton
 import com.aicommunication.assistant.ui.theme.AicaaTextButton
@@ -47,6 +48,16 @@ internal data class OwnerKeyCheckState(
     val signResult: String? = null,
     val needsReenrollment: Boolean = false,
     val busy: Boolean = false
+)
+
+internal fun ownerKeyCheckAfterSignError(
+    ready: OwnerKeyCheckState,
+    message: String
+): OwnerKeyCheckState = ready.copy(
+    busy = false,
+    error = message,
+    signResult = "FAIL",
+    needsReenrollment = message == OwnerKeystore.REENROLL_MESSAGE
 )
 
 internal fun ownerKeyCheckState(snapshot: OwnerKeySnapshot): OwnerKeyCheckState =
@@ -107,7 +118,7 @@ fun OwnerKeyCheckHost() {
                     state = ready.copy(busy = false, signResult = if (pass) "PASS" else "FAIL")
                 },
                 onError = { message ->
-                    state = ready.copy(busy = false, error = message, signResult = "FAIL")
+                    state = ownerKeyCheckAfterSignError(ready, message)
                 }
             )
         }
