@@ -13,6 +13,41 @@ import { fileURLToPath } from 'node:url';
 import { sleepMs } from './sleep.js';
 import { stopFile } from './stop.js';
 
+export interface AdapterPrepared {
+  id: string;
+  digest: string;
+  expiresAt: number;
+  cost: string;
+  method: string;
+  url: string;
+  bodySha256: string;
+  contentType: string;
+  cookieSha256: string;
+}
+
+export interface AdapterApproval {
+  payload: string;
+  signature: string;
+}
+
+export interface AdapterAck {
+  seq: number;
+  op: string;
+  decision?: string;
+  reason?: string;
+  issued?: string;
+  effects?: number;
+  ok?: string;
+}
+
+export interface AdapterSession {
+  readonly prepared: AdapterPrepared;
+  readonly runDir: string;
+  authorize(approval: AdapterApproval): Promise<AdapterAck>;
+  execute(): Promise<AdapterAck>;
+  finish(): Promise<void>;
+}
+
 export interface LaunchResult {
   scenario: string;
   ok: boolean;
@@ -161,6 +196,103 @@ export async function launchScenario(
     path.join(runDir, 'scenario.json'),
     JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
   );
+  const { child, logs } = startConfined(runDir, scenario, options.evidenceRoot ?? '');
+  const finished = await waitExit(child, 180_000);
+  if (!finished) {
+    child.kill('SIGKILL');
+    return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
+  }
+  const resultPath = path.join(runDir, 'verdict', 'result.json');
+  if (!existsSync(resultPath))
+    return fail(scenario, `no result\n${logs.stderr.slice(-2000)}\n${logs.stdout.slice(-2000)}`);
+  const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
+  if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
+  return { ...parsed, runDir };
+}
+
+/**
+ * Chrome stays up inside the S2 namespace. The caller drives prepare's approval
+ * and the one execute through the returned session. The owner key is the
+ * caller's synthetic P-256 key.
+ */
+export async function withAdapterRun(
+  keys: { publicKeyPem: string; privateKeyPem: string },
+  fn: (session: AdapterSession) => Promise<void>,
+): Promise<LaunchResult> {
+  const root = path.join(tmpdir(), 's2-action');
+  mkdirSync(root, { recursive: true, mode: 0o711 });
+  chmodSync(root, 0o711);
+  const runDir = mkdtempSync(path.join(root, 'run-'));
+  writeCerts(runDir);
+  writeFileSync(
+    path.join(runDir, 'scenario.json'),
+    JSON.stringify({ bodyKind: 'urlencoded', cost: '0' }),
+  );
+  mkdirSync(path.join(runDir, 'owner'), { mode: 0o755 });
+  writeFileSync(path.join(runDir, 'owner', 'key.pem'), keys.privateKeyPem, { mode: 0o600 });
+  writeFileSync(path.join(runDir, 'owner', 'pub.pem'), keys.publicKeyPem, { mode: 0o644 });
+  const { child, logs } = startConfined(runDir, 'adapter', '');
+  const exitPromise = waitExit(child, 180_000);
+  try {
+    const prepared = JSON.parse(
+      await pollText(path.join(runDir, 'verdict', 'prepared.json'), 90_000),
+    ) as AdapterPrepared;
+    let seq = 0;
+    const rpc = async (op: string, extra: Record<string, string> = {}): Promise<AdapterAck> => {
+      seq += 1;
+      const current = seq;
+      const cmd = path.join(runDir, 'control', 'adapter-cmd.json');
+      const tmp = `${cmd}.${current}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ seq: current, op, ...extra }));
+      writeFileSync(cmd, readFileSync(tmp));
+      const ack = JSON.parse(
+        await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), 90_000, (text) => {
+          try {
+            return (JSON.parse(text) as AdapterAck).seq === current;
+          } catch {
+            return false;
+          }
+        }),
+      ) as AdapterAck;
+      return ack;
+    };
+    let finished = false;
+    const session: AdapterSession = {
+      prepared,
+      runDir,
+      authorize: (approval) =>
+        rpc('authorize', { payload: approval.payload, signature: approval.signature }),
+      execute: () => rpc('execute'),
+      finish: async () => {
+        if (finished) return;
+        finished = true;
+        await rpc('finish');
+      },
+    };
+    try {
+      await fn(session);
+    } finally {
+      if (!finished) await session.finish();
+    }
+  } catch (error) {
+    child.kill('SIGKILL');
+    const message = error instanceof Error ? error.message : String(error);
+    return fail('adapter', `${message}\n${logs.stderr.slice(-2000)}`);
+  }
+  const finished = await exitPromise;
+  if (!finished) {
+    child.kill('SIGKILL');
+    return fail('adapter', `timed out\n${logs.stderr.slice(-2000)}`);
+  }
+  const resultPath = path.join(runDir, 'verdict', 'result.json');
+  if (!existsSync(resultPath)) return fail('adapter', `no result\n${logs.stderr.slice(-2000)}`);
+  const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
+  if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
+  return { ...parsed, runDir };
+}
+
+function startConfined(runDir: string, scenario: string, evidenceRoot: string) {
+  const logs = { stdout: '', stderr: '' };
   const uid = Number(execFileSync('id', ['-u'], { encoding: 'utf8' }).trim());
   const gid = Number(execFileSync('id', ['-g'], { encoding: 'utf8' }).trim());
   const inner = distPath('inner.js');
@@ -178,17 +310,15 @@ export async function launchScenario(
       inner,
       runDir,
       scenario,
-      options.evidenceRoot ?? '',
+      evidenceRoot,
     ],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  let stdout = '';
-  let stderr = '';
   child.stdout?.on('data', (chunk: Buffer) => {
-    stdout += chunk.toString();
+    logs.stdout += chunk.toString();
   });
   child.stderr?.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString();
+    logs.stderr += chunk.toString();
   });
   const mapped = waitForChild(child.pid ?? 0);
   execFileSync('newuidmap', [
@@ -210,17 +340,30 @@ export async function launchScenario(
     '4',
   ]);
   writeFileSync(path.join(runDir, 'go'), '1');
-  const finished = await waitExit(child, 180_000);
-  if (!finished) {
-    child.kill('SIGKILL');
-    return fail(scenario, `timed out\n${stderr.slice(-2000)}`);
-  }
-  const resultPath = path.join(runDir, 'verdict', 'result.json');
-  if (!existsSync(resultPath))
-    return fail(scenario, `no result\n${stderr.slice(-2000)}\n${stdout.slice(-2000)}`);
-  const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
-  if (parsed.error && stderr) parsed.error = `${parsed.error}\n${stderr.slice(-1000)}`;
-  return { ...parsed, runDir };
+  return { child, logs };
+}
+
+function pollText(
+  file: string,
+  timeoutMs: number,
+  accept: (text: string) => boolean = (text) => text.includes('{'),
+): Promise<string> {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const timer = setInterval(() => {
+      if (existsSync(file)) {
+        const text = readFileSync(file, 'utf8');
+        if (accept(text)) {
+          clearInterval(timer);
+          resolve(text);
+        }
+      }
+      if (Date.now() - started > timeoutMs) {
+        clearInterval(timer);
+        reject(new Error(`timed out waiting for ${file}`));
+      }
+    }, 40);
+  });
 }
 
 function fail(scenario: string, error: string): LaunchResult {

@@ -303,6 +303,23 @@ async function prepare(): Promise<PhaseResult> {
     const idFile = path.join(runDir, 'executor', 'current-id');
     writeFileSync(idFile, id, { mode: 0o644 });
     chmodSync(idFile, 0o644);
+    const visible = path.join(runDir, 'executor', 'prepared-public.json');
+    writeFileSync(
+      visible,
+      JSON.stringify({
+        id,
+        digest: action.digest,
+        expiresAt: action.expiresAt,
+        cost: action.cost,
+        method: action.method,
+        url: action.url,
+        bodySha256: action.bodySha256,
+        contentType: action.contentType,
+        cookieSha256: action.cookieSha256,
+      }),
+      { mode: 0o644 },
+    );
+    chmodSync(visible, 0o644);
     return {
       phase,
       reason: 'prepared',

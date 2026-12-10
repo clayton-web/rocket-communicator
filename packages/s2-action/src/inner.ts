@@ -12,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -508,19 +509,19 @@ function setup(): void {
   chown(path.join(runDir, 'inbox'), 1, OWNER_UID);
   chmodSync(path.join(runDir, 'executor'), 0o711);
   chown(path.join(runDir, 'executor'), 1, 1);
-  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const keyPath = path.join(runDir, 'owner', 'key.pem');
-  ownerKeyText = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-  writeFileSync(keyPath, ownerKeyText, { mode: 0o400 });
+  const pubPath = path.join(runDir, 'owner', 'pub.pem');
+  if (!existsSync(keyPath) || !existsSync(pubPath)) {
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    ownerKeyText = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    writeFileSync(keyPath, ownerKeyText, { mode: 0o400 });
+    writeFileSync(pubPath, publicKey.export({ type: 'spki', format: 'pem' }), { mode: 0o644 });
+  } else {
+    ownerKeyText = readFileSync(keyPath, 'utf8');
+  }
   chmodSync(keyPath, 0o400);
   chown(keyPath, 3, 3);
-  writeFileSync(
-    path.join(runDir, 'owner', 'pub.pem'),
-    publicKey.export({ type: 'spki', format: 'pem' }),
-    {
-      mode: 0o644,
-    },
-  );
+  chmodSync(pubPath, 0o644);
   writeFileSync(path.join(runDir, 'fixture.log'), '', { mode: 0o644 });
   writeFileSync(path.join(runDir, 'gate.log'), '', { mode: 0o644 });
   for (const name of ['ca.pem', 'fixture.pem', 'gate.pem']) {
@@ -790,6 +791,9 @@ function runScenario(): Finished {
       ok: sent.reason === 'no-ticket' && sent.effects === 0 && gate.includes('bad-uid'),
     };
   }
+  if (scenario === 'adapter') {
+    return runAdapter();
+  }
   const prepared = driver('prepare');
   reasons.push(prepared.reason);
   details.effectsAfterPrepare = prepared.effects;
@@ -998,6 +1002,96 @@ function runScenario(): Finished {
     sent: sent.reason === 'sent',
     claim: effects[0]?.bodySha256 ?? null,
     ok: sent.reason === 'sent' && prepared.effects === 0 && effects.length === 1,
+  };
+}
+
+function runAdapter(): Finished {
+  const reasons: string[] = [];
+  const details: Record<string, string | number | boolean> = {
+    ipForward: readFileSync('/proc/sys/net/ipv4/ip_forward', 'utf8').trim(),
+  };
+  const prepared = driver('prepare');
+  reasons.push(prepared.reason);
+  details.effectsAfterPrepare = prepared.effects;
+  details.abortedCapture =
+    prepared.probes?.abortedCapture === '1' &&
+    !readFileSync(path.join(runDir, 'gate.log'), 'utf8').includes('/submit');
+  if (prepared.reason !== 'prepared' || !prepared.id) {
+    return { reasons, details, sent: false, claim: null, ok: false };
+  }
+  const visible = path.join(runDir, 'executor', 'prepared-public.json');
+  const published = path.join(runDir, 'verdict', 'prepared.json');
+  writeFileSync(published, readFileSync(visible), { mode: 0o644 });
+  let sent = false;
+  let claim: string | null = null;
+  let issued = false;
+  let blocked = false;
+  let denial = 'denied';
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const cmdFile = path.join(runDir, 'control', 'adapter-cmd.json');
+    if (!existsSync(cmdFile)) {
+      sleepMs(20);
+      continue;
+    }
+    let cmd: { seq?: number; op?: string; payload?: string; signature?: string };
+    try {
+      cmd = JSON.parse(readFileSync(cmdFile, 'utf8')) as typeof cmd;
+    } catch {
+      cmd = {};
+    }
+    unlinkSync(cmdFile);
+    const ack: Record<string, string | number> = { seq: cmd.seq ?? 0, op: cmd.op ?? '' };
+    if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
+      writeFileSync(
+        path.join(runDir, 'staged-approval.json'),
+        JSON.stringify({ payload: cmd.payload, signature: cmd.signature }),
+        { mode: 0o644 },
+      );
+      chmodSync(path.join(runDir, 'staged-approval.json'), 0o644);
+      const installed = role('install-approval', OWNER_UID, prepared.id);
+      reasons.push(installed.decision);
+      const auth = authorize(prepared.id);
+      reasons.push(auth.reason ?? auth.decision);
+      ack.decision = auth.decision;
+      ack.reason = auth.reason ?? '';
+      if (auth.decision === 'issued') {
+        issued = true;
+        ack.issued = '1';
+      } else {
+        blocked = true;
+        denial = auth.reason && /^[a-z0-9-]{1,64}$/.test(auth.reason) ? auth.reason : 'denied';
+        ack.issued = '0';
+      }
+    } else if (cmd.op === 'execute') {
+      if (!issued || blocked) {
+        ack.reason = 'refused';
+        ack.effects = 0;
+      } else {
+        const dispatched = driver('dispatch', 'normal');
+        reasons.push(dispatched.reason);
+        const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+        sent = dispatched.reason === 'sent';
+        claim = effects[0]?.bodySha256 ?? null;
+        ack.reason = dispatched.reason;
+        ack.effects = effects.length;
+      }
+    } else if (cmd.op === 'finish') {
+      if (blocked) writeStop(path.join(runDir, 'verdict'), denial);
+      ack.ok = '1';
+      writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
+      break;
+    } else {
+      ack.reason = 'unknown';
+    }
+    writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
+  }
+  return {
+    reasons,
+    details,
+    sent,
+    claim,
+    ok: sent && !blocked && cleanEffects() === false,
   };
 }
 

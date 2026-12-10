@@ -2,10 +2,12 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -97,6 +99,33 @@ if (role === 'owner') {
     { mode: 0o444 },
   );
   emit({ decision: 'signed', id: request.id });
+} else if (role === 'install-approval') {
+  if (!actionId || !isActionId(actionId)) {
+    emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
+    process.exit(0);
+  }
+  let staged: { payload?: string; signature?: string };
+  try {
+    staged = JSON.parse(readFileSync(path.join(runDir, 'staged-approval.json'), 'utf8')) as {
+      payload?: string;
+      signature?: string;
+    };
+  } catch {
+    staged = {};
+  }
+  if (!staged.payload || !staged.signature) {
+    emit({ decision: 'denied', reason: 'bad-approval', id: actionId });
+    process.exit(0);
+  }
+  const approvalPath = path.join(runDir, 'approvals', `${actionId}.json`);
+  if (existsSync(approvalPath)) unlinkSync(approvalPath);
+  writeFileSync(
+    approvalPath,
+    JSON.stringify({ payload: staged.payload, signature: staged.signature }),
+    { mode: 0o444 },
+  );
+  chmodSync(approvalPath, 0o444);
+  emit({ decision: 'installed', id: actionId });
 } else if (role === 'authorizer') {
   if (!actionId || !isActionId(actionId)) {
     emit({ decision: 'denied', reason: 'bad-id', id: actionId ?? '' });
