@@ -316,11 +316,11 @@ export interface BridgeServer {
 function runBinding(
   options: BridgeServerOptions,
   runId: string,
-): { stopFile?: string; ticketDir?: string } {
+): { stopFile?: string; ticketDir?: string } | 'missing' {
+  if (runId.length === 0) return 'missing';
   const named = options.runs?.[runId];
-  if (named) return { stopFile: named.stopFile, ticketDir: named.ticketDir };
-  if (runId === '') return { stopFile: options.stopFile, ticketDir: options.ticketDir };
-  return {};
+  if (!named) return { stopFile: undefined, ticketDir: undefined };
+  return { stopFile: named.stopFile, ticketDir: named.ticketDir };
 }
 
 /** Host-side listener. The gate submits the destination out of band and the exact HTTP bytes after it. */
@@ -342,6 +342,10 @@ export function startBridgeServer(
         }
         const runId = frame.runId ?? '';
         const bound = runBinding(options, runId);
+        if (bound === 'missing') {
+          writeFrame(socket, { decision: 'refused', reason: 'missing-run', effect: 'refused' });
+          return;
+        }
         if (
           stoppedRuns.has(runId) ||
           (bound.stopFile !== undefined && existsSync(bound.stopFile))

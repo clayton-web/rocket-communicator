@@ -157,7 +157,6 @@ export function durableSpendSql(): string {
               AND recorded_at >= $3::timestamptz
               AND recorded_at < $4::timestamptz
             )
-            OR (recorded_at >= $3::timestamptz AND recorded_at < $4::timestamptz)
           )
       )::int AS malformed_count,
       COALESCE(SUM(cost_amount) FILTER (

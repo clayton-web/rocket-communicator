@@ -192,7 +192,11 @@ describe('execution slots', () => {
       source: 'provider' as const,
     };
     const port = createMemoryConsequentialPort();
-    const abandoned = createExecutionCoordinator({ slots: 1, consequential: port });
+    const abandoned = createExecutionCoordinator({
+      slots: 1,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
     abandoned.submit({
       id: 'a',
       capability: 'C1',
@@ -215,7 +219,11 @@ describe('execution slots', () => {
     expect(fresh.dispatches()).toEqual([]);
     expect(port.lookup('K')).toBe('dispatched');
 
-    const worker = createExecutionCoordinator({ slots: 2, consequential: port });
+    const worker = createExecutionCoordinator({
+      slots: 2,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
     worker.submit({
       id: 'job',
       capability: 'C1',
@@ -248,7 +256,11 @@ describe('execution slots', () => {
       source: 'provider' as const,
     };
     const port = createMemoryConsequentialPort();
-    const worker = createExecutionCoordinator({ slots: 2, consequential: port });
+    const worker = createExecutionCoordinator({
+      slots: 2,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
     worker.submit({
       id: 'holder',
       capability: 'C1',
@@ -273,7 +285,11 @@ describe('execution slots', () => {
     });
     expect(worker.slots().every((slot) => slot.taskId === null)).toBe(true);
 
-    const stopped = createExecutionCoordinator({ slots: 1, consequential: port });
+    const stopped = createExecutionCoordinator({
+      slots: 1,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
     stopped.submit({
       id: 'open',
       capability: 'C2',
@@ -538,7 +554,7 @@ describe('accounting', () => {
   });
 
   it('attributes every row to one task and keeps outstanding, settled, and uncertain', () => {
-    const worker = createExecutionCoordinator({ slots: 3 });
+    const worker = createExecutionCoordinator({ slots: 3, limits: SPEND_LIMITS_OFF });
     const usage = {
       inputTokens: 1_000,
       cachedInputTokens: 100,
@@ -589,7 +605,7 @@ describe('accounting', () => {
       'uncertain',
     ]);
 
-    const killed = createExecutionCoordinator({ slots: 1 });
+    const killed = createExecutionCoordinator({ slots: 1, limits: SPEND_LIMITS_OFF });
     killed.submit({
       id: 'open',
       capability: 'R2',
@@ -632,6 +648,16 @@ describe('accounting', () => {
     expect(withinSpendLimits(undefined)).toEqual({ ok: false, reason: 'malformed' });
     expect(
       withinSpendLimits({
+        taskUsd: 0,
+        organizationMonthUsd: 0,
+        globalMonthUsd: 0,
+        reservationUsd: 0,
+        limits: null,
+      }),
+    ).toEqual({ ok: false, reason: 'malformed' });
+    expect(Object.isFrozen(SPEND_LIMITS_OFF)).toBe(true);
+    expect(
+      withinSpendLimits({
         taskUsd: Number.NaN,
         organizationMonthUsd: 0,
         globalMonthUsd: 0,
@@ -660,7 +686,24 @@ describe('accounting', () => {
         limits: configured.limits,
       }),
     ).toEqual({ ok: false, reason: 'task' });
-    const open = createExecutionCoordinator();
+    const missingLimits = createExecutionCoordinator();
+    missingLimits.submit({
+      id: 'missing-limits',
+      capability: 'R2',
+      reservationNano: 20 * NANO_PER_USD,
+      turns: [
+        turn(1, {
+          usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        }),
+      ],
+    });
+    missingLimits.run(0);
+    expect(missingLimits.task('missing-limits')).toMatchObject({
+      status: 'failed',
+      stopReason: 'malformed',
+    });
+
+    const open = createExecutionCoordinator({ limits: SPEND_LIMITS_OFF });
     open.submit({
       id: 'uncapped',
       capability: 'R2',
@@ -745,7 +788,7 @@ describe('accounting', () => {
 
   it('answers spend questions with the same numbers as the SQL projection', () => {
     const now = Date.UTC(2026, 11, 10, 15);
-    const worker = createExecutionCoordinator({ slots: 2 });
+    const worker = createExecutionCoordinator({ slots: 2, limits: SPEND_LIMITS_OFF });
     worker.submit({
       id: 'alpha',
       capability: 'R1',
@@ -858,7 +901,11 @@ describe('accounting', () => {
       ).some((notice) => notice.rule === 'trailing_daily' && notice.blocks === false),
     ).toBe(true);
 
-    const worker = createExecutionCoordinator({ slots: 1, anomaly: quiet });
+    const worker = createExecutionCoordinator({
+      slots: 1,
+      anomaly: quiet,
+      limits: SPEND_LIMITS_OFF,
+    });
     worker.submit({
       id: 'pricey',
       capability: 'R2',
@@ -881,7 +928,7 @@ describe('accounting', () => {
   });
 
   it('reports a provider billing refusal once and does not retry', () => {
-    const worker = createExecutionCoordinator({ slots: 2 });
+    const worker = createExecutionCoordinator({ slots: 2, limits: SPEND_LIMITS_OFF });
     worker.submit({
       id: 'billed',
       capability: 'R2',
@@ -1004,14 +1051,119 @@ describe('durable spend and operation ledger', () => {
     expect(port.pending()[0]).toMatchObject({
       operationKey,
       control: 'emergency_stop',
-      outcome: 'outcome_uncertain',
-      actionId: 'act-1',
+      actions: [{ actionId: 'act-1', outcome: 'outcome_uncertain' }],
     });
+  });
+
+  it('R1 a released action does not clear a later approval of the same operation', () => {
+    const key = 'c'.repeat(64);
+    const now = 5_000;
+    const port = createEvidenceConsequentialPort(
+      [
+        {
+          operationKey: key,
+          actionId: 'action-a',
+          kind: 'prepared',
+          digest: 'digest-a',
+          recordedAtMs: now - 1_000,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-a',
+          kind: 'released',
+          digest: 'digest-a',
+          recordedAtMs: now - 500,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-b',
+          kind: 'prepared',
+          digest: 'digest-b',
+          recordedAtMs: now,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-b',
+          kind: 'approval',
+          digest: 'digest-b',
+          recordedAtMs: now,
+        },
+      ],
+      now,
+    );
+    expect(port.lookup(key)).toBe('dispatched');
+    const worker = createExecutionCoordinator({
+      slots: 1,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
+    worker.submit({
+      id: 'second',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key } })],
+    });
+    worker.step(0);
+    expect(worker.task('second')).toMatchObject({
+      status: 'failed',
+      stopReason: 'dispatched_unresolved',
+    });
+  });
+
+  it('R2 stop preserves every gate action and does not stop on the released predecessor', () => {
+    const key = 'd'.repeat(64);
+    const port = createEvidenceConsequentialPort(
+      [
+        {
+          operationKey: key,
+          actionId: 'action-a',
+          kind: 'prepared',
+          digest: 'digest-a',
+          recordedAtMs: 1,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-a',
+          kind: 'released',
+          digest: 'digest-a',
+          recordedAtMs: 2,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-b',
+          kind: 'prepared',
+          digest: 'digest-b',
+          recordedAtMs: 3,
+        },
+        {
+          operationKey: key,
+          actionId: 'action-b',
+          kind: 'gate_dispatch',
+          digest: 'digest-b',
+          recordedAtMs: 4,
+        },
+      ],
+      10,
+    );
+    expect(port.preserve(key, 'emergency_stop')).toBe('outcome_uncertain');
+    expect(port.pending()[0]?.actions).toEqual([
+      { actionId: 'action-b', outcome: 'outcome_uncertain' },
+    ]);
+    expect(
+      port
+        .evidence()
+        .filter((row) => row.kind === 'released')
+        .map((row) => row.actionId),
+    ).toEqual(['action-a']);
+    expect(port.lookup(key)).toBe('outcome_uncertain');
   });
 
   it('calls preserve on cancel and emergency stop and does not release a stored dispatch', () => {
     const port = createEvidenceConsequentialPort([], 0);
-    const worker = createExecutionCoordinator({ slots: 1, consequential: port });
+    const worker = createExecutionCoordinator({
+      slots: 1,
+      consequential: port,
+      limits: SPEND_LIMITS_OFF,
+    });
     worker.submit({
       id: 'held',
       capability: 'C1',
@@ -1021,7 +1173,7 @@ describe('durable spend and operation ledger', () => {
     worker.stopEverything(10);
     expect(port.lookup('form')).toBe('dispatched');
     expect(port.pending()).toEqual([
-      expect.objectContaining({ operationKey: 'form', control: 'emergency_stop', outcome: null }),
+      expect.objectContaining({ operationKey: 'form', control: 'emergency_stop', actions: [] }),
     ]);
     const cancelled = createEvidenceConsequentialPort([], 0);
     const other = createExecutionCoordinator({ slots: 1, consequential: cancelled });
@@ -1033,7 +1185,7 @@ describe('durable spend and operation ledger', () => {
     other.step(0);
     other.cancel('live');
     expect(cancelled.pending()).toEqual([
-      expect.objectContaining({ operationKey: 'mail', control: 'cancel', outcome: null }),
+      expect.objectContaining({ operationKey: 'mail', control: 'cancel', actions: [] }),
     ]);
     expect(cancelled.lookup('mail')).toBe('dispatched');
   });

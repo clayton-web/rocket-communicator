@@ -20,7 +20,7 @@ export interface SpendInput {
   readonly taskUsd: number;
   readonly organizationMonthUsd: number;
   readonly globalMonthUsd: number;
-  readonly limits?: SpendLimitConfig;
+  readonly limits?: SpendLimitConfig | null;
 }
 
 /**
@@ -34,7 +34,7 @@ export function spendLimitsFromValues(
   const task = readLimit(taskLimit);
   const month = readLimit(monthLimit);
   if (task === 'invalid' || month === 'invalid') return { ok: false, reason: 'invalid-limit' };
-  if (task === null && month === null) return { ok: true };
+  if (task === null && month === null) return { ok: true, limits: SPEND_LIMITS_OFF };
   return { ok: true, limits: { taskLimitUsd: task, monthLimitUsd: month } };
 }
 
@@ -47,7 +47,7 @@ function readLimit(value: string | undefined): number | null | 'invalid' {
 
 /**
  * Zero is the only cost this deployment can approve.
- * A zero cost is checked against ceilings only when the caller configured them.
+ * Missing or null limits refuse. A caller that intends no cap passes SPEND_LIMITS_OFF.
  */
 export function assertS2Spend(input: SpendInput): { ok: true } | { ok: false; reason: string } {
   if (input.cost !== '0') return { ok: false, reason: 'local-zero-budget' };
@@ -56,7 +56,7 @@ export function assertS2Spend(input: SpendInput): { ok: true } | { ok: false; re
     organizationMonthUsd: input.organizationMonthUsd,
     globalMonthUsd: input.globalMonthUsd,
     reservationUsd: 0,
-    limits: input.limits ?? SPEND_LIMITS_OFF,
+    limits: input.limits,
   });
   if (!limits.ok) return { ok: false, reason: limits.reason };
   return { ok: true };

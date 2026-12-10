@@ -15,6 +15,7 @@ import {
 
 import { reserveCoreSpend, SPEND_LIMITS_OFF } from '../src/core/agent1-repository.js';
 import { loadOperationEvidence } from '../src/core/consequential-ledger.js';
+import { createDurableExecutionCoordinator } from '../src/core/consequential-port.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import {
   preserveConsequentialOutcome,
@@ -186,6 +187,39 @@ describe('durable spend SQL on Postgres', () => {
         now,
       });
       expect(refused).toEqual({ outcome: 'refused', reason: 'malformed' });
+
+      const otherOrg = `orgother${stamp}`;
+      const otherRequest = await createCoreRequest(db.prisma, {
+        organizationId: otherOrg,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'synthetic-ai-browse v1; objective other',
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: `other-${stamp}`,
+      });
+      const otherExecution = await createCoreExecution(db.prisma, {
+        requestId: otherRequest.record.id,
+        organizationId: otherOrg,
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: now,
+      });
+      const otherReserve = await reserveCoreSpend(db.prisma, {
+        organizationId: otherOrg,
+        requestId: otherRequest.record.id,
+        executionId: otherExecution.id,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.2,
+        pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 1, monthLimitUsd: 50 },
+        now,
+      });
+      expect(otherReserve.outcome).toBe('reserved');
     } finally {
       await db.close();
     }
@@ -266,6 +300,60 @@ describe('consequential ledger on Postgres', () => {
       expect(createEvidenceConsequentialPort(again, Date.now()).lookup(otherKey)).toBe(
         'dispatched',
       );
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('R4 stopEverything writes outcome_uncertain for gate evidence and no released row', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgstop${stamp}`;
+      const operationKey = sha(`stop-${stamp}`);
+      const actionId = randomBytes(8).toString('hex');
+      const fields = {
+        bodySha256: sha('body'),
+        cookieSha256: sha('cookie'),
+        contentType: 'application/json',
+        method: 'POST' as const,
+      };
+      await recordS2Event(db.prisma, {
+        organizationId: org,
+        actionId,
+        nonce: `prep${stamp}aaaa`,
+        kind: 'action_prepared',
+        actorRole: 'executor',
+        digest: sha(`digest-${stamp}`),
+        ...fields,
+        approvalPayload: JSON.stringify({ operationKey }),
+        decision: `req${stamp}s`,
+      });
+      await recordS2Event(db.prisma, {
+        organizationId: org,
+        actionId,
+        nonce: `gate${stamp}aaaa`,
+        kind: 'gate_dispatch',
+        actorRole: 'gate',
+        digest: sha(`gate-${stamp}`),
+        ...fields,
+        decision: 'forward',
+      });
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await host.stopEverything(Date.now());
+      expect(await readConsequentialOutcome(db.prisma, org, actionId)).toBe('outcome_uncertain');
+      const released = await db.prisma.coreActionEvent.findFirst({
+        where: {
+          organizationId: org,
+          actionId,
+          kind: 'consequential_outcome',
+          decision: 'released',
+        },
+      });
+      expect(released).toBeNull();
     } finally {
       await db.close();
     }

@@ -14,10 +14,11 @@ export interface SpendLimitConfig {
   readonly monthLimitUsd: number | null;
 }
 
-export const SPEND_LIMITS_OFF: SpendLimitConfig = {
+/** Explicit ceilings-off. Callers that intend no cap pass this object. Missing limits refuse. */
+export const SPEND_LIMITS_OFF: SpendLimitConfig = Object.freeze({
   taskLimitUsd: null,
   monthLimitUsd: null,
-};
+});
 
 function parseLimit(value: string | null | undefined, reason: 'task_limit' | 'month_limit') {
   if (value === undefined || value === null || value.trim() === '')

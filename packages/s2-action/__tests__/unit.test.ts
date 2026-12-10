@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { actionDigest } from '../src/binding.js';
 import { isOriginFormTarget, tryParseRequest } from '../src/http-message.js';
 import { screenUntrusted } from '../src/record.js';
+import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { assertS2Spend, spendLimitsFromValues } from '../src/spend-guard.js';
 import { classifyWritePath, parseMountinfo } from '../src/shadow-path.js';
 import { applyControls, decide, type Ticket } from '../src/tickets.js';
@@ -164,14 +165,23 @@ describe('forwarded headers', () => {
 describe('spend guard', () => {
   it('allows only a zero cost, and applies a ceiling only when one is configured', () => {
     expect(
-      assertS2Spend({ cost: '0', taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 }).ok,
+      assertS2Spend({ cost: '0', taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 }),
+    ).toEqual({ ok: false, reason: 'malformed' });
+    expect(
+      assertS2Spend({
+        cost: '0',
+        taskUsd: 0,
+        organizationMonthUsd: 0,
+        globalMonthUsd: 0,
+        limits: SPEND_LIMITS_OFF,
+      }).ok,
     ).toBe(true);
     expect(
       assertS2Spend({ cost: '0.01', taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 }),
     ).toEqual({ ok: false, reason: 'local-zero-budget' });
     expect(
       assertS2Spend({ cost: '0', taskUsd: 0.6, organizationMonthUsd: 0, globalMonthUsd: 0 }),
-    ).toEqual({ ok: true });
+    ).toEqual({ ok: false, reason: 'malformed' });
     const limits = { taskLimitUsd: 0.5, monthLimitUsd: 50 };
     expect(
       assertS2Spend({
@@ -200,7 +210,10 @@ describe('spend guard', () => {
         limits: { taskLimitUsd: null, monthLimitUsd: null },
       }),
     ).toEqual({ ok: true });
-    expect(spendLimitsFromValues(undefined, undefined)).toEqual({ ok: true });
+    expect(spendLimitsFromValues(undefined, undefined)).toEqual({
+      ok: true,
+      limits: SPEND_LIMITS_OFF,
+    });
     expect(spendLimitsFromValues('0.5', '50')).toEqual({
       ok: true,
       limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },

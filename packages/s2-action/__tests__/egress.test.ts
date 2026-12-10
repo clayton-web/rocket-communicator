@@ -443,8 +443,7 @@ describe('egress bridge', () => {
         systemCa: ca.cert,
         resolve: async () => ip,
         proxyEnv: {},
-        stopFile,
-        ticketDir,
+        runs: { host: { stopFile, ticketDir } },
       });
       const handed = await sendToBridge(sock, {
         bytes: expected,
@@ -453,6 +452,7 @@ describe('egress bridge', () => {
         url: forwardedUrl,
         approved: true,
         fromServiceWorker: false,
+        runId: 'host',
         ticketId: ticketFor('POST', forwardedUrl, expected),
       });
       expect(handed.decision).toBe('forwarded');

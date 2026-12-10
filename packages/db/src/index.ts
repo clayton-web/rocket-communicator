@@ -535,6 +535,7 @@ export {
 } from './core/agent1-repository.js';
 
 export { loadOperationEvidence } from './core/consequential-ledger.js';
+export { createDurableExecutionCoordinator } from './core/consequential-port.js';
 
 export {
   consumeS2Ticket,

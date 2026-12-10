@@ -483,7 +483,7 @@ describe('review regressions', () => {
     const stop = path.join(dir, 'bridge-stop');
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
-      stopFile: stop,
+      runs: { host: { stopFile: stop } },
       systemCa: server.ca,
       resolve: async () => '203.0.113.10',
       proxyEnv: {},
@@ -495,6 +495,7 @@ describe('review regressions', () => {
       approved: false,
       initiator: 'navigation',
       fromServiceWorker: false,
+      runId: 'host',
     });
     expect(first.decision).toBe('stop');
     noteBridgeStop(stop, first.reason);
@@ -506,6 +507,7 @@ describe('review regressions', () => {
       approved: false,
       initiator: 'navigation',
       fromServiceWorker: false,
+      runId: 'host',
     });
     expect(second.reason).toBe('stopped');
     expect(hits.n).toBe(1);
@@ -571,8 +573,7 @@ describe('review regressions', () => {
     const stopFile = path.join(dir, 'bridge-stop');
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
-      stopFile,
-      ticketDir,
+      runs: { host: { stopFile, ticketDir } },
       systemCa: server.ca,
       resolve: async () => '203.0.113.10',
       proxyEnv: {},
@@ -588,6 +589,7 @@ describe('review regressions', () => {
       approved: true,
       initiator: 'navigation',
       fromServiceWorker: false,
+      runId: 'host',
     });
     expect(forged).toMatchObject({ decision: 'refused', reason: 'forged-approval' });
     const ticketId = issueBridgeTicketFile(
@@ -602,6 +604,7 @@ describe('review regressions', () => {
       initiator: 'navigation',
       fromServiceWorker: false,
       ticketId,
+      runId: 'host',
     });
     expect(first.decision).toBe('forwarded');
     const replay = await sendToBridge(sock, {
@@ -612,12 +615,12 @@ describe('review regressions', () => {
       initiator: 'navigation',
       fromServiceWorker: false,
       ticketId,
+      runId: 'host',
     });
     expect(replay).toMatchObject({ decision: 'refused', reason: 'replayed-ticket' });
     const wrongSock = path.join(dir, 'wrong.sock');
     const wrong = await startBridgeServer(wrongSock, {
-      stopFile,
-      ticketDir,
+      runs: { host: { stopFile, ticketDir } },
       gateUid: 0,
       readPeerUid: () => 1,
       systemCa: server.ca,
@@ -631,11 +634,40 @@ describe('review regressions', () => {
       approved: true,
       initiator: 'navigation',
       fromServiceWorker: false,
+      runId: 'host',
       ticketId: issueBridgeTicketFile(ticketDir, bridgeBinding({ method: 'POST', url, bytes })),
     });
     expect(mismatched).toMatchObject({ decision: 'refused', reason: 'peer' });
     await bridge.close();
     await wrong.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('refuses a frame that names no run instead of using a shared stop file', async () => {
+    const server = await hangOrReply(
+      'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok',
+    );
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-norun-'));
+    const sock = path.join(dir, 'bridge.sock');
+    const bridge = await startBridgeServer(sock, {
+      runs: { host: { stopFile: path.join(dir, 'bridge-stop') } },
+      systemCa: server.ca,
+      resolve: async () => {
+        throw new Error('a frame with no run must not resolve');
+      },
+      proxyEnv: {},
+    });
+    const refused = await sendToBridge(sock, {
+      bytes: Buffer.from('GET / HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+    });
+    expect(refused).toMatchObject({ decision: 'refused', reason: 'missing-run' });
+    await bridge.close();
     server.close();
     rmSync(dir, { recursive: true, force: true });
   });

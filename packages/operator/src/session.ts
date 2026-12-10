@@ -39,7 +39,7 @@ export interface OperatorStart {
     readonly globalMonthUsd: number;
   };
   readonly publicKeyPem: string;
-  /** Omitted limits stay off. A set limit is enforced; unsetting it is the default. */
+  /** Missing limits refuse. Pass SPEND_LIMITS_OFF when this run has no dollar cap. */
   readonly limits?: SpendLimitConfig;
 }
 
@@ -312,6 +312,7 @@ export function createOperator(options: OperatorOptions): Operator {
           publicKeyPem: input.publicKeyPem,
           dispatch: (effect) => options.browser.dispatch(effect),
           spend,
+          limits: input.limits,
         });
       startedAt = now();
       activeMark = startedAt;

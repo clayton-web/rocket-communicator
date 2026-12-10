@@ -24,6 +24,7 @@ import {
   dispositionForOperation,
   planPreserve,
   type OperationEvidence,
+  type PlannedPreserve,
 } from './consequential-ledger.js';
 import {
   conversationalSpend,
@@ -32,12 +33,7 @@ import {
   type SpendLedgerRow,
   type SpendQuestion,
 } from './spend-query.js';
-import {
-  SPEND_LIMITS_OFF,
-  utcMonthWindow,
-  withinSpendLimits,
-  type SpendLimitConfig,
-} from './spend.js';
+import { utcMonthWindow, withinSpendLimits, type SpendLimitConfig } from './spend.js';
 
 export const DEFAULT_EXECUTION_SLOTS = 2;
 export const LIVENESS_INTERVAL_MS = 30_000;
@@ -202,8 +198,7 @@ export function createMemoryConsequentialPort(): ConsequentialOutcomePort & {
 export interface PreserveCall {
   readonly operationKey: string;
   readonly control: 'cancel' | 'emergency_stop';
-  readonly outcome: 'outcome_uncertain' | 'released' | null;
-  readonly actionId: string | null;
+  readonly actions: readonly PlannedPreserve[];
 }
 
 /**
@@ -266,18 +261,13 @@ export function createEvidenceConsequentialPort(
       return current;
     },
     preserve(key, control) {
-      const planned = planPreserve(evidence, key);
-      calls.push({
-        operationKey: key,
-        control,
-        outcome: planned.outcome,
-        actionId: planned.actionId,
-      });
-      if (planned.outcome) {
+      const actions = planPreserve(evidence, key);
+      calls.push({ operationKey: key, control, actions });
+      for (const action of actions) {
         evidence.push({
           operationKey: key,
-          actionId: planned.actionId ?? '',
-          kind: planned.outcome,
+          actionId: action.actionId,
+          kind: action.outcome,
           digest: null,
           recordedAtMs: nowMs,
         });
@@ -629,7 +619,7 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       organizationMonthUsd: totals.organizationMonthUsd,
       globalMonthUsd: totals.globalMonthUsd,
       reservationUsd: nanoToUsd(task.reservationNano),
-      limits: limits ?? SPEND_LIMITS_OFF,
+      limits,
     });
     if (!decision.ok) {
       finish(task, 'failed', decision.reason);

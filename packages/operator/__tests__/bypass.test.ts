@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { ACTION_TTL_MS, sha256 } from '@aicaa/s2-action';
 import { flipEcdsaS } from '../../s2-action/src/owner-signature.js';
 import {
@@ -335,6 +336,7 @@ describe('authorization bypass', () => {
     const gate = createMemoryS2Gate({
       publicKeyPem: keys.publicKeyPem,
       spend: { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 },
+      limits: SPEND_LIMITS_OFF,
       dispatch: async (effect) => {
         dispatched.push(effect.body.toString('utf8'));
       },
@@ -371,6 +373,7 @@ describe('authorization bypass', () => {
     const gate = createMemoryS2Gate({
       publicKeyPem: keys.publicKeyPem,
       spend,
+      limits: SPEND_LIMITS_OFF,
       dispatch: async () => {},
     });
     const prepared = gate.prepare(EFFECT, now);
@@ -388,6 +391,7 @@ describe('authorization bypass', () => {
     const edGate = createMemoryS2Gate({
       publicKeyPem: ed.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
       spend,
+      limits: SPEND_LIMITS_OFF,
       dispatch: async () => {},
     });
     const edPrepared = edGate.prepare(EFFECT, now);
@@ -564,6 +568,7 @@ describe('review blockers', () => {
     const gate = createMemoryS2Gate({
       publicKeyPem: keys.publicKeyPem,
       spend: { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 },
+      limits: SPEND_LIMITS_OFF,
       dispatch: () => {
         calls += 1;
         return new Promise((resolve) => {

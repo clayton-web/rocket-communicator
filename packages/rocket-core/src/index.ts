@@ -187,6 +187,7 @@ export {
   type EvidenceKind,
   type OperationDisposition,
   type OperationEvidence,
+  type PlannedPreserve,
 } from './consequential-ledger.js';
 
 export {

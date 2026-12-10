@@ -1,22 +1,24 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import { durableSpendSql, parseDurableSpendRow, withinSpendLimits } from '@aicaa/rocket-core';
+import {
+  durableSpendSql,
+  parseDurableSpendRow,
+  SPEND_LIMITS_OFF,
+  withinSpendLimits,
+} from '@aicaa/rocket-core';
 
 import type { DbClient } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
 import { preserveConsequentialOutcomeInTransaction } from './s2-history.js';
 
-/** Dollar limits are optional. Omitted or null means that ceiling is off. */
+/** Dollar limits are optional only when the caller passes {@link SPEND_LIMITS_OFF}. */
 export interface CoreSpendLimits {
   readonly taskLimitUsd: number | null;
   readonly monthLimitUsd: number | null;
 }
 
-export const SPEND_LIMITS_OFF: CoreSpendLimits = {
-  taskLimitUsd: null,
-  monthLimitUsd: null,
-};
+export { SPEND_LIMITS_OFF };
 
 function utcMonthWindow(now: Date): { start: Date; end: Date } {
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));

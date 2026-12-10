@@ -1,6 +1,6 @@
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { approvalPayload, normalizeLowS, type ApprovalClaims } from '@aicaa/s2-action';
-import type { SpendLimitConfig } from '@aicaa/rocket-core';
+import { SPEND_LIMITS_OFF, type SpendLimitConfig } from '@aicaa/rocket-core';
 import {
   createOperator,
   type ComputerAction,
@@ -135,7 +135,7 @@ export function startSession(
       actorId: 'owner-1',
     },
     spend,
-    limits,
+    limits: limits ?? SPEND_LIMITS_OFF,
     publicKeyPem: keys.publicKeyPem,
   });
   if (!started.ok) throw new Error(started.reason);
