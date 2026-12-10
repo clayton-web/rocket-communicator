@@ -3,6 +3,7 @@ package com.aicommunication.assistant.owner
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -49,6 +50,8 @@ object OwnerKeystore {
     const val REENROLL_MESSAGE =
         "This owner key cannot be used. Create a new owner key and enroll that public key. " +
             "The app will not replace it on its own."
+    const val FINGERPRINT_ADDED_MESSAGE =
+        "A fingerprint was added, create a new owner key"
     const val NO_LOCK_MESSAGE =
         "This phone has no screen lock. Set a PIN, pattern, or password, then open the app again."
     const val OLD_DEVICE_MESSAGE =
@@ -107,24 +110,50 @@ object OwnerKeystore {
     }
 
     /**
-     * A stored duration of 0 is the per-use timeout this build writes. -1 is the
-     * same per-operation meaning on some devices. Any positive duration is a
-     * time window and is not this key.
+     * Reuse only a hardware P-256 key that requires auth on every use and allows
+     * both a strong biometric and the screen lock. KeyInfo reports
+     * isInvalidatedByBiometricEnrollment only for biometric-only keys, so that
+     * flag is not part of this decision. Duration 0 is what this build writes.
+     * -1 is the same per-operation value on some devices. A positive duration is
+     * a time window.
      */
     fun existingKeyDecision(
         userAuthenticationRequired: Boolean,
         userAuthenticationType: Int,
-        invalidatedByBiometricEnrollment: Boolean,
         validityDurationSeconds: Int,
-        strongBiometricEnrolled: Boolean
+        keySizeBits: Int,
+        securityLevel: Int,
+        insideSecureHardware: Boolean
     ): String {
         val perUse = validityDurationSeconds == 0 || validityDurationSeconds == -1
-        val allowsCredential =
-            (userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0
-        val invalidationOk = !strongBiometricEnrolled || invalidatedByBiometricEnrollment
-        val current = userAuthenticationRequired && perUse && allowsCredential && invalidationOk
+        val bothAuthenticators =
+            (userAuthenticationType and KeyProperties.AUTH_BIOMETRIC_STRONG) != 0 &&
+                (userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0
+        val hardware = securityLevel != KeyProperties.SECURITY_LEVEL_SOFTWARE &&
+            insideSecureHardware
+        val current = userAuthenticationRequired &&
+            perUse &&
+            bothAuthenticators &&
+            hardware &&
+            keySizeBits == 256
         return if (current) PROVISION_USE else PROVISION_REENROLL
     }
+
+    /** A failed explicit re-enroll must not become a silent create on the next open. */
+    fun startupDecision(
+        provisioned: Boolean,
+        aliasPresent: Boolean,
+        reenrollPending: Boolean
+    ): String {
+        if (reenrollPending && !aliasPresent) return PROVISION_REENROLL
+        return provisionDecision(provisioned, aliasPresent)
+    }
+
+    fun fingerprintAddedSinceCreation(
+        recorded: Boolean,
+        enrolledAtCreation: Boolean,
+        enrolledNow: Boolean
+    ): Boolean = recorded && !enrolledAtCreation && enrolledNow
 
     fun isStrongBoxUnavailable(error: Throwable): Boolean {
         var current: Throwable? = error
@@ -273,12 +302,16 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         } catch (error: OwnerKeyReenrollmentRequired) {
             OwnerKeySnapshot(
                 needsReenrollment = true,
+                offerCreate = true,
                 message = error.message,
                 diagnostics = diagnostics.line()
             )
         } catch (error: Exception) {
+            val permanent = OwnerKeystore.isPermanentInvalidation(error)
+            val noKey = !keyStore().containsAlias(OwnerKeystore.ALIAS)
             OwnerKeySnapshot(
-                needsReenrollment = true,
+                needsReenrollment = permanent,
+                offerCreate = permanent || noKey,
                 message = OwnerKeystore.userVisibleKeyError(error),
                 diagnostics = diagnostics.line()
             )
@@ -290,7 +323,7 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         val locked = OwnerKeyReport.screenLockMissing(activity)
         val gate = OwnerKeystore.signingGate(Build.VERSION.SDK_INT, deviceSecure = !locked)
         if (gate != null) throw IllegalStateException(gate)
-        prefs().edit().putBoolean(PROVISIONED, false).putBoolean(REENROLL_PENDING, false).apply()
+        prefs().edit().putBoolean(PROVISIONED, false).putBoolean(REENROLL_PENDING, true).apply()
         val keyStore = keyStore()
         if (keyStore.containsAlias(OwnerKeystore.ALIAS)) {
             keyStore.deleteEntry(OwnerKeystore.ALIAS)
@@ -369,12 +402,23 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         val prefs = prefs()
         val keyStore = keyStore()
         val present = keyStore.containsAlias(OwnerKeystore.ALIAS)
-        when (OwnerKeystore.provisionDecision(prefs.getBoolean(PROVISIONED, false), present)) {
+        when (
+            OwnerKeystore.startupDecision(
+                prefs.getBoolean(PROVISIONED, false),
+                present,
+                prefs.getBoolean(REENROLL_PENDING, false)
+            )
+        ) {
             OwnerKeystore.PROVISION_REMOVED ->
                 throw IllegalStateException(
                     "owner signing key was removed and will not be recreated"
                 )
+            OwnerKeystore.PROVISION_REENROLL ->
+                throw OwnerKeyReenrollmentRequired(OwnerKeystore.REENROLL_MESSAGE)
             OwnerKeystore.PROVISION_USE -> {
+                if (fingerprintAdded(prefs)) {
+                    throw OwnerKeyReenrollmentRequired(OwnerKeystore.FINGERPRINT_ADDED_MESSAGE)
+                }
                 if (inspectExisting() == OwnerKeystore.PROVISION_REENROLL) {
                     throw OwnerKeyReenrollmentRequired(OwnerKeystore.REENROLL_MESSAGE)
                 }
@@ -385,6 +429,14 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         generateKey()
     }
 
+    private fun fingerprintAdded(prefs: SharedPreferences): Boolean =
+        OwnerKeystore.fingerprintAddedSinceCreation(
+            recorded = prefs.getBoolean(BIOMETRIC_RECORDED, false),
+            enrolledAtCreation = prefs.getBoolean(BIOMETRIC_AT_CREATION, false),
+            enrolledNow = OwnerKeystore.strongBiometricEnrolled(activity)
+        )
+
+    @Suppress("DEPRECATION")
     private fun inspectExisting(): String = try {
         val key = privateKey()
         val factory = KeyFactory.getInstance(key.algorithm, OwnerKeystore.ANDROID_KEYSTORE)
@@ -392,9 +444,10 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         OwnerKeystore.existingKeyDecision(
             info.isUserAuthenticationRequired,
             info.userAuthenticationType,
-            info.isInvalidatedByBiometricEnrollment,
             info.userAuthenticationValidityDurationSeconds,
-            OwnerKeystore.strongBiometricEnrolled(activity)
+            info.keySize,
+            info.securityLevel,
+            info.isInsideSecureHardware
         )
     } catch (error: Exception) {
         if (OwnerKeystore.isPermanentInvalidation(error)) {
@@ -418,6 +471,8 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         prefs().edit()
             .putBoolean(PROVISIONED, true)
             .putBoolean(REENROLL_PENDING, false)
+            .putBoolean(BIOMETRIC_RECORDED, true)
+            .putBoolean(BIOMETRIC_AT_CREATION, invalidate)
             .apply()
     }
 
@@ -463,6 +518,8 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         const val PREFS = "s2_owner_key"
         const val PROVISIONED = "provisioned"
         const val REENROLL_PENDING = "reenroll_pending"
+        const val BIOMETRIC_RECORDED = "biometric_recorded"
+        const val BIOMETRIC_AT_CREATION = "biometric_at_creation"
     }
 }
 
@@ -472,6 +529,7 @@ internal data class OwnerKeySnapshot(
     val backing: String? = null,
     val screenLockMissing: Boolean = false,
     val needsReenrollment: Boolean = false,
+    val offerCreate: Boolean = false,
     val message: String? = null,
     val diagnostics: String? = null
 )

@@ -46,6 +46,7 @@ internal data class OwnerKeyCheckState(
     val error: String? = null,
     val signResult: String? = null,
     val needsReenrollment: Boolean = false,
+    val offerCreate: Boolean = false,
     val diagnostics: String? = null,
     val busy: Boolean = false
 )
@@ -69,6 +70,7 @@ internal fun ownerKeyCheckState(snapshot: OwnerKeySnapshot): OwnerKeyCheckState 
         screenLockMissing = snapshot.screenLockMissing,
         error = snapshot.message,
         needsReenrollment = snapshot.needsReenrollment,
+        offerCreate = snapshot.offerCreate,
         diagnostics = snapshot.diagnostics
     )
 
@@ -98,6 +100,7 @@ fun OwnerKeyCheckHost() {
             } catch (error: Exception) {
                 OwnerKeyCheckState(
                     needsReenrollment = true,
+                    offerCreate = true,
                     error = OwnerKeystore.describeError(error),
                     diagnostics = shown
                 )
@@ -135,7 +138,7 @@ internal fun OwnerKeyCheckScreen(
     modifier: Modifier = Modifier
 ) {
     val showCreate = !state.screenLockMissing &&
-        (state.spkiPem == null || state.needsReenrollment)
+        (state.offerCreate || state.needsReenrollment)
     Column(modifier = modifier.fillMaxSize().background(AicaaColors.background)) {
         Column(
             modifier = Modifier

@@ -88,8 +88,8 @@ jobs:
             -validity 1 \
             -dname "CN=Rocket owner test, O=Local, C=US"
 
-      # This release is the only one that sets the local key check. A passcode-only
-      # phone can create the key; the prompt uses BiometricManager bits.
+      # This release is the only one that sets the local key check. Reuse requires
+      # a hardware P-256 key with both authenticators. The prompt uses BiometricManager bits.
       - name: Build the unsigned release APK
         working-directory: apps/android
         run: |

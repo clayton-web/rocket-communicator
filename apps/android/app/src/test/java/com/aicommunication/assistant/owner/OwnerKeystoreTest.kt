@@ -78,69 +78,77 @@ class OwnerKeystoreTest {
     @Test
     fun oldOrInvalidatedKey_requiresExplicitReenrollment() {
         val authenticators = OwnerKeystore.KEY_AUTHENTICATORS
+        assertEquals(OwnerKeystore.PROVISION_USE, currentKey(authenticators, timeout = 0))
+        assertEquals(OwnerKeystore.PROVISION_USE, currentKey(authenticators, timeout = -1))
         assertEquals(
-            OwnerKeystore.PROVISION_USE,
-            OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
-                userAuthenticationType = authenticators,
-                invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 0,
-                strongBiometricEnrolled = true
-            )
+            OwnerKeystore.PROVISION_REENROLL,
+            currentKey(KeyProperties.AUTH_DEVICE_CREDENTIAL, timeout = 0)
         )
         assertEquals(
-            OwnerKeystore.PROVISION_USE,
-            OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
-                userAuthenticationType = authenticators,
-                invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = -1,
-                strongBiometricEnrolled = true
-            )
+            OwnerKeystore.PROVISION_REENROLL,
+            currentKey(KeyProperties.AUTH_BIOMETRIC_STRONG, timeout = 0)
         )
         assertEquals(
-            OwnerKeystore.PROVISION_USE,
-            OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
-                userAuthenticationType = KeyProperties.AUTH_DEVICE_CREDENTIAL,
-                invalidatedByBiometricEnrollment = false,
-                validityDurationSeconds = 0,
-                strongBiometricEnrolled = false
-            )
+            OwnerKeystore.PROVISION_REENROLL,
+            currentKey(authenticators, timeout = 30)
         )
         assertEquals(
             OwnerKeystore.PROVISION_REENROLL,
             OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
+                userAuthenticationRequired = false,
                 userAuthenticationType = authenticators,
-                invalidatedByBiometricEnrollment = false,
                 validityDurationSeconds = 0,
-                strongBiometricEnrolled = true
+                keySizeBits = 256,
+                securityLevel = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+                insideSecureHardware = true
             )
         )
         assertEquals(
             OwnerKeystore.PROVISION_REENROLL,
-            OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
-                userAuthenticationType = KeyProperties.AUTH_BIOMETRIC_STRONG,
-                invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 0,
-                strongBiometricEnrolled = false
+            currentKey(authenticators, timeout = 0, keySizeBits = 384)
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_REENROLL,
+            currentKey(
+                authenticators,
+                timeout = 0,
+                securityLevel = KeyProperties.SECURITY_LEVEL_SOFTWARE,
+                insideSecureHardware = false
             )
         )
         assertEquals(
             OwnerKeystore.PROVISION_REENROLL,
-            OwnerKeystore.existingKeyDecision(
-                userAuthenticationRequired = true,
-                userAuthenticationType = authenticators,
-                invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 30,
-                strongBiometricEnrolled = false
-            )
+            currentKey(authenticators, timeout = 0, insideSecureHardware = false)
         )
         assertEquals(
             OwnerKeystore.PROVISION_CREATE,
-            OwnerKeystore.provisionDecision(provisioned = false, aliasPresent = false)
+            OwnerKeystore.startupDecision(
+                provisioned = false,
+                aliasPresent = false,
+                reenrollPending = false
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_REENROLL,
+            OwnerKeystore.startupDecision(
+                provisioned = false,
+                aliasPresent = false,
+                reenrollPending = true
+            )
+        )
+        assertTrue(
+            OwnerKeystore.fingerprintAddedSinceCreation(
+                recorded = true,
+                enrolledAtCreation = false,
+                enrolledNow = true
+            )
+        )
+        assertFalse(
+            OwnerKeystore.fingerprintAddedSinceCreation(
+                recorded = true,
+                enrolledAtCreation = true,
+                enrolledNow = true
+            )
         )
         assertFalse(
             OwnerKeystore.invalidateOnBiometricEnrollment(
@@ -228,4 +236,19 @@ class OwnerKeystoreTest {
             OwnerKeystore.provisionDecision(true, false)
         )
     }
+
+    private fun currentKey(
+        authenticators: Int,
+        timeout: Int,
+        keySizeBits: Int = 256,
+        securityLevel: Int = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+        insideSecureHardware: Boolean = true
+    ): String = OwnerKeystore.existingKeyDecision(
+        userAuthenticationRequired = true,
+        userAuthenticationType = authenticators,
+        validityDurationSeconds = timeout,
+        keySizeBits = keySizeBits,
+        securityLevel = securityLevel,
+        insideSecureHardware = insideSecureHardware
+    )
 }
