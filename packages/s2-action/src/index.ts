@@ -16,13 +16,7 @@ export {
 export { matchEffects, type EffectRecord, type GateRecord } from './verify-effects.js';
 export { screenUntrusted } from './record.js';
 export { writeStop, stopFile } from './stop.js';
-export {
-  launchScenario,
-  withAdapterRun,
-  type AdapterPrepared,
-  type AdapterSession,
-  type LaunchResult,
-} from './launch.js';
+export { launchScenario, type LaunchResult } from './launch.js';
 export { ACTION_TTL_MS, isActionId } from './ids.js';
 export {
   approvalPayload,
@@ -40,7 +34,6 @@ export {
   APPROVAL_NONCE_PATTERN,
   isLowS,
   isP256PublicKey,
-  flipEcdsaS,
   normalizeLowS,
   parseDerEcdsa,
   replayFileName,

@@ -5,16 +5,18 @@
  * then stores the run with the enrolled SPKI pinned.
  */
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { createOperator } from '../../operator/src/session.ts';
-import type { AdapterPrepared, AdapterSession, LaunchResult } from '@aicaa/s2-action';
+import { ACTION_TTL_MS, actionDigest, approvalPayload } from '@aicaa/s2-action';
 import {
-  ACTION_TTL_MS,
-  actionDigest,
-  approvalPayload,
-  flipEcdsaS,
   withAdapterRun,
-} from '@aicaa/s2-action';
+  type AdapterPrepared,
+  type AdapterSession,
+  type LaunchResult,
+} from '@aicaa/s2-action/testing';
 import { signApproval } from '../../s2-action/src/owner-crypto.ts';
+import { flipEcdsaS } from '../../s2-action/src/owner-signature.ts';
 import {
   COOKIE_V1,
   GATE_ORIGIN,
@@ -171,6 +173,16 @@ function signOwner(
   return { payload, signature: signature.toString('base64') };
 }
 
+async function assertExecuteReachesNothing(session: AdapterSession): Promise<void> {
+  const fixture = path.join(session.runDir, 'fixture.log');
+  const before = readFileSync(fixture, 'utf8');
+  expect(before.includes('"kind":"effect"')).toBe(false);
+  const executed = await session.execute();
+  expect(executed.reason).toBe('refused');
+  expect(executed.effects).toBe(0);
+  expect(readFileSync(fixture, 'utf8')).toBe(before);
+}
+
 async function remember(
   result: LaunchResult,
   keys: Keys,
@@ -239,6 +251,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       const replayed = await session.authorize(second);
       expect(replayed.decision).not.toBe('issued');
       expect(replayed.reason).toBe('already-issued');
+      await assertExecuteReachesNothing(session);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -256,6 +269,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       const signed = signOwner(keys, session.prepared, { digest: 'b'.repeat(64) });
       const denied = await session.authorize(signed);
       expect(denied.reason).toBe('digest-mismatch');
+      await assertExecuteReachesNothing(session);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -270,6 +284,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, expiredKeys);
       const signed = signOwner(expiredKeys, session.prepared, { expiresAt: Date.now() - 5_000 });
       expect((await session.authorize(signed)).reason).toBe('expired');
+      await assertExecuteReachesNothing(session);
     });
     expect(expired.effects).toBe(0);
     const expiredRows = await remember(expired, expiredKeys);
@@ -285,6 +300,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
         expiresAt: Date.now() + ACTION_TTL_MS + 10_000,
       });
       expect((await session.authorize(signed)).reason).toBe('ttl-exceeds-cap');
+      await assertExecuteReachesNothing(session);
     });
     expect(capped.effects).toBe(0);
     const cappedRows = await remember(capped, capKeys);
@@ -301,6 +317,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, keys);
       const signed = signOwner(other, session.prepared);
       expect((await session.authorize(signed)).reason).toBe('wrong-key');
+      await assertExecuteReachesNothing(session);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -315,11 +332,37 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared, { highS: true });
       expect((await session.authorize(signed)).reason).toBe('bad-signature');
+      await assertExecuteReachesNothing(session);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
     expect(rows.find((row) => row.kind === 'security_stop')?.decision).toBe('bad-signature');
     expect(rows.find((row) => row.kind === 'verification')?.decision).not.toBe('matched');
     expect(rows.some((row) => row.kind === 'gate_dispatch')).toBe(false);
+  });
+
+  it('ignores an adapter command the executor writes into control/', async () => {
+    const keys = syntheticKey();
+    const result = await withAdapterRun(keys, async (session) => {
+      await adapterPrepared(session, keys);
+      const signed = signOwner(keys, session.prepared);
+      expect((await session.authorize(signed)).decision).toBe('issued');
+      const approvalPath = path.join(session.runDir, 'approvals', `${session.prepared.id}.json`);
+      const before = readFileSync(approvalPath, 'utf8');
+      const issuedBefore = readdirSync(path.join(session.runDir, 'issued'));
+      const planted = await session.plantExecutorCommand();
+      expect(planted.ignored).toBe('1');
+      expect(planted.reason).toBe('planted');
+      const plantedPath = path.join(session.runDir, 'control', 'adapter-cmd.json');
+      expect(existsSync(plantedPath)).toBe(true);
+      expect(readFileSync(plantedPath, 'utf8')).toContain('executor-chosen');
+      expect(readFileSync(approvalPath, 'utf8')).toBe(before);
+      expect(readdirSync(path.join(session.runDir, 'issued'))).toEqual(issuedBefore);
+      expect(
+        readFileSync(path.join(session.runDir, 'fixture.log'), 'utf8').includes('"kind":"effect"'),
+      ).toBe(false);
+    });
+    expect(result.effects).toBe(0);
+    expect(result.error, JSON.stringify(result)).toBeUndefined();
   });
 });

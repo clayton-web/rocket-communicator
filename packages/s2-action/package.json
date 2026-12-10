@@ -11,6 +11,10 @@
     "./owner": {
       "types": "./dist/owner.d.ts",
       "import": "./dist/owner.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "scripts": {

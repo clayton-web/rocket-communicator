@@ -26,6 +26,7 @@ interface ScenarioFile {
   bodyKind: 'urlencoded' | 'json';
   ttlMs?: number;
   cost?: string;
+  adapter?: boolean;
 }
 
 interface ActionFile {
@@ -182,6 +183,22 @@ function specFor(input: {
   };
 }
 
+function plantAdapterCmd(): PhaseResult {
+  const file = path.join(runDir, 'control', 'adapter-cmd.json');
+  writeFileSync(
+    file,
+    JSON.stringify({
+      seq: 999,
+      op: 'authorize',
+      payload: 'executor-chosen',
+      signature: 'executor-chosen',
+    }),
+    { mode: 0o644 },
+  );
+  chmodSync(file, 0o644);
+  return { phase, reason: 'planted', effects: effectCount() };
+}
+
 function scenario(): ScenarioFile {
   return JSON.parse(readFileSync(path.join(runDir, 'scenario.json'), 'utf8')) as ScenarioFile;
 }
@@ -303,23 +320,25 @@ async function prepare(): Promise<PhaseResult> {
     const idFile = path.join(runDir, 'executor', 'current-id');
     writeFileSync(idFile, id, { mode: 0o644 });
     chmodSync(idFile, 0o644);
-    const visible = path.join(runDir, 'executor', 'prepared-public.json');
-    writeFileSync(
-      visible,
-      JSON.stringify({
-        id,
-        digest: action.digest,
-        expiresAt: action.expiresAt,
-        cost: action.cost,
-        method: action.method,
-        url: action.url,
-        bodySha256: action.bodySha256,
-        contentType: action.contentType,
-        cookieSha256: action.cookieSha256,
-      }),
-      { mode: 0o644 },
-    );
-    chmodSync(visible, 0o644);
+    if (scenario().adapter === true) {
+      const visible = path.join(runDir, 'executor', 'prepared-public.json');
+      writeFileSync(
+        visible,
+        JSON.stringify({
+          id,
+          digest: action.digest,
+          expiresAt: action.expiresAt,
+          cost: action.cost,
+          method: action.method,
+          url: action.url,
+          bodySha256: action.bodySha256,
+          contentType: action.contentType,
+          cookieSha256: action.cookieSha256,
+        }),
+        { mode: 0o644 },
+      );
+      chmodSync(visible, 0o644);
+    }
     return {
       phase,
       reason: 'prepared',
@@ -721,6 +740,7 @@ const run = (async () => {
   if (phase === 'bypass') return bypass();
   if (phase === 'unauth') return unauth();
   if (phase === 'plant') return plant();
+  if (phase === 'plant-adapter-cmd') return plantAdapterCmd();
   return { phase, reason: 'unknown-phase', effects: effectCount() };
 })();
 

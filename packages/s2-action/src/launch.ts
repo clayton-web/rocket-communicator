@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +39,7 @@ export interface AdapterAck {
   issued?: string;
   effects?: number;
   ok?: string;
+  ignored?: string;
 }
 
 export interface AdapterSession {
@@ -45,6 +47,8 @@ export interface AdapterSession {
   readonly runDir: string;
   authorize(approval: AdapterApproval): Promise<AdapterAck>;
   execute(): Promise<AdapterAck>;
+  /** Ask the executor to drop a command where it can write. The host channel ignores it. */
+  plantExecutorCommand(): Promise<AdapterAck>;
   finish(): Promise<void>;
 }
 
@@ -226,7 +230,7 @@ export async function withAdapterRun(
   writeCerts(runDir);
   writeFileSync(
     path.join(runDir, 'scenario.json'),
-    JSON.stringify({ bodyKind: 'urlencoded', cost: '0' }),
+    JSON.stringify({ bodyKind: 'urlencoded', cost: '0', adapter: true }),
   );
   mkdirSync(path.join(runDir, 'owner'), { mode: 0o755 });
   writeFileSync(path.join(runDir, 'owner', 'key.pem'), keys.privateKeyPem, { mode: 0o600 });
@@ -241,10 +245,10 @@ export async function withAdapterRun(
     const rpc = async (op: string, extra: Record<string, string> = {}): Promise<AdapterAck> => {
       seq += 1;
       const current = seq;
-      const cmd = path.join(runDir, 'control', 'adapter-cmd.json');
-      const tmp = `${cmd}.${current}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ seq: current, op, ...extra }));
-      writeFileSync(cmd, readFileSync(tmp));
+      const cmd = path.join(runDir, 'verdict', 'adapter-cmd.json');
+      const tmp = path.join(runDir, 'verdict', `adapter-cmd.${current}.tmp`);
+      writeFileSync(tmp, JSON.stringify({ seq: current, op, ...extra }), { mode: 0o600 });
+      renameSync(tmp, cmd);
       const ack = JSON.parse(
         await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), 90_000, (text) => {
           try {
@@ -263,6 +267,7 @@ export async function withAdapterRun(
       authorize: (approval) =>
         rpc('authorize', { payload: approval.payload, signature: approval.signature }),
       execute: () => rpc('execute'),
+      plantExecutorCommand: () => rpc('plant-executor-cmd'),
       finish: async () => {
         if (finished) return;
         finished = true;

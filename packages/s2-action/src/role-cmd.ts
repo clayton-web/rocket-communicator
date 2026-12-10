@@ -185,8 +185,8 @@ if (role === 'owner') {
         if (!issuedName) {
           deny('bad-signature');
         } else {
+          const issuedPath = path.join(runDir, 'issued', issuedName);
           try {
-            const issuedPath = path.join(runDir, 'issued', issuedName);
             writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
               flag: 'wx',
               mode: 0o644,
@@ -212,6 +212,11 @@ if (role === 'owner') {
               { flag: 'wx', mode: 0o660 },
             );
           } catch (error) {
+            try {
+              unlinkSync(issuedPath);
+            } catch {
+              // The ticket file must not outlive a denied issue.
+            }
             deny(
               (error as NodeJS.ErrnoException).code === 'EEXIST'
                 ? 'already-issued'

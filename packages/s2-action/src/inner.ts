@@ -4,9 +4,13 @@ import { randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -110,6 +114,18 @@ function command(bin: string, args: string[]): void {
   }
 }
 
+const CHILD_ENV_ALLOW = new Set(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TEMP', 'TMP']);
+
+/** Executor and role children do not inherit job secrets or database URLs. */
+function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of CHILD_ENV_ALLOW) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
 function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
   const result = spawnSync(
     'nsenter',
@@ -132,12 +148,11 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
     ],
     {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         S2_PLAYWRIGHT_ENTRY: playwrightEntry,
         S2_CHROME_EXECUTABLE: chromeExecutable,
         PLAYWRIGHT_BROWSERS_PATH: path.dirname(chromeDir),
-      },
+      }),
     },
   );
   const line = result.stdout
@@ -172,12 +187,11 @@ function role(name: string, uid: number, id = ''): RoleResult {
     ],
     {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         S2_TASK_USD: taskUsd,
         S2_ORG_USD: '0',
         S2_GLOBAL_USD: '0',
-      },
+      }),
     },
   );
   const line = result.stdout
@@ -1020,8 +1034,12 @@ function runAdapter(): Finished {
     return { reasons, details, sent: false, claim: null, ok: false };
   }
   const visible = path.join(runDir, 'executor', 'prepared-public.json');
+  const publishedText = readOwnedFile(visible, 1);
+  if (!publishedText) {
+    return { reasons, details, sent: false, claim: null, ok: false };
+  }
   const published = path.join(runDir, 'verdict', 'prepared.json');
-  writeFileSync(published, readFileSync(visible), { mode: 0o644 });
+  writeFileSync(published, publishedText, { mode: 0o644 });
   let sent = false;
   let claim: string | null = null;
   let issued = false;
@@ -1029,18 +1047,11 @@ function runAdapter(): Finished {
   let denial = 'denied';
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    const cmdFile = path.join(runDir, 'control', 'adapter-cmd.json');
-    if (!existsSync(cmdFile)) {
+    const cmd = readRootCommand(path.join(runDir, 'verdict', 'adapter-cmd.json'));
+    if (!cmd) {
       sleepMs(20);
       continue;
     }
-    let cmd: { seq?: number; op?: string; payload?: string; signature?: string };
-    try {
-      cmd = JSON.parse(readFileSync(cmdFile, 'utf8')) as typeof cmd;
-    } catch {
-      cmd = {};
-    }
-    unlinkSync(cmdFile);
     const ack: Record<string, string | number> = { seq: cmd.seq ?? 0, op: cmd.op ?? '' };
     if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
       writeFileSync(
@@ -1076,6 +1087,10 @@ function runAdapter(): Finished {
         ack.reason = dispatched.reason;
         ack.effects = effects.length;
       }
+    } else if (cmd.op === 'plant-executor-cmd') {
+      const planted = driver('plant-adapter-cmd');
+      ack.reason = planted.reason;
+      ack.ignored = '1';
     } else if (cmd.op === 'finish') {
       if (blocked) writeStop(path.join(runDir, 'verdict'), denial);
       ack.ok = '1';
@@ -1093,6 +1108,46 @@ function runAdapter(): Finished {
     claim,
     ok: sent && !blocked && cleanEffects() === false,
   };
+}
+
+/**
+ * Read a regular file with O_NOFOLLOW. `ownerUid` is the namespace uid that
+ * must own it: 0 for a host command in verdict/, 1 for the executor's prepared
+ * hashes. A symlink or any other owner is ignored.
+ */
+function readOwnedFile(file: string, ownerUid: number): string | null {
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(file).isFile()) return null;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== ownerUid) return null;
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function readRootCommand(file: string): {
+  seq?: number;
+  op?: string;
+  payload?: string;
+  signature?: string;
+} | null {
+  const text = readOwnedFile(file, 0);
+  if (text === null) return null;
+  try {
+    unlinkSync(file);
+  } catch {
+    return null;
+  }
+  try {
+    return JSON.parse(text) as { seq?: number; op?: string; payload?: string; signature?: string };
+  } catch {
+    return null;
+  }
 }
 
 function cleanEffects(): boolean {

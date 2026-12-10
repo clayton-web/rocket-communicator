@@ -241,6 +241,10 @@ jobs:
             echo "S2 cycle integration did not run"
             exit 1
           fi
+          if ! grep -q "Tests  8 passed (8)" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import did not pass exactly 8 tests"
+            exit 1
+          fi
           if grep -E "[1-9][0-9]* skipped|[1-9][0-9]* todo" /tmp/s2-history-import-plain.txt; then
             echo "S2 history import was skipped or left as todo"
             exit 1
