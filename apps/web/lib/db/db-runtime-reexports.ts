@@ -28,6 +28,7 @@ export {
   invalidState,
   isPersistedCapabilityActionable,
   isPersistenceError,
+  persistenceValidation,
   isUnresolvedHandoffAttemptForAdminIssuance,
   getCommunicationAccountById,
   getCommunicationAccountByOrganization,

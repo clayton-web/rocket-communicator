@@ -261,7 +261,6 @@ function preliminaryOwnerDecision(input: {
     return { ok: false, reason: 'bad-signature' };
   }
   if (!verified) return { ok: false, reason: 'wrong-key' };
-  if (input.now > claims.expiresAt) return { ok: false, reason: 'expired' };
   return { ok: true, claims };
 }
 
@@ -276,6 +275,8 @@ export async function decideDeliveredOwnerApproval(
     payload: string;
     signatureBase64: string;
     now: number;
+    approvalId: string;
+    actionHash: string;
   },
   db?: DbClient,
 ): Promise<DeliveredOwnerDecision> {
@@ -283,6 +284,12 @@ export async function decideDeliveredOwnerApproval(
   const preliminary = preliminaryOwnerDecision({ ...input, publicKeyPem: keyPem });
   if (!preliminary.ok) return preliminary;
   const database = db ?? (await getDb());
+  const approval = await database.coreApproval.findFirst({
+    where: { id: input.approvalId, organizationId: input.organizationId },
+  });
+  if (!approval || approval.actionHash !== input.actionHash) {
+    return { ok: false, reason: 'action-mismatch' };
+  }
   return confirmPreparedOwnerDigest(database, {
     organizationId: input.organizationId,
     actionId: input.s2ActionId,
@@ -293,6 +300,6 @@ export async function decideDeliveredOwnerApproval(
     payload: input.payload,
     signatureBase64: input.signatureBase64,
     publicKeyPem: keyPem,
-    now: input.now,
+    expectedRequestId: approval.requestId,
   });
 }

@@ -1,6 +1,49 @@
 import { createHash, createPublicKey } from 'node:crypto';
 
-import { PersistenceError, persistenceValidation, recordS2Event, type DbClient } from '@aicaa/db';
+import type { DbClient } from '@aicaa/db';
+
+import { loadCoreIndex } from '@/lib/core/core-db';
+import { loadDbRuntime } from '@/lib/db/runtime-db';
+
+const TOKEN_QUERY =
+  /^(?:token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|credential|jwt|session)$/i;
+
+/** Reject userinfo and query parameters that would store or send a credential. */
+export function actionUrlProblem(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'S2 prepared URL is not a URL.';
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return 'S2 prepared URL must not carry userinfo.';
+  }
+  for (const name of parsed.searchParams.keys()) {
+    if (TOKEN_QUERY.test(name)) return 'S2 prepared URL must not carry a query token.';
+  }
+  return null;
+}
+
+async function ownerHistory() {
+  // Classification stays on the traced runtime. recordS2Event stays on the full database
+  // index, the same dynamic import the core path uses, so the slim runtime does not pull
+  // the S2 package into the lambda layout.
+  const runtime = await loadDbRuntime();
+  const index = await loadCoreIndex();
+  if (
+    typeof runtime.persistenceValidation !== 'function' ||
+    typeof runtime.isPersistenceError !== 'function' ||
+    typeof index.recordS2Event !== 'function'
+  ) {
+    throw new Error('Owner history runtime is not configured.');
+  }
+  return {
+    persistenceValidation: runtime.persistenceValidation,
+    isPersistenceError: runtime.isPersistenceError,
+    recordS2Event: index.recordS2Event,
+  };
+}
 
 /**
  * Same 120s cap as ACTION_TTL_MS in packages/s2-action/src/ids.ts.
@@ -25,6 +68,7 @@ export interface PreparedOwnerCopy {
   readonly digest: string;
   readonly expiresAtEpochMs: number;
   readonly nonce: string;
+  readonly requestId: string;
 }
 
 export interface PrepareOwnerActionInput {
@@ -39,6 +83,7 @@ export interface PrepareOwnerActionInput {
   readonly contentType: string;
   readonly cookieSha256: string;
   readonly cost: string;
+  readonly recordedAt?: Date;
 }
 
 interface PreparedMeta {
@@ -157,36 +202,31 @@ function copyFromRow(row: PreparedRow): PreparedOwnerCopy | null {
     digest,
     expiresAtEpochMs: row.recordedAt.getTime() + PREPARED_OWNER_TTL_MS,
     nonce: meta.nonce,
+    requestId: meta.requestId,
   };
 }
 
-function assertPrepareInput(input: PrepareOwnerActionInput): void {
-  if (!TOKEN.test(input.organizationId)) {
-    throw persistenceValidation('S2 organization id is not a bounded token.');
-  }
+async function assertPrepareInput(input: PrepareOwnerActionInput): Promise<void> {
+  const { persistenceValidation } = await ownerHistory();
+  const reject = (message: string): never => {
+    throw persistenceValidation(message);
+  };
+  if (!TOKEN.test(input.organizationId)) reject('S2 organization id is not a bounded token.');
   if (!TOKEN.test(input.requestId) || !TOKEN.test(input.actionId)) {
-    throw persistenceValidation('S2 prepared action id is not a bounded token.');
+    reject('S2 prepared action id is not a bounded token.');
   }
-  if (!NONCE.test(input.nonce)) {
-    throw persistenceValidation('S2 approval nonce is not a bounded hex nonce.');
-  }
-  if (!METHODS.has(input.method)) {
-    throw persistenceValidation('S2 method is not an HTTP method.');
-  }
+  if (!NONCE.test(input.nonce)) reject('S2 approval nonce is not a bounded hex nonce.');
+  if (!METHODS.has(input.method)) reject('S2 method is not an HTTP method.');
   if (!HEX64.test(input.bodySha256) || !HEX64.test(input.cookieSha256)) {
-    throw persistenceValidation('S2 prepared hashes must be sha256 hex digests.');
+    reject('S2 prepared hashes must be sha256 hex digests.');
   }
   if (input.cost.length === 0 || input.cost.length > 32 || /[\r\n]/.test(input.cost)) {
-    throw persistenceValidation('S2 cost is not a single bounded line.');
+    reject('S2 cost is not a single bounded line.');
   }
-  let host = '';
-  try {
-    host = hostFromUrl(input.url);
-  } catch {
-    throw persistenceValidation('S2 prepared URL is not a URL.');
-  }
-  if (host !== input.host || input.url.length > 1500) {
-    throw persistenceValidation('S2 prepared host does not match the URL.');
+  const urlProblem = actionUrlProblem(input.url);
+  if (urlProblem) reject(urlProblem);
+  if (hostFromUrl(input.url) !== input.host || input.url.length > 1500) {
+    reject('S2 prepared host does not match the URL.');
   }
 }
 
@@ -199,7 +239,8 @@ export async function prepareS2OwnerAction(
   db: DbClient,
   input: PrepareOwnerActionInput,
 ): Promise<PreparedOwnerCopy> {
-  assertPrepareInput(input);
+  await assertPrepareInput(input);
+  const { recordS2Event, persistenceValidation } = await ownerHistory();
   const digest = preparedActionDigest(input);
   const approvalPayload = JSON.stringify({
     v: 1,
@@ -222,6 +263,7 @@ export async function prepareS2OwnerAction(
     method: input.method,
     approvalPayload,
     decision: input.requestId,
+    recordedAt: input.recordedAt,
   });
   const copy = await loadPreparedOwnerCopy(db, input.organizationId, input.requestId);
   if (!copy || copy.actionId !== input.actionId || copy.nonce !== input.nonce) {
@@ -265,7 +307,10 @@ async function loadPreparedByNonce(
 
 export type PreparedConfirmResult =
   | { ok: true }
-  | { ok: false; reason: 'replay' | 'expired' | 'ttl-exceeds-cap' | 'digest-mismatch' };
+  | {
+      ok: false;
+      reason: 'replay' | 'expired' | 'ttl-exceeds-cap' | 'digest-mismatch' | 'action-mismatch';
+    };
 
 function spkiFields(publicKeyPem: string): { signerSpki: string; signerKeyId: string } {
   const der = createPublicKey(publicKeyPem).export({ type: 'spki', format: 'der' });
@@ -279,6 +324,8 @@ function spkiFields(publicKeyPem: string): { signerSpki: string; signerKeyId: st
 /**
  * Check the prepared row, then insert the approval under the history unique key.
  * A concurrent duplicate insert returns replay. The in-memory replay set is not consulted.
+ * Expiry uses the database clock against recorded_at. If confirmTurn fails after this
+ * insert commits, the nonce stays consumed and the owner re-signs.
  */
 export async function confirmPreparedOwnerDigest(
   db: DbClient,
@@ -292,21 +339,38 @@ export async function confirmPreparedOwnerDigest(
     readonly payload: string;
     readonly signatureBase64: string;
     readonly publicKeyPem: string;
-    readonly now: number;
+    readonly expectedRequestId: string;
   },
 ): Promise<PreparedConfirmResult> {
   const prepared = await loadPreparedByNonce(db, input.organizationId, input.actionId, input.nonce);
   if (!prepared || prepared.digest !== input.digest || prepared.cost !== input.cost) {
     return { ok: false, reason: 'digest-mismatch' };
   }
-  if (input.now > prepared.expiresAtEpochMs) return { ok: false, reason: 'expired' };
-  if (input.expiresAt !== prepared.expiresAtEpochMs) {
+  if (prepared.requestId !== input.expectedRequestId) {
+    return { ok: false, reason: 'action-mismatch' };
+  }
+  const timing = await db.$queryRaw<Array<{ recorded_at: Date; db_now: Date }>>`
+    SELECT recorded_at, now() AS db_now
+    FROM core_action_event
+    WHERE organization_id = ${input.organizationId}
+      AND action_id = ${input.actionId}
+      AND nonce_sha256 = ${sha256(input.nonce)}
+      AND kind = 'action_prepared'
+  `;
+  const clock = timing[0];
+  if (!clock) return { ok: false, reason: 'digest-mismatch' };
+  const recordedAt = new Date(clock.recorded_at);
+  const dbNow = new Date(clock.db_now);
+  const deadline = recordedAt.getTime() + PREPARED_OWNER_TTL_MS;
+  if (dbNow.getTime() > deadline) return { ok: false, reason: 'expired' };
+  if (input.expiresAt !== deadline) {
     return {
       ok: false,
-      reason: input.expiresAt > prepared.expiresAtEpochMs ? 'ttl-exceeds-cap' : 'digest-mismatch',
+      reason: input.expiresAt > deadline ? 'ttl-exceeds-cap' : 'digest-mismatch',
     };
   }
   const key = spkiFields(input.publicKeyPem);
+  const { recordS2Event, isPersistenceError } = await ownerHistory();
   try {
     const recorded = await recordS2Event(db, {
       organizationId: input.organizationId,
@@ -321,11 +385,11 @@ export async function confirmPreparedOwnerDigest(
       signerKeyId: key.signerKeyId,
       enrolledSignerSpki: key.signerSpki,
       decision: 'approved',
-      approvalTime: prepared.expiresAtEpochMs - PREPARED_OWNER_TTL_MS,
+      approvalTime: dbNow.getTime(),
     });
     if (!recorded.created) return { ok: false, reason: 'replay' };
   } catch (error) {
-    if (error instanceof PersistenceError && error.code === 'IDEMPOTENCY_KEY_CONFLICT') {
+    if (isPersistenceError(error) && error.code === 'IDEMPOTENCY_KEY_CONFLICT') {
       return { ok: false, reason: 'replay' };
     }
     throw error;

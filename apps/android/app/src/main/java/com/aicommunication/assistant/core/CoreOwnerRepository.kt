@@ -149,14 +149,6 @@ class CoreOwnerRepository(
         CoreTurnBodies.runObjective(idempotencyKey, targetUrl, capabilityId, objective)
     )
 
-    suspend fun confirm(approvalId: String, actionHash: String): OwnerApiResult<CoreTurnPayload> =
-        send(
-            OwnerApiRequest.Method.POST,
-            "/api/v1/core/confirm",
-            CoreTurnPayload::class.java,
-            CoreTurnBodies.confirm(approvalId, actionHash)
-        )
-
     suspend fun confirmSigned(
         approvalId: String,
         actionHash: String,

@@ -44,8 +44,6 @@ object CoreTurnBodies {
         append("}")
     }
 
-    fun confirm(approvalId: String, actionHash: String): String = decision(approvalId, actionHash)
-
     fun reject(approvalId: String, actionHash: String): String = decision(approvalId, actionHash)
 
     fun confirmSigned(

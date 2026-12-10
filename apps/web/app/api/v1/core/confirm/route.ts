@@ -58,6 +58,8 @@ export async function POST(request?: Request) {
     payload: body.ownerPayload,
     signatureBase64: body.ownerSignature,
     now: Date.now(),
+    approvalId: body.approvalId,
+    actionHash: body.actionHash,
   });
   if (!verdict.ok) {
     const message =
@@ -66,6 +68,8 @@ export async function POST(request?: Request) {
         : `Owner approval was rejected (${verdict.reason}).`;
     return jsonErrorResponse('INVALID_STATE_TRANSITION', message, 409);
   }
+  // The owner nonce is already consumed. If confirmTurn fails, that nonce stays burned;
+  // the owner re-signs. A burned nonce is a safe failure, not a recovered one.
   try {
     const result = await confirmTurn(owner, {
       approvalId: body.approvalId,

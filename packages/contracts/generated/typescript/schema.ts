@@ -2739,7 +2739,7 @@ export interface components {
             digest: string;
             /** Format: int64 */
             expiresAtEpochMs: number;
-            /** @description Approval nonce the phone must sign. The server stored only its sha256. */
+            /** @description Approval nonce the phone must sign. The history key is the sha256 of this nonce. */
             nonce: string;
         };
         CorePendingApproval: {

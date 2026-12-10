@@ -98,6 +98,7 @@ export type TracedRuntimeModule = {
    * files whose class identity is not guaranteed to match in the deployed layout.
    */
   isPersistenceError: typeof TracedRuntimeBindings.isPersistenceError;
+  persistenceValidation: typeof TracedRuntimeBindings.persistenceValidation;
   revokeCapabilityRecord: typeof TracedRuntimeBindings.revokeCapabilityRecord;
   updateActiveAssignmentCapabilityBinding: typeof TracedRuntimeBindings.updateActiveAssignmentCapabilityBinding;
   updateTaskWithExpectedVersion: typeof TracedRuntimeBindings.updateTaskWithExpectedVersion;
@@ -227,6 +228,7 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     assertAdminIssuanceNotBlockedByHandoff: tracedRuntime.assertAdminIssuanceNotBlockedByHandoff,
     isPersistedCapabilityActionable: tracedRuntime.isPersistedCapabilityActionable,
     isPersistenceError: tracedRuntime.isPersistenceError,
+    persistenceValidation: tracedRuntime.persistenceValidation,
     revokeCapabilityRecord: tracedRuntime.revokeCapabilityRecord,
     updateActiveAssignmentCapabilityBinding: tracedRuntime.updateActiveAssignmentCapabilityBinding,
     updateTaskWithExpectedVersion: tracedRuntime.updateTaskWithExpectedVersion,

@@ -8,9 +8,11 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createPrismaClient, type DbClient } from '@aicaa/db';
+import * as dbIndex from '@aicaa/db';
 import { actionDigestFromHashes } from '../../../packages/s2-action/src/binding.js';
 import { approvalPayload } from '../../../packages/s2-action/src/owner-crypto.js';
 import { normalizeLowS } from '../../../packages/s2-action/src/owner-signature.js';
+import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { decideDeliveredOwnerApproval, setOwnerGateTestPublicKey } from '@/lib/core/s2-owner-gate';
 import { prepareS2OwnerAction } from '@/lib/core/s2-owner-store';
 import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
@@ -50,10 +52,12 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
 
   beforeAll(() => {
     url = assertLoopback(RAW_URL ?? '');
+    setCoreIndexForTests(dbIndex);
   });
 
   afterAll(async () => {
     setOwnerGateTestPublicKey(null);
+    setCoreIndexForTests(null);
     clearDbTestRuntime();
     await Promise.all(clients.map((client) => client.$disconnect()));
   });
@@ -68,7 +72,7 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
     return randomBytes(8).toString('hex');
   }
 
-  async function prepared(db: DbClient, tag: string) {
+  async function prepared(db: DbClient, tag: string, recordedAt?: Date) {
     const organizationId = `org${tag}`;
     const requestId = `cr${tag}${tag}`.slice(0, 35);
     const actionId = tag;
@@ -85,8 +89,34 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       contentType: VECTOR.contentType,
       cookieSha256: VECTOR.cookieSha256,
       cost: '0',
+      recordedAt,
     });
-    return { copy, organizationId, actionId };
+    return { copy, organizationId, actionId, requestId };
+  }
+
+  async function bindApproval(db: DbClient, organizationId: string, requestId: string, mark = '') {
+    const approvalId = `cap${mark}${requestId}`.slice(0, 64);
+    const actionHash = 'a'.repeat(64);
+    await db.coreApproval.create({
+      data: {
+        id: approvalId,
+        organizationId,
+        requestId,
+        executionId: `ex${approvalId}`.slice(0, 64),
+        stepIndex: 0,
+        actorId: 'owner1',
+        actionHash,
+        permissionsHash: 'b'.repeat(64),
+        actionType: 'submit',
+        targetOrigin: 'https://10.88.1.1:8443',
+        targetPath: '/submit',
+        payloadHash: 'c'.repeat(64),
+        summary: 'submit',
+        decision: 'pending',
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    return { approvalId, actionHash };
   }
 
   function signed(copy: {
@@ -113,8 +143,10 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
     expect(actionDigestFromHashes(VECTOR)).toBe(VECTOR.digest);
     const writer = client();
     const reader = client();
+    installDbTestRuntime(writer);
     const tag = stamp();
-    const { copy, organizationId, actionId } = await prepared(writer, tag);
+    const { copy, organizationId, actionId, requestId } = await prepared(writer, tag);
+    const approval = await bindApproval(writer, organizationId, requestId);
     expect(copy.digest).toBe(VECTOR.digest);
     expect(copy.actionId).toBe(actionId);
     expect(copy.url).toBe(VECTOR.url);
@@ -142,6 +174,8 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
         }),
         signatureBase64: signed(copy).signature,
         now: unsignedNow,
+        approvalId: approval.approvalId,
+        actionHash: approval.actionHash,
       },
       reader,
     );
@@ -162,6 +196,8 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       payload: body.payload,
       signatureBase64: body.signature,
       now,
+      approvalId: approval.approvalId,
+      actionHash: approval.actionHash,
     });
     expect(accepted).toEqual({ ok: true });
     const replay = await decideDeliveredOwnerApproval({
@@ -170,6 +206,8 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       payload: body.payload,
       signatureBase64: body.signature,
       now,
+      approvalId: approval.approvalId,
+      actionHash: approval.actionHash,
     });
     expect(replay).toEqual({ ok: false, reason: 'replay' });
 
@@ -180,6 +218,8 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       payload: body.payload,
       signatureBase64: body.signature,
       now,
+      approvalId: approval.approvalId,
+      actionHash: approval.actionHash,
     });
     expect(wrongKey).toEqual({ ok: false, reason: 'wrong-key' });
     const approvals = await reader.coreActionEvent.count({
@@ -191,8 +231,10 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
   it('lets one of two concurrent confirms succeed', async () => {
     const left = client();
     const right = client();
+    installDbTestRuntime(left);
     const tag = stamp();
-    const { copy, organizationId } = await prepared(left, tag);
+    const { copy, organizationId, requestId } = await prepared(left, tag);
+    const approval = await bindApproval(left, organizationId, requestId);
     setOwnerGateTestPublicKey(publicPem(pair));
     const body = signed(copy);
     const input = {
@@ -201,6 +243,8 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       payload: body.payload,
       signatureBase64: body.signature,
       now: Date.now(),
+      approvalId: approval.approvalId,
+      actionHash: approval.actionHash,
     };
     const [first, second] = await Promise.all([
       decideDeliveredOwnerApproval(input, left),
@@ -212,5 +256,102 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       where: { organizationId: input.organizationId, actionId: copy.actionId, kind: 'approval' },
     });
     expect(approvals).toBe(1);
+  });
+
+  it('rejects another organization, an expired row, a wrong nonce, and a tampered digest', async () => {
+    const db = client();
+    installDbTestRuntime(db);
+    const tag = stamp();
+    const { copy, organizationId, requestId, actionId } = await prepared(db, tag);
+    const approval = await bindApproval(db, organizationId, requestId);
+    setOwnerGateTestPublicKey(publicPem(pair));
+    const otherOrg = `orgx${tag}`.slice(0, 32);
+    const otherApproval = await bindApproval(db, otherOrg, requestId, 'x');
+    const body = signed(copy);
+    const crossOrg = await decideDeliveredOwnerApproval(
+      {
+        organizationId: otherOrg,
+        s2ActionId: copy.actionId,
+        payload: body.payload,
+        signatureBase64: body.signature,
+        now: Date.now(),
+        approvalId: otherApproval.approvalId,
+        actionHash: otherApproval.actionHash,
+      },
+      db,
+    );
+    expect(crossOrg).toEqual({ ok: false, reason: 'digest-mismatch' });
+
+    const otherNonce = `${tag}${'b'.repeat(48)}`.slice(0, 64);
+    const wrongNonce = signed({ ...copy, nonce: otherNonce });
+    const nonceResult = await decideDeliveredOwnerApproval(
+      {
+        organizationId,
+        s2ActionId: copy.actionId,
+        payload: wrongNonce.payload,
+        signatureBase64: wrongNonce.signature,
+        now: Date.now(),
+        approvalId: approval.approvalId,
+        actionHash: approval.actionHash,
+      },
+      db,
+    );
+    expect(nonceResult).toEqual({ ok: false, reason: 'digest-mismatch' });
+
+    const tampered = signed({ ...copy, digest: 'f'.repeat(64) });
+    const digestResult = await decideDeliveredOwnerApproval(
+      {
+        organizationId,
+        s2ActionId: copy.actionId,
+        payload: tampered.payload,
+        signatureBase64: tampered.signature,
+        now: Date.now(),
+        approvalId: approval.approvalId,
+        actionHash: approval.actionHash,
+      },
+      db,
+    );
+    expect(digestResult).toEqual({ ok: false, reason: 'digest-mismatch' });
+
+    const stranger = await bindApproval(db, organizationId, `cr${tag}z`, 'z');
+    const mismatch = await decideDeliveredOwnerApproval(
+      {
+        organizationId,
+        s2ActionId: copy.actionId,
+        payload: body.payload,
+        signatureBase64: body.signature,
+        now: Date.now(),
+        approvalId: stranger.approvalId,
+        actionHash: stranger.actionHash,
+      },
+      db,
+    );
+    expect(mismatch).toEqual({ ok: false, reason: 'action-mismatch' });
+
+    const aged = await prepared(db, stamp(), new Date(Date.now() - 180_000));
+    const agedApproval = await bindApproval(db, aged.organizationId, aged.requestId);
+    const agedBody = signed(aged.copy);
+    const expired = await decideDeliveredOwnerApproval(
+      {
+        organizationId: aged.organizationId,
+        s2ActionId: aged.copy.actionId,
+        payload: agedBody.payload,
+        signatureBase64: agedBody.signature,
+        now: Date.now(),
+        approvalId: agedApproval.approvalId,
+        actionHash: agedApproval.actionHash,
+      },
+      db,
+    );
+    expect(expired).toEqual({ ok: false, reason: 'expired' });
+    expect(
+      await db.coreActionEvent.count({
+        where: {
+          organizationId: { in: [organizationId, otherOrg, aged.organizationId] },
+          kind: 'approval',
+          actionId: { in: [actionId, aged.actionId] },
+        },
+      }),
+    ).toBe(0);
   });
 });

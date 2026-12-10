@@ -39,10 +39,11 @@ class CoreTurnBodiesTest {
     }
 
     @Test
-    fun confirmAndReject_bindApprovalIdAndActionHash() {
-        val body = CoreTurnBodies.confirm("cap_1", "abc")
-        assertEquals("{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}", body)
-        assertEquals(body, CoreTurnBodies.reject("cap_1", "abc"))
+    fun reject_bindsApprovalIdAndActionHash() {
+        assertEquals(
+            "{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}",
+            CoreTurnBodies.reject("cap_1", "abc")
+        )
     }
 
     @Test

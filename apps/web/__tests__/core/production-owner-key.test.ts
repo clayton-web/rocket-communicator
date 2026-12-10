@@ -56,6 +56,8 @@ describe('production owner SPKI pin', () => {
         payload,
         signatureBase64: signature,
         now: Date.now(),
+        approvalId: 'cap_test',
+        actionHash: 'hash',
       }),
     ).resolves.toEqual({ ok: false, reason: 'wrong-key' });
     resetSyntheticOwnerEnrollment();
