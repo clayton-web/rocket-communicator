@@ -17,6 +17,7 @@ import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
 import com.aicommunication.assistant.tasks.TaskListViewModel
 import com.aicommunication.assistant.ui.OwnerAppRoot
+import com.aicommunication.assistant.ui.OwnerKeyCheckHost
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
 
 class MainActivity : ComponentActivity() {
@@ -90,12 +91,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        authViewModel.onOAuthIntent(intent)
         val darkScrim = Color.parseColor("#050506")
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(darkScrim),
             navigationBarStyle = SystemBarStyle.dark(darkScrim)
         )
+        if (BuildConfig.OWNER_TEST_MODE) {
+            setContent {
+                AicaaFoundationTheme {
+                    OwnerKeyCheckHost()
+                }
+            }
+            return
+        }
+        authViewModel.onOAuthIntent(intent)
         val app = application as AicaaApplication
         setContent {
             AicaaFoundationTheme {
@@ -115,6 +124,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (BuildConfig.OWNER_TEST_MODE) return
         setIntent(intent)
         authViewModel.onOAuthIntent(intent)
     }

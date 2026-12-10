@@ -1,4 +1,5 @@
 export {
+  validatePrepared,
   withAdapterRun,
   type AdapterAck,
   type AdapterPrepared,

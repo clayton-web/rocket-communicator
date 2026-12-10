@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
+import com.aicommunication.assistant.owner.OwnerKeyReenrollmentRequired
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
 import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
@@ -64,6 +66,27 @@ fun AuthenticatedOwnerFlow(
         mutableStateOf(AuthenticatedDestination.Shell.name)
     }
     val context = LocalContext.current
+    var ownerSpki by remember { mutableStateOf<String?>(null) }
+    var ownerKeyNotice by remember { mutableStateOf<String?>(null) }
+    var ownerNeedsReenroll by remember { mutableStateOf(false) }
+
+    fun refreshOwnerKey() {
+        val activity = context as? Activity ?: return
+        try {
+            val snapshot = DeviceOwnerSigner(activity).loadSnapshot()
+            ownerSpki = snapshot.spkiPem
+            ownerKeyNotice = snapshot.message
+            ownerNeedsReenroll = snapshot.needsReenrollment
+        } catch (error: OwnerKeyReenrollmentRequired) {
+            ownerSpki = null
+            ownerKeyNotice = error.message
+            ownerNeedsReenroll = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshOwnerKey()
+    }
 
     val captureState by captureViewModel.uiState.collectAsState()
     val openApprovedTaskId by captureViewModel.openApprovedTaskId.collectAsState()
@@ -128,6 +151,23 @@ fun AuthenticatedOwnerFlow(
                 onTasks = { destination = AuthenticatedDestination.TaskList },
                 onCore = { destination = AuthenticatedDestination.CoreChat },
                 onSignOut = onSignOut,
+                ownerSpki = ownerSpki,
+                ownerKeyNotice = ownerKeyNotice,
+                onReenrollOwnerKey = if (ownerNeedsReenroll) {
+                    {
+                        val activity = context as? Activity
+                        if (activity != null) {
+                            try {
+                                DeviceOwnerSigner(activity).reenroll()
+                            } catch (_: Exception) {
+                                Unit
+                            }
+                        }
+                        refreshOwnerKey()
+                    }
+                } else {
+                    null
+                },
                 modifier = modifier
             )
         AuthenticatedDestination.CoreChat -> {

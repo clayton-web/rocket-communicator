@@ -14,6 +14,15 @@ val localProperties = Properties().apply {
     }
 }
 
+fun ownerTestMode(): Boolean {
+    val raw =
+        localProperties.getProperty("aicaa.ownerTestMode")
+            ?: providers.gradleProperty("aicaa.ownerTestMode").orNull
+            ?: System.getenv("OWNER_TEST_MODE")
+            ?: "false"
+    return raw.trim().equals("true", ignoreCase = true)
+}
+
 fun configProperty(name: String, default: String): String {
     val raw =
         localProperties.getProperty(name)
@@ -56,6 +65,8 @@ android {
             "OWNER_WORKSPACE_DOMAIN",
             "\"${configProperty("aicaa.ownerWorkspaceDomain", "")}\""
         )
+        // True only for the manual test-APK workflow. Every other build stays false.
+        buildConfigField("boolean", "OWNER_TEST_MODE", ownerTestMode().toString())
     }
 
     buildTypes {
@@ -91,6 +102,14 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        if (ownerTestMode()) {
+            variant.sources.manifests.addStaticManifestFile("src/ownerTest/AndroidManifest.xml")
         }
     }
 }

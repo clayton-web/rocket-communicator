@@ -101,13 +101,38 @@ aicaa://auth-callback
 
 ## Build / sideload
 
+Developer builds on a machine that already has the SDK:
+
 ```bash
 cd apps/android
 ./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint`.
+
+## Owner install
+
+The owner install does not use USB or ADB. The phone needs Android 12 or newer and a screen lock (PIN, pattern, or password). Do not grant notification access for this check.
+
+A collaborator runs the **Android owner test APK** workflow (`workflow_dispatch`). That run creates a throwaway signing key, builds a signed test APK with the local owner-key check enabled, and uploads `rocket-owner-test.apk` plus `fingerprints.txt` as the Actions artifact `android-owner-test-apk`. The artifact is kept for 7 days. This repository is public, so anyone who can open the workflow run can download the artifact. Each run mints a new signing certificate. Installing a later APK requires uninstalling the previous one, and the phone then creates a new Keystore key that has to be enrolled again.
+
+The workflow log is the source for both hashes. `fingerprints.txt` in the artifact repeats them. Compare what you compute with the log lines:
+
+- `apk-sha256`: SHA-256 of the APK file. This is the integrity check.
+- `cert-sha256`: SHA-256 of the APK signing certificate. The installer does not show this fingerprint.
+
+On the phone:
+
+1. Download the artifact from that workflow run and take out `rocket-owner-test.apk`.
+2. Compute the APK SHA-256 in a file manager or a hash app and confirm it matches `apk-sha256` in the workflow log.
+3. Allow installs from that one source only (the browser, or the file manager you used to open the APK) and install it.
+4. Open the app. This build does not sign in and does not use the network. It opens **Owner key check**. If the phone has no screen lock, set one and open the app again. Do not grant notification access.
+5. The screen shows the P-256 SPKI (`BEGIN PUBLIC KEY`), a **Copy public key** button, the SPKI SHA-256, and whether the key is StrongBox, hardware-backed, or software. Copy that PEM and register it as the enrolled owner key. There is no server enrollment button. The private key stays in the Android Keystore and is not shown.
+6. Tap **Test sign**. Android's own prompt accepts either a fingerprint or the screen lock (PIN, pattern, or password). The app does not ask for a separate PIN. The screen verifies the signature locally against that SPKI and low-S, then shows PASS or FAIL. The same prompt is what an approval uses after sign-in.
+7. A new fingerprint invalidates the key, and a key from an older build is not reused. The screen then says to create a new owner key. Tap **Create a new owner key**, copy the new public key, and enroll that one. The app does not replace the key by itself.
+8. After the check, turn the unknown-apps permission off again.
+
+The test build and the normal owner-approval flow generate the same key: P-256 (`secp256r1`), sign-only, SHA-256, StrongBox when the phone has it and the trusted execution environment otherwise. If StrongBox is requested and Android throws `StrongBoxUnavailableException` (including when it is wrapped), the app creates the key in the trusted execution environment instead. The screen reports the level Android records on that key. The key uses `setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or AUTH_DEVICE_CREDENTIAL)`, `setInvalidatedByBiometricEnrollment(true)`, and `setUnlockedDeviceRequired(true)`. The timeout `0` means every signature needs a fresh authentication. The prompt uses a different constant, `BiometricManager.Authenticators.BIOMETRIC_STRONG or DEVICE_CREDENTIAL`, with a `CryptoObject` around the signature. `initSign` runs before the prompt, and only the signature inside the success result is used. There is no negative button, because the screen lock is the other way to cancel or approve. If signing fails because a new fingerprint invalidated the key, the test screen shows **Create a new owner key**. The app requires Android 12. With no screen lock it stops and explains that a PIN, pattern, or password is required. The test APK drops the internet permission and turns cleartext off. Other builds keep both.
 
 ## Notes
 

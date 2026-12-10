@@ -1,40 +1,144 @@
 package com.aicommunication.assistant.owner
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 
 /**
  * Hardware-backed owner key. StrongBox when the device has it, otherwise the
- * default hardware-backed Keystore. The private key is not exportable.
- * Authentication is required on every use: biometric or device credential.
+ * trusted execution environment. The private key is not exportable.
+ * Every signature needs a fresh Android prompt: a strong biometric or the
+ * screen lock. There is no custom PIN and no authentication time window.
+ * A new fingerprint invalidates the key. The owner must create a new one.
  */
 object OwnerKeystore {
     const val ANDROID_KEYSTORE = "AndroidKeyStore"
     const val ALIAS = "rocket-s2-owner-p256"
-    private const val AUTHENTICATORS =
+    const val MIN_SDK = 31
+
+    /** Keystore key-spec bits. Do not pass these to BiometricPrompt. */
+    const val KEY_AUTHENTICATORS =
         KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+
+    /** Prompt bits. These are not the KeyProperties values. */
+    const val PROMPT_AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    const val PROMPT_TITLE = "Approve this action"
+    const val PROMPT_DESCRIPTION =
+        "Use your fingerprint or your screen lock. Each signature needs a fresh authentication."
+    const val REENROLL_MESSAGE =
+        "This owner key cannot be used. Create a new owner key and enroll that public key. " +
+            "The app will not replace it on its own."
+    const val NO_LOCK_MESSAGE =
+        "This phone has no screen lock. Set a PIN, pattern, or password, then open the app again."
+    const val OLD_DEVICE_MESSAGE =
+        "Android 12 or newer is required. This device cannot create an owner signing key."
 
     fun keySpec(strongBox: Boolean): KeyGenParameterSpec =
         KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setUserAuthenticationRequired(true)
-            .setUserAuthenticationParameters(0, AUTHENTICATORS)
-            .setInvalidatedByBiometricEnrollment(false)
+            .setUserAuthenticationParameters(0, KEY_AUTHENTICATORS)
+            .setInvalidatedByBiometricEnrollment(true)
             .setUnlockedDeviceRequired(true)
             .setIsStrongBoxBacked(strongBox)
             .build()
+
+    /** Android's prompt. Device credential is allowed, so there is no negative button. */
+    fun promptConfig(): OwnerPromptConfig = OwnerPromptConfig(
+        title = PROMPT_TITLE,
+        description = PROMPT_DESCRIPTION,
+        authenticators = PROMPT_AUTHENTICATORS,
+        usesNegativeButton = false
+    )
+
+    fun newPrompt(context: Context): BiometricPrompt {
+        val config = promptConfig()
+        check(!config.usesNegativeButton) {
+            "device credential prompt must not set a negative button"
+        }
+        return BiometricPrompt.Builder(context)
+            .setTitle(config.title)
+            .setDescription(config.description)
+            .setAllowedAuthenticators(config.authenticators)
+            .build()
+    }
+
+    fun boundCryptoObject(signature: Signature): BiometricPrompt.CryptoObject =
+        BiometricPrompt.CryptoObject(signature)
+
+    fun signingGate(sdkInt: Int, deviceSecure: Boolean): String? = when {
+        sdkInt < MIN_SDK -> OLD_DEVICE_MESSAGE
+        !deviceSecure -> NO_LOCK_MESSAGE
+        else -> null
+    }
+
+    /**
+     * A stored duration of 0 is the per-use timeout this build writes. -1 is the
+     * same per-operation meaning on some devices. Any positive duration is a
+     * time window and is not this key.
+     */
+    fun existingKeyDecision(
+        userAuthenticationRequired: Boolean,
+        userAuthenticationType: Int,
+        invalidatedByBiometricEnrollment: Boolean,
+        validityDurationSeconds: Int
+    ): String {
+        val perUse = validityDurationSeconds == 0 || validityDurationSeconds == -1
+        val current = userAuthenticationRequired &&
+            userAuthenticationType == KEY_AUTHENTICATORS &&
+            invalidatedByBiometricEnrollment &&
+            perUse
+        return if (current) PROVISION_USE else PROVISION_REENROLL
+    }
+
+    fun isStrongBoxUnavailable(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is StrongBoxUnavailableException) return true
+            current = current.cause
+        }
+        return false
+    }
+
+    /** A failed StrongBox request falls back to TEE. A TEE failure does not. */
+    fun shouldFallBackFromStrongBox(requestedStrongBox: Boolean, error: Throwable): Boolean =
+        requestedStrongBox && isStrongBoxUnavailable(error)
+
+    fun isPermanentInvalidation(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is KeyPermanentlyInvalidatedException) return true
+            current = current.cause
+        }
+        return false
+    }
+
+    fun userVisibleKeyError(error: Throwable): String = when {
+        error is OwnerKeyReenrollmentRequired -> error.message ?: REENROLL_MESSAGE
+        isPermanentInvalidation(error) -> REENROLL_MESSAGE
+        else -> error.message ?: "Owner key is not available."
+    }
 
     fun assertNonExportableKeystoreKey(key: PrivateKey) {
         val keystoreKey = key.javaClass.name.contains("AndroidKeyStore")
@@ -48,6 +152,7 @@ object OwnerKeystore {
     const val PROVISION_USE = "use"
     const val PROVISION_CREATE = "create"
     const val PROVISION_REMOVED = "removed"
+    const val PROVISION_REENROLL = "reenroll"
 
     /** A deleted key is not recreated. First creation is the only generate path. */
     fun provisionDecision(provisioned: Boolean, aliasPresent: Boolean): String = when {
@@ -67,6 +172,15 @@ internal fun <S> beginBoundSignature(signature: S, initSign: (S) -> Unit): S {
     return signature
 }
 
+data class OwnerPromptConfig(
+    val title: String,
+    val description: String,
+    val authenticators: Int,
+    val usesNegativeButton: Boolean
+)
+
+class OwnerKeyReenrollmentRequired(message: String) : IllegalStateException(message)
+
 internal fun <S> completeBoundSignature(
     authorized: S?,
     payload: ByteArray,
@@ -79,6 +193,73 @@ internal fun <S> completeBoundSignature(
 }
 
 class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
+    /** SPKI of the owner certificate. Creating or reading it does not require biometric auth. */
+    fun publicSpkiPem(): String = spkiPem(spkiDer())
+
+    fun spkiSha256(): String = sha256Hex(spkiDer())
+
+    fun keyBacking(): String {
+        ensureKey()
+        return backingOf(privateKey())
+    }
+
+    internal fun loadSnapshot(): OwnerKeySnapshot {
+        val locked = OwnerKeyReport.screenLockMissing(activity)
+        val gate = OwnerKeystore.signingGate(Build.VERSION.SDK_INT, deviceSecure = !locked)
+        if (gate != null) {
+            return OwnerKeySnapshot(screenLockMissing = locked, message = gate)
+        }
+        return try {
+            ensureKey()
+            OwnerKeySnapshot(
+                spkiPem = publicSpkiPem(),
+                spkiSha256 = spkiSha256(),
+                backing = keyBacking()
+            )
+        } catch (error: OwnerKeyReenrollmentRequired) {
+            OwnerKeySnapshot(needsReenrollment = true, message = error.message)
+        } catch (error: Exception) {
+            if (OwnerKeystore.isPermanentInvalidation(error)) {
+                OwnerKeySnapshot(
+                    needsReenrollment = true,
+                    message = OwnerKeystore.REENROLL_MESSAGE
+                )
+            } else {
+                OwnerKeySnapshot(message = error.message ?: "Owner key is not available.")
+            }
+        }
+    }
+
+    /** Deletes the current key and creates a new one. Only the owner button calls this. */
+    fun reenroll() {
+        val locked = OwnerKeyReport.screenLockMissing(activity)
+        val gate = OwnerKeystore.signingGate(Build.VERSION.SDK_INT, deviceSecure = !locked)
+        if (gate != null) throw IllegalStateException(gate)
+        val prefs = prefs()
+        prefs.edit().putBoolean(REENROLL_PENDING, true).putBoolean(PROVISIONED, false).apply()
+        val keyStore = keyStore()
+        if (keyStore.containsAlias(OwnerKeystore.ALIAS)) {
+            keyStore.deleteEntry(OwnerKeystore.ALIAS)
+        }
+        generateKey()
+    }
+
+    fun verifyLocal(payload: ByteArray, signature: ByteArray): Boolean {
+        if (!P256LowS.isLowS(signature)) return false
+        val certificate = keyStore().getCertificate(OwnerKeystore.ALIAS) ?: return false
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(certificate.publicKey)
+        verifier.update(payload)
+        return verifier.verify(signature)
+    }
+
+    private fun spkiDer(): ByteArray {
+        ensureKey()
+        val certificate = keyStore().getCertificate(OwnerKeystore.ALIAS)
+            ?: throw IllegalStateException("owner signing certificate is missing")
+        return certificate.publicKey.encoded
+    }
+
     override fun sign(
         payload: ByteArray,
         onSigned: (ByteArray) -> Unit,
@@ -92,15 +273,8 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
             beginBoundSignature(signature) { operation ->
                 operation.initSign(privateKey)
             }
-            val prompt = BiometricPrompt.Builder(activity)
-                .setTitle("Approve this action")
-                .setDescription("Sign only the action shown on this screen.")
-                .setAllowedAuthenticators(
-                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-                )
-                .build()
-            prompt.authenticate(
-                BiometricPrompt.CryptoObject(signature),
+            OwnerKeystore.newPrompt(activity).authenticate(
+                OwnerKeystore.boundCryptoObject(signature),
                 CancellationSignal(),
                 activity.mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
@@ -120,7 +294,7 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
                                 )
                             onSigned(normalized)
                         } catch (error: Exception) {
-                            onError(error.message ?: "Owner signature failed.")
+                            onError(OwnerKeystore.userVisibleKeyError(error))
                         }
                     }
 
@@ -130,12 +304,15 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
                 }
             )
         } catch (error: Exception) {
-            onError(error.message ?: "Owner key is not available.")
+            onError(OwnerKeystore.userVisibleKeyError(error))
         }
     }
 
     private fun ensureKey() {
-        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val locked = OwnerKeyReport.screenLockMissing(activity)
+        val gate = OwnerKeystore.signingGate(Build.VERSION.SDK_INT, deviceSecure = !locked)
+        if (gate != null) throw IllegalStateException(gate)
+        val prefs = prefs()
         val keyStore = keyStore()
         val present = keyStore.containsAlias(OwnerKeystore.ALIAS)
         when (OwnerKeystore.provisionDecision(prefs.getBoolean(PROVISIONED, false), present)) {
@@ -143,24 +320,69 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
                 throw IllegalStateException(
                     "owner signing key was removed and will not be recreated"
                 )
-            OwnerKeystore.PROVISION_USE -> return
-            else -> Unit
+            OwnerKeystore.PROVISION_USE -> {
+                if (inspectExisting() == OwnerKeystore.PROVISION_REENROLL) {
+                    throw OwnerKeyReenrollmentRequired(OwnerKeystore.REENROLL_MESSAGE)
+                }
+                return
+            }
+            else -> {
+                if (prefs.getBoolean(REENROLL_PENDING, false)) {
+                    throw OwnerKeyReenrollmentRequired(OwnerKeystore.REENROLL_MESSAGE)
+                }
+            }
         }
+        generateKey()
+    }
+
+    private fun inspectExisting(): String = try {
+        val key = privateKey()
+        val factory = KeyFactory.getInstance(key.algorithm, OwnerKeystore.ANDROID_KEYSTORE)
+        val info = factory.getKeySpec(key, KeyInfo::class.java)
+        OwnerKeystore.existingKeyDecision(
+            info.isUserAuthenticationRequired,
+            info.userAuthenticationType,
+            info.isInvalidatedByBiometricEnrollment,
+            info.userAuthenticationValidityDurationSeconds
+        )
+    } catch (error: Exception) {
+        if (OwnerKeystore.isPermanentInvalidation(error)) {
+            OwnerKeystore.PROVISION_REENROLL
+        } else {
+            throw error
+        }
+    }
+
+    private fun generateKey() {
+        val wantStrongBox = activity.packageManager.hasSystemFeature(
+            PackageManager.FEATURE_STRONGBOX_KEYSTORE
+        )
+        try {
+            generateKeyPair(wantStrongBox)
+        } catch (error: Exception) {
+            if (!OwnerKeystore.shouldFallBackFromStrongBox(wantStrongBox, error)) throw error
+            generateKeyPair(false)
+        }
+        prefs().edit()
+            .putBoolean(PROVISIONED, true)
+            .putBoolean(REENROLL_PENDING, false)
+            .apply()
+    }
+
+    private fun generateKeyPair(strongBox: Boolean) {
         val generator = KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_EC,
             OwnerKeystore.ANDROID_KEYSTORE
         )
-        val strongBox = activity.packageManager.hasSystemFeature(
-            PackageManager.FEATURE_STRONGBOX_KEYSTORE
-        )
-        try {
-            generator.initialize(OwnerKeystore.keySpec(strongBox))
-            generator.generateKeyPair()
-        } catch (_: StrongBoxUnavailableException) {
-            generator.initialize(OwnerKeystore.keySpec(false))
-            generator.generateKeyPair()
-        }
-        prefs.edit().putBoolean(PROVISIONED, true).apply()
+        generator.initialize(OwnerKeystore.keySpec(strongBox))
+        generator.generateKeyPair()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun backingOf(key: PrivateKey): String {
+        val factory = KeyFactory.getInstance(key.algorithm, OwnerKeystore.ANDROID_KEYSTORE)
+        val info = factory.getKeySpec(key, KeyInfo::class.java)
+        return OwnerKeyReport.backingLabel(info.securityLevel, info.isInsideSecureHardware)
     }
 
     private fun privateKey(): PrivateKey {
@@ -174,8 +396,49 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
     private fun keyStore(): KeyStore =
         KeyStore.getInstance(OwnerKeystore.ANDROID_KEYSTORE).apply { load(null) }
 
+    private fun prefs() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     private companion object {
         const val PREFS = "s2_owner_key"
         const val PROVISIONED = "provisioned"
+        const val REENROLL_PENDING = "reenroll_pending"
     }
+}
+
+internal data class OwnerKeySnapshot(
+    val spkiPem: String? = null,
+    val spkiSha256: String? = null,
+    val backing: String? = null,
+    val screenLockMissing: Boolean = false,
+    val needsReenrollment: Boolean = false,
+    val message: String? = null
+)
+
+internal object OwnerKeyReport {
+    val testPayload: ByteArray = "S2-OWNER-TEST\n".encodeToByteArray()
+
+    fun screenLockMissing(context: Context): Boolean {
+        val manager = context.getSystemService(KeyguardManager::class.java) ?: return true
+        return !manager.isDeviceSecure
+    }
+
+    fun backingLabel(securityLevel: Int, insideSecureHardware: Boolean): String {
+        val level = when (securityLevel) {
+            KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox"
+            KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "hardware-backed"
+            KeyProperties.SECURITY_LEVEL_SOFTWARE -> "software"
+            else -> "unknown"
+        }
+        val hardware = if (insideSecureHardware) {
+            "inside secure hardware"
+        } else {
+            "not inside secure hardware"
+        }
+        return "$level; $hardware"
+    }
+}
+
+internal fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.joinToString("") { byte -> "%02x".format(byte) }
 }

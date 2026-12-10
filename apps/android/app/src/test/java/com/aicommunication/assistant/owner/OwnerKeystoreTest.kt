@@ -1,13 +1,22 @@
 package com.aicommunication.assistant.owner
 
 import android.app.Application
+import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricManager
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import androidx.test.core.app.ApplicationProvider
+import java.security.Signature
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -20,20 +29,124 @@ class OwnerKeystoreTest {
         assertEquals(KeyProperties.PURPOSE_SIGN, spec.purposes)
         assertTrue(spec.isUserAuthenticationRequired)
         assertEquals(0, spec.userAuthenticationValidityDurationSeconds)
+        assertEquals(OwnerKeystore.KEY_AUTHENTICATORS, spec.userAuthenticationType)
         assertEquals(
             KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
             spec.userAuthenticationType
         )
+        assertTrue(spec.userAuthenticationType != OwnerKeystore.PROMPT_AUTHENTICATORS)
         assertTrue(spec.isStrongBoxBacked)
         assertTrue(spec.isUnlockedDeviceRequired)
-        assertFalse(spec.isInvalidatedByBiometricEnrollment)
+        assertTrue(spec.isInvalidatedByBiometricEnrollment)
         assertTrue(KeyProperties.DIGEST_SHA256 in spec.digests)
         assertEquals(0, spec.encryptionPaddings.size)
     }
 
     @Test
+    fun prompt_usesCryptoObjectAndDeviceCredentialWithoutANegativeButton() {
+        val signature = Signature.getInstance("SHA256withECDSA")
+        val crypto = OwnerKeystore.boundCryptoObject(signature)
+        assertSame(signature, crypto.signature)
+        val prompt = OwnerKeystore.promptConfig()
+        val expected = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        assertEquals(expected, OwnerKeystore.PROMPT_AUTHENTICATORS)
+        assertEquals(OwnerKeystore.PROMPT_AUTHENTICATORS, prompt.authenticators)
+        assertTrue(prompt.authenticators != OwnerKeystore.KEY_AUTHENTICATORS)
+        assertEquals(OwnerKeystore.PROMPT_TITLE, prompt.title)
+        assertFalse(prompt.usesNegativeButton)
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val built = OwnerKeystore.newPrompt(context)
+        assertEquals(OwnerKeystore.PROMPT_AUTHENTICATORS, built.allowedAuthenticators)
+        assertTrue(built.negativeButtonText.isNullOrBlank())
+    }
+
+    @Test
+    fun signingGate_failsClosedWithoutALockOrBelowAndroid12() {
+        assertEquals(OwnerKeystore.OLD_DEVICE_MESSAGE, OwnerKeystore.signingGate(30, true))
+        assertEquals(OwnerKeystore.NO_LOCK_MESSAGE, OwnerKeystore.signingGate(31, false))
+        assertNull(OwnerKeystore.signingGate(31, true))
+        assertEquals(31, OwnerKeystore.MIN_SDK)
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        assertTrue(OwnerKeyReport.screenLockMissing(context))
+        val manager = context.getSystemService(KeyguardManager::class.java)
+        shadowOf(manager).setIsDeviceSecure(true)
+        assertFalse(OwnerKeyReport.screenLockMissing(context))
+    }
+
+    @Test
+    fun oldOrInvalidatedKey_requiresExplicitReenrollment() {
+        val authenticators = OwnerKeystore.KEY_AUTHENTICATORS
+        assertEquals(
+            OwnerKeystore.PROVISION_USE,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = authenticators,
+                invalidatedByBiometricEnrollment = true,
+                validityDurationSeconds = 0
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_USE,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = authenticators,
+                invalidatedByBiometricEnrollment = true,
+                validityDurationSeconds = -1
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_REENROLL,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = authenticators,
+                invalidatedByBiometricEnrollment = false,
+                validityDurationSeconds = 0
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_REENROLL,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = KeyProperties.AUTH_BIOMETRIC_STRONG,
+                invalidatedByBiometricEnrollment = true,
+                validityDurationSeconds = 0
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_REENROLL,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = authenticators,
+                invalidatedByBiometricEnrollment = true,
+                validityDurationSeconds = 30
+            )
+        )
+        val invalidated = KeyPermanentlyInvalidatedException("fingerprint changed")
+        assertTrue(OwnerKeystore.isPermanentInvalidation(RuntimeException(invalidated)))
+        assertFalse(OwnerKeystore.isPermanentInvalidation(IllegalStateException("missing")))
+        assertEquals(
+            OwnerKeystore.REENROLL_MESSAGE,
+            OwnerKeystore.userVisibleKeyError(invalidated)
+        )
+    }
+
+    @Test
     fun keySpec_canFallBackWhenStrongBoxIsUnavailable() {
         assertFalse(OwnerKeystore.keySpec(strongBox = false).isStrongBoxBacked)
+        val direct = StrongBoxUnavailableException("strongbox missing")
+        val wrapped = java.security.ProviderException("Failed to generate key pair", direct)
+        assertTrue(OwnerKeystore.shouldFallBackFromStrongBox(true, direct))
+        assertTrue(OwnerKeystore.shouldFallBackFromStrongBox(true, wrapped))
+        assertFalse(OwnerKeystore.shouldFallBackFromStrongBox(false, direct))
+        assertFalse(OwnerKeystore.shouldFallBackFromStrongBox(true, IllegalStateException("other")))
+        assertEquals(
+            "hardware-backed; inside secure hardware",
+            OwnerKeyReport.backingLabel(
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+                insideSecureHardware = true
+            )
+        )
     }
 
     @Test

@@ -7,6 +7,17 @@
     <string name="sign_out_button">Sign out</string>
     <string name="authenticated_shell_title">Owner shell</string>
     <string name="authenticated_shell_subtitle">Capture first. Organize and assign when you are ready.</string>
+    <string name="owner_spki_label">Owner signing public key</string>
+    <string name="owner_spki_missing">Owner signing key is not available on this device.</string>
+    <string name="owner_spki_copy">Copy public key</string>
+    <string name="owner_spki_sha256">SPKI SHA-256: %1$s</string>
+    <string name="owner_key_check_title">Owner key check</string>
+    <string name="owner_key_check_body">This build does not sign in and does not use the network. Copy the public key for enrollment, then test a signature on this phone.</string>
+    <string name="owner_key_backing">Key storage: %1$s</string>
+    <string name="owner_key_test_sign">Test sign</string>
+    <string name="owner_key_reenroll">Create a new owner key</string>
+    <string name="owner_approval_credential">Confirm with your fingerprint or your screen lock.</string>
+    <string name="owner_key_no_screen_lock">This phone has no screen lock. Set a PIN, pattern, or password, then open the app again. The owner key cannot be created without one.</string>
     <string name="capture_entry">Capture</string>
     <string name="gmail_entry">Gmail</string>
     <string name="messages_entry">Messages</string>

@@ -173,14 +173,18 @@ function signOwner(
   return { payload, signature: signature.toString('base64') };
 }
 
-async function assertExecuteReachesNothing(session: AdapterSession): Promise<void> {
+async function assertExecuteReachesNothing(
+  session: AdapterSession,
+  issuedNames: readonly string[],
+): Promise<void> {
   const fixture = path.join(session.runDir, 'fixture.log');
   const before = readFileSync(fixture, 'utf8');
   expect(before.includes('"kind":"effect"')).toBe(false);
   const executed = await session.execute();
-  expect(executed.reason).toBe('refused');
+  expect(executed.reason === 'no-ticket' || executed.reason === 'not-armed').toBe(true);
   expect(executed.effects).toBe(0);
   expect(readFileSync(fixture, 'utf8')).toBe(before);
+  expect(readdirSync(path.join(session.runDir, 'issued')).sort()).toEqual([...issuedNames].sort());
 }
 
 async function remember(
@@ -251,7 +255,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       const replayed = await session.authorize(second);
       expect(replayed.decision).not.toBe('issued');
       expect(replayed.reason).toBe('already-issued');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, [`${session.prepared.id}.${nonce}`]);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -269,7 +273,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       const signed = signOwner(keys, session.prepared, { digest: 'b'.repeat(64) });
       const denied = await session.authorize(signed);
       expect(denied.reason).toBe('digest-mismatch');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, []);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -284,7 +288,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, expiredKeys);
       const signed = signOwner(expiredKeys, session.prepared, { expiresAt: Date.now() - 5_000 });
       expect((await session.authorize(signed)).reason).toBe('expired');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, []);
     });
     expect(expired.effects).toBe(0);
     const expiredRows = await remember(expired, expiredKeys);
@@ -300,7 +304,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
         expiresAt: Date.now() + ACTION_TTL_MS + 10_000,
       });
       expect((await session.authorize(signed)).reason).toBe('ttl-exceeds-cap');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, []);
     });
     expect(capped.effects).toBe(0);
     const cappedRows = await remember(capped, capKeys);
@@ -317,7 +321,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, keys);
       const signed = signOwner(other, session.prepared);
       expect((await session.authorize(signed)).reason).toBe('wrong-key');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, []);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -332,7 +336,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared, { highS: true });
       expect((await session.authorize(signed)).reason).toBe('bad-signature');
-      await assertExecuteReachesNothing(session);
+      await assertExecuteReachesNothing(session, []);
     });
     expect(result.effects).toBe(0);
     const { rows } = await remember(result, keys);
@@ -351,6 +355,9 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
       const before = readFileSync(approvalPath, 'utf8');
       const issuedBefore = readdirSync(path.join(session.runDir, 'issued'));
       const planted = await session.plantExecutorCommand();
+      const followUp = await session.status();
+      expect(followUp.reason).toBe('ready');
+      expect(followUp.issued).toBe('1');
       expect(planted.ignored).toBe('1');
       expect(planted.reason).toBe('planted');
       const plantedPath = path.join(session.runDir, 'control', 'adapter-cmd.json');

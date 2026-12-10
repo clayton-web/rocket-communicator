@@ -31,6 +31,11 @@ fun OwnerApprovalScreen(
             color = AicaaColors.ink,
             modifier = Modifier.testTag("owner_approval_title")
         )
+        Text(
+            text = stringResource(R.string.owner_approval_credential),
+            color = AicaaColors.muted,
+            modifier = Modifier.testTag("owner_approval_credential")
+        )
         ApprovalLine(
             "owner_approval_method",
             stringResource(R.string.owner_approval_method),

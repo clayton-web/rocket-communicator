@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -32,6 +35,9 @@ fun AuthenticatedShellScreen(
     onTasks: () -> Unit,
     onCore: () -> Unit = {},
     onSignOut: () -> Unit,
+    ownerSpki: String? = null,
+    ownerKeyNotice: String? = null,
+    onReenrollOwnerKey: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val display =
@@ -43,6 +49,7 @@ fun AuthenticatedShellScreen(
         modifier
             .fillMaxSize()
             .background(AicaaColors.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 48.dp)
             .testTag("authenticated_shell"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -69,6 +76,37 @@ fun AuthenticatedShellScreen(
             color = AicaaColors.info,
             modifier = Modifier.testTag("authenticated_identity")
         )
+        Text(
+            text = stringResource(R.string.owner_spki_label),
+            style = AicaaTextStyles.body,
+            color = AicaaColors.ink
+        )
+        SelectionContainer {
+            Text(
+                text = ownerSpki ?: stringResource(R.string.owner_spki_missing),
+                fontSize = 12.sp,
+                color = AicaaColors.muted,
+                modifier = Modifier.testTag("owner_spki")
+            )
+        }
+        ownerKeyNotice?.let { notice ->
+            Text(
+                text = notice,
+                color = AicaaColors.ink,
+                modifier = Modifier.testTag("owner_key_notice")
+            )
+        }
+        if (onReenrollOwnerKey != null) {
+            AicaaFilledButton(
+                onClick = onReenrollOwnerKey,
+                enabled = !signingOut,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("owner_key_reenroll")
+            ) {
+                Text(text = stringResource(R.string.owner_key_reenroll))
+            }
+        }
         AicaaFilledButton(
             onClick = onCapture,
             enabled = !signingOut,

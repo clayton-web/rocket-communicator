@@ -46,6 +46,9 @@ class OwnerApprovalScreenTest {
             }
         }
         composeRule.onNodeWithTag("owner_approval").assertIsDisplayed()
+        composeRule.onNodeWithTag("owner_approval_credential").assertIsDisplayed()
+        composeRule.onNodeWithText("Confirm with your fingerprint or your screen lock.")
+            .assertIsDisplayed()
         composeRule.onNodeWithText("Method POST").assertIsDisplayed()
         composeRule.onNodeWithText("Origin https://10.88.1.1:8443").assertIsDisplayed()
         composeRule.onNodeWithText("Path /submit").assertIsDisplayed()

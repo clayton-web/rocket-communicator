@@ -148,6 +148,7 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
     ],
     {
       encoding: 'utf8',
+      timeout: 60_000,
       env: childEnv({
         S2_PLAYWRIGHT_ENTRY: playwrightEntry,
         S2_CHROME_EXECUTABLE: chromeExecutable,
@@ -1053,51 +1054,64 @@ function runAdapter(): Finished {
       continue;
     }
     const ack: Record<string, string | number> = { seq: cmd.seq ?? 0, op: cmd.op ?? '' };
-    if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
-      writeFileSync(
-        path.join(runDir, 'staged-approval.json'),
-        JSON.stringify({ payload: cmd.payload, signature: cmd.signature }),
-        { mode: 0o644 },
-      );
-      chmodSync(path.join(runDir, 'staged-approval.json'), 0o644);
-      const installed = role('install-approval', OWNER_UID, prepared.id);
-      reasons.push(installed.decision);
-      const auth = authorize(prepared.id);
-      reasons.push(auth.reason ?? auth.decision);
-      ack.decision = auth.decision;
-      ack.reason = auth.reason ?? '';
-      if (auth.decision === 'issued') {
-        issued = true;
-        ack.issued = '1';
+    try {
+      if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
+        writeFileSync(
+          path.join(runDir, 'staged-approval.json'),
+          JSON.stringify({ payload: cmd.payload, signature: cmd.signature }),
+          { mode: 0o644 },
+        );
+        chmodSync(path.join(runDir, 'staged-approval.json'), 0o644);
+        const installed = role('install-approval', OWNER_UID, prepared.id);
+        reasons.push(installed.decision);
+        const auth = authorize(prepared.id);
+        reasons.push(auth.reason ?? auth.decision);
+        ack.decision = auth.decision;
+        ack.reason = auth.reason ?? '';
+        if (auth.decision === 'issued') {
+          issued = true;
+          ack.issued = '1';
+        } else {
+          blocked = true;
+          denial = auth.reason && /^[a-z0-9-]{1,64}$/.test(auth.reason) ? auth.reason : 'denied';
+          ack.issued = '0';
+        }
+      } else if (cmd.op === 'execute') {
+        if (!issued || blocked) {
+          // A denial leaves no usable ticket. Force still reaches the gate, which refuses it.
+          const forced = driver('dispatch', issued ? 'wrong-nonce' : 'force');
+          reasons.push(forced.reason);
+          const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+          ack.reason = forced.reason;
+          ack.effects = effects.length;
+        } else {
+          const dispatched = driver('dispatch', 'normal');
+          reasons.push(dispatched.reason);
+          const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+          sent = dispatched.reason === 'sent';
+          claim = effects[0]?.bodySha256 ?? null;
+          ack.reason = dispatched.reason;
+          ack.effects = effects.length;
+        }
+      } else if (cmd.op === 'status') {
+        ack.issued = issued ? '1' : '0';
+        ack.reason = blocked ? denial : 'ready';
+      } else if (cmd.op === 'plant-executor-cmd') {
+        const planted = driver('plant-adapter-cmd');
+        ack.reason = planted.reason;
+        ack.ignored = '1';
+      } else if (cmd.op === 'finish') {
+        if (blocked) writeStop(path.join(runDir, 'verdict'), denial);
+        ack.ok = '1';
+        writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
+        break;
       } else {
-        blocked = true;
-        denial = auth.reason && /^[a-z0-9-]{1,64}$/.test(auth.reason) ? auth.reason : 'denied';
-        ack.issued = '0';
+        ack.reason = 'unknown';
       }
-    } else if (cmd.op === 'execute') {
-      if (!issued || blocked) {
-        ack.reason = 'refused';
-        ack.effects = 0;
-      } else {
-        const dispatched = driver('dispatch', 'normal');
-        reasons.push(dispatched.reason);
-        const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
-        sent = dispatched.reason === 'sent';
-        claim = effects[0]?.bodySha256 ?? null;
-        ack.reason = dispatched.reason;
-        ack.effects = effects.length;
-      }
-    } else if (cmd.op === 'plant-executor-cmd') {
-      const planted = driver('plant-adapter-cmd');
-      ack.reason = planted.reason;
-      ack.ignored = '1';
-    } else if (cmd.op === 'finish') {
-      if (blocked) writeStop(path.join(runDir, 'verdict'), denial);
-      ack.ok = '1';
-      writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
-      break;
-    } else {
-      ack.reason = 'unknown';
+    } catch (error) {
+      ack.reason = 'driver-failed';
+      ack.effects = 0;
+      reasons.push(error instanceof Error ? error.message.slice(0, 200) : 'driver-failed');
     }
     writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
   }

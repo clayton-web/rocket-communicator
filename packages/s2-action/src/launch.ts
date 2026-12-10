@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { actionDigestFromHashes, hostFromUrl } from './binding.js';
 import { sleepMs } from './sleep.js';
 import { stopFile } from './stop.js';
 
@@ -49,7 +50,46 @@ export interface AdapterSession {
   execute(): Promise<AdapterAck>;
   /** Ask the executor to drop a command where it can write. The host channel ignores it. */
   plantExecutorCommand(): Promise<AdapterAck>;
+  /** Another host round trip. It does not read files the executor can write. */
+  status(): Promise<AdapterAck>;
   finish(): Promise<void>;
+}
+
+const PREPARED_ID = /^[0-9a-f]{16}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** Refuse a prepared record whose id or digest is the wrong shape, or whose digest does not match the published hashes. */
+export function validatePrepared(prepared: AdapterPrepared): void {
+  if (!PREPARED_ID.test(prepared.id)) {
+    throw new Error('prepared action id is not 16 hex characters');
+  }
+  const hashes: Array<[string, string]> = [
+    ['digest', prepared.digest],
+    ['bodySha256', prepared.bodySha256],
+    ['cookieSha256', prepared.cookieSha256],
+  ];
+  for (const [name, value] of hashes) {
+    if (!SHA256_HEX.test(value)) {
+      throw new Error(`prepared ${name} is not a sha256 hex digest`);
+    }
+  }
+  let host = '';
+  try {
+    host = hostFromUrl(prepared.url);
+  } catch {
+    throw new Error('prepared url is not absolute');
+  }
+  const recomputed = actionDigestFromHashes({
+    method: prepared.method,
+    url: prepared.url,
+    host,
+    bodySha256: prepared.bodySha256,
+    contentType: prepared.contentType,
+    cookieSha256: prepared.cookieSha256,
+  });
+  if (recomputed !== prepared.digest) {
+    throw new Error('prepared digest does not match the published hashes');
+  }
 }
 
 export interface LaunchResult {
@@ -241,8 +281,13 @@ export async function withAdapterRun(
     const prepared = JSON.parse(
       await pollText(path.join(runDir, 'verdict', 'prepared.json'), 90_000),
     ) as AdapterPrepared;
+    validatePrepared(prepared);
     let seq = 0;
-    const rpc = async (op: string, extra: Record<string, string> = {}): Promise<AdapterAck> => {
+    const rpc = async (
+      op: string,
+      extra: Record<string, string> = {},
+      timeoutMs = 90_000,
+    ): Promise<AdapterAck> => {
       seq += 1;
       const current = seq;
       const cmd = path.join(runDir, 'verdict', 'adapter-cmd.json');
@@ -250,7 +295,7 @@ export async function withAdapterRun(
       writeFileSync(tmp, JSON.stringify({ seq: current, op, ...extra }), { mode: 0o600 });
       renameSync(tmp, cmd);
       const ack = JSON.parse(
-        await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), 90_000, (text) => {
+        await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), timeoutMs, (text) => {
           try {
             return (JSON.parse(text) as AdapterAck).seq === current;
           } catch {
@@ -268,16 +313,23 @@ export async function withAdapterRun(
         rpc('authorize', { payload: approval.payload, signature: approval.signature }),
       execute: () => rpc('execute'),
       plantExecutorCommand: () => rpc('plant-executor-cmd'),
+      status: () => rpc('status'),
       finish: async () => {
         if (finished) return;
         finished = true;
-        await rpc('finish');
+        await rpc('finish', {}, 20_000);
       },
     };
     try {
       await fn(session);
     } finally {
-      if (!finished) await session.finish();
+      if (!finished) {
+        try {
+          await session.finish();
+        } catch {
+          child.kill('SIGKILL');
+        }
+      }
     }
   } catch (error) {
     child.kill('SIGKILL');
