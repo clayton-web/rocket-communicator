@@ -10,11 +10,23 @@ vi.mock('@/lib/core/turn-service', () => ({
   confirmTurn: vi.fn(async () => ({ conflict: true })),
 }));
 
+vi.mock('@/lib/core/s2-owner-gate', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/core/s2-owner-gate')>(
+    '@/lib/core/s2-owner-gate',
+  );
+  return {
+    ...actual,
+    decideDeliveredOwnerApproval: vi.fn(actual.decideDeliveredOwnerApproval),
+  };
+});
+
 import { requireOwnerSession } from '@/lib/auth/require-owner';
 import { POST as confirm } from '@/app/api/v1/core/confirm/route';
+import { confirmTurn } from '@/lib/core/turn-service';
 import { approvalPayload } from '../../../../packages/s2-action/src/owner-crypto.js';
 import { flipEcdsaS, normalizeLowS } from '../../../../packages/s2-action/src/owner-signature.js';
 import {
+  decideDeliveredOwnerApproval,
   decideSyntheticOwnerApproval,
   enrollSyntheticOwnerKey,
   resetSyntheticOwnerEnrollment,
@@ -228,9 +240,41 @@ describe('confirm route owner signature', () => {
     ).toBe('bad-signature');
   });
 
-  it('still accepts a confirm body that has no owner signature fields', async () => {
+  it('rejects a confirm with no owner signature before confirmTurn', async () => {
+    vi.mocked(confirmTurn).mockClear();
     const result = await post({ approvalId: 'cap_test', actionHash: 'hash' });
+    expect(result.status).toBe(403);
+    expect(result.message).toContain('Owner signature is required');
+    expect(confirmTurn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a partial owner signature', async () => {
+    vi.mocked(confirmTurn).mockClear();
+    const result = await post({
+      approvalId: 'cap_test',
+      actionHash: 'hash',
+      s2ActionId: actionId,
+    });
+    expect(result.status).toBe(400);
+    expect(result.message).toContain('required together');
+    expect(confirmTurn).not.toHaveBeenCalled();
+  });
+
+  it('still calls confirmTurn when the production owner check passes', async () => {
+    vi.mocked(decideDeliveredOwnerApproval).mockReturnValueOnce({ ok: true });
+    vi.mocked(confirmTurn).mockClear();
+    const result = await post({
+      approvalId: 'cap_test',
+      actionHash: 'hash',
+      s2ActionId: actionId,
+      ownerPayload: 'S2-OWNER-V2\n',
+      ownerSignature: 'c2ln',
+    });
     expect(result.status).toBe(409);
     expect(result.message).toBe('Approval was not confirmed.');
+    expect(confirmTurn).toHaveBeenCalledWith(
+      { organizationId: owner.organizationId, actorId: owner.ownerId },
+      { approvalId: 'cap_test', actionHash: 'hash' },
+    );
   });
 });
