@@ -7,11 +7,9 @@ import {
   cancelTicket,
   consumeTicket,
   decide,
+  evaluateOwnerApproval,
   isActionId,
   issueTicket,
-  parseApprovalPayload,
-  sha256,
-  verifyApproval,
   type Ticket,
 } from '@aicaa/s2-action';
 import type { HttpEffect } from './action.js';
@@ -159,8 +157,7 @@ export function createMemoryS2Gate(input: {
 }): S2ActionPort {
   const tickets = new Map<string, Ticket>();
   const stored = new Map<string, Stored>();
-  const usedSignatures = new Set<string>();
-  const usedNonces = new Set<string>();
+  const usedReplayKeys = new Set<string>();
 
   return {
     prepare(effect, now) {
@@ -198,32 +195,33 @@ export function createMemoryS2Gate(input: {
 
     authorize(id, approval, now) {
       const record = stored.get(id);
-      if (!record || record.status !== 'prepared') return fail('no-ticket');
-      if (!clock(now) || record.expiresAt <= now) return fail('expired');
-      const claims = parseApprovalPayload(approval.payload);
-      if (!claims) return fail('approval');
+      if (!record) return fail('no-ticket');
+      if (!clock(now)) return fail('clock');
+      if (record.expiresAt <= now) return fail('expired');
+      const decision = evaluateOwnerApproval({
+        publicKeyPem: input.publicKeyPem,
+        payload: approval.payload,
+        signature: Buffer.from(approval.signature),
+        actionId: record.id,
+        expectedDigest: record.digest,
+        now,
+        ttlMs: ACTION_TTL_MS,
+        usedReplayKeys,
+      });
+      if (!decision.ok) {
+        if (decision.reason === 'replay') return fail('reused-approval');
+        if (decision.reason === 'expired') return fail('expired');
+        return fail('approval');
+      }
       if (
-        claims.id !== record.id ||
-        claims.digest !== record.digest ||
-        claims.expiresAt !== record.expiresAt ||
-        claims.cost !== '0' ||
-        claims.approvalNonce.length > 128
+        decision.claims.expiresAt !== record.expiresAt ||
+        decision.claims.cost !== '0' ||
+        decision.claims.approvalNonce.length > 128
       ) {
         return fail('approval');
       }
-      if (usedNonces.has(claims.approvalNonce)) return fail('reused-approval');
-      const signature = Buffer.from(approval.signature);
-      const signatureHash = sha256(signature);
-      if (usedSignatures.has(signatureHash)) return fail('reused-approval');
-      let verified = false;
-      try {
-        verified = verifyApproval(input.publicKeyPem, approval.payload, signature);
-      } catch {
-        verified = false;
-      }
-      if (!verified) return fail('approval');
-      usedNonces.add(claims.approvalNonce);
-      usedSignatures.add(signatureHash);
+      if (record.status !== 'prepared') return fail('no-ticket');
+      usedReplayKeys.add(decision.replayKey);
       issueTicket(tickets, {
         id: record.id,
         digest: record.digest,

@@ -40,6 +40,40 @@ class P256LowSTest {
     }
 
     @Test
+    fun boundaryScalars_followHalfN() {
+        val half = hex(
+            "3044022008f3c1a0b7e6d5c4a39281706f5e4d3c2b1a09080706050403020100f0e0d0c0" +
+                "02207fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"
+        )
+        val justOver = hex(
+            "3044022008f3c1a0b7e6d5c4a39281706f5e4d3c2b1a09080706050403020100f0e0d0c0" +
+                "02207fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a9"
+        )
+        val almostN = hex(
+            "3045022008f3c1a0b7e6d5c4a39281706f5e4d3c2b1a09080706050403020100f0e0d0c0" +
+                "022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"
+        )
+        val one = hex(
+            "3025022008f3c1a0b7e6d5c4a39281706f5e4d3c2b1a09080706050403020100f0e0d0c0" +
+                "020101"
+        )
+        val highBitR = hex(
+            "30260221008000000000000000000000000000000000000000000000000000000000000000" +
+                "020101"
+        )
+        assertTrue(P256LowS.isLowS(half))
+        assertTrue(P256LowS.normalize(half) === half)
+        assertFalse(P256LowS.isLowS(justOver))
+        val normalizedOver = P256LowS.normalize(justOver) ?: error("s = (n+1)/2 did not normalize")
+        assertTrue(half.contentEquals(normalizedOver))
+        assertFalse(P256LowS.isLowS(almostN))
+        val normalizedOne = P256LowS.normalize(almostN) ?: error("s = n-1 did not normalize")
+        assertTrue(one.contentEquals(normalizedOne))
+        assertTrue(P256LowS.isLowS(highBitR))
+        assertTrue(P256LowS.normalize(highBitR) === highBitR)
+    }
+
+    @Test
     fun syntheticSignatures_areLowSAndVerify() {
         val signer = SyntheticP256Signer()
         val payload = "s2-owner-low-s".toByteArray()
