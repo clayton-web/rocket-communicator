@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aicommunication.assistant.R
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
+import com.aicommunication.assistant.owner.OwnerKeyReenrollmentRequired
 import com.aicommunication.assistant.owner.OwnerKeyReport
+import com.aicommunication.assistant.owner.OwnerKeySnapshot
 import com.aicommunication.assistant.ui.theme.AicaaColors
 import com.aicommunication.assistant.ui.theme.AicaaFilledButton
 import com.aicommunication.assistant.ui.theme.AicaaTextButton
@@ -43,24 +45,27 @@ internal data class OwnerKeyCheckState(
     val screenLockMissing: Boolean = false,
     val error: String? = null,
     val signResult: String? = null,
+    val needsReenrollment: Boolean = false,
     val busy: Boolean = false
 )
 
+internal fun ownerKeyCheckState(snapshot: OwnerKeySnapshot): OwnerKeyCheckState =
+    OwnerKeyCheckState(
+        spkiPem = snapshot.spkiPem,
+        spkiSha256 = snapshot.spkiSha256,
+        backing = snapshot.backing,
+        screenLockMissing = snapshot.screenLockMissing,
+        error = snapshot.message,
+        needsReenrollment = snapshot.needsReenrollment
+    )
+
 internal fun loadOwnerKeyCheck(context: Context): OwnerKeyCheckState {
-    if (OwnerKeyReport.screenLockMissing(context)) {
-        return OwnerKeyCheckState(screenLockMissing = true)
-    }
     val activity = context as? Activity
         ?: return OwnerKeyCheckState(error = "Owner key check needs the app activity.")
     return try {
-        val signer = DeviceOwnerSigner(activity)
-        OwnerKeyCheckState(
-            spkiPem = signer.publicSpkiPem(),
-            spkiSha256 = signer.spkiSha256(),
-            backing = signer.keyBacking()
-        )
-    } catch (error: Exception) {
-        OwnerKeyCheckState(error = error.message ?: "Owner key is not available.")
+        ownerKeyCheckState(DeviceOwnerSigner(activity).loadSnapshot())
+    } catch (error: OwnerKeyReenrollmentRequired) {
+        OwnerKeyCheckState(needsReenrollment = true, error = error.message)
     }
 }
 
@@ -74,6 +79,18 @@ fun OwnerKeyCheckHost() {
     OwnerKeyCheckScreen(
         state = state,
         onCopy = { copySpki(context, state.spkiPem) },
+        onReenroll = {
+            val activity = context as? Activity ?: return@OwnerKeyCheckScreen
+            state = try {
+                DeviceOwnerSigner(activity).reenroll()
+                ownerKeyCheckState(DeviceOwnerSigner(activity).loadSnapshot())
+            } catch (error: Exception) {
+                OwnerKeyCheckState(
+                    needsReenrollment = error is OwnerKeyReenrollmentRequired,
+                    error = error.message ?: "Owner key is not available."
+                )
+            }
+        },
         onTestSign = {
             val activity = context as? Activity ?: return@OwnerKeyCheckScreen
             val ready = state
@@ -102,6 +119,7 @@ internal fun OwnerKeyCheckScreen(
     state: OwnerKeyCheckState,
     onCopy: () -> Unit,
     onTestSign: () -> Unit,
+    onReenroll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -174,6 +192,17 @@ internal fun OwnerKeyCheckScreen(
                 .testTag("owner_spki_copy")
         ) {
             Text(text = stringResource(R.string.owner_spki_copy))
+        }
+        if (state.needsReenrollment) {
+            AicaaFilledButton(
+                onClick = onReenroll,
+                enabled = !state.busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("owner_key_reenroll")
+            ) {
+                Text(text = stringResource(R.string.owner_key_reenroll))
+            }
         }
         AicaaFilledButton(
             onClick = onTestSign,

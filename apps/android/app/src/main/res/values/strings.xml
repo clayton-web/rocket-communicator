@@ -15,6 +15,8 @@
     <string name="owner_key_check_body">This build does not sign in and does not use the network. Copy the public key for enrollment, then test a signature on this phone.</string>
     <string name="owner_key_backing">Key storage: %1$s</string>
     <string name="owner_key_test_sign">Test sign</string>
+    <string name="owner_key_reenroll">Create a new owner key</string>
+    <string name="owner_approval_credential">Confirm with your fingerprint or your screen lock.</string>
     <string name="owner_key_no_screen_lock">This phone has no screen lock. Set a PIN, pattern, or password, then open the app again. The owner key cannot be created without one.</string>
     <string name="capture_entry">Capture</string>
     <string name="gmail_entry">Gmail</string>

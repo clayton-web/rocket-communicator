@@ -62,6 +62,26 @@ class OwnerKeyCheckScreenTest {
     }
 
     @Test
+    fun showsReenrollWhenTheKeyCannotBeReused() {
+        var replaced = false
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                OwnerKeyCheckScreen(
+                    state = OwnerKeyCheckState(
+                        needsReenrollment = true,
+                        error = "This owner key cannot be used."
+                    ),
+                    onCopy = {},
+                    onTestSign = {},
+                    onReenroll = { replaced = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("owner_key_reenroll").performClick()
+        assertTrue(replaced)
+    }
+
+    @Test
     fun showsPassOrFail() {
         composeRule.setContent {
             AicaaFoundationTheme {

@@ -127,9 +127,12 @@ On the phone:
 2. Compute the APK SHA-256 in a file manager or a hash app and confirm it matches `apk-sha256` in the workflow log.
 3. Allow installs from that one source only (the browser, or the file manager you used to open the APK) and install it.
 4. Open the app. This build does not sign in and does not use the network. It opens **Owner key check**. If the phone has no screen lock, set one and open the app again. Do not grant notification access.
-5. The screen shows the P-256 SPKI (`BEGIN PUBLIC KEY`), a **Copy public key** button, the SPKI SHA-256, and whether the key is StrongBox, hardware-backed, or software. Copy that PEM and register it as the enrolled owner key. There is no enrollment button. The private key stays in the Android Keystore and is not shown.
-6. Tap **Test sign**. Approve the biometric or device-credential prompt. The screen verifies the signature locally against that SPKI and low-S, then shows PASS or FAIL.
-7. After the check, turn the unknown-apps permission off again.
+5. The screen shows the P-256 SPKI (`BEGIN PUBLIC KEY`), a **Copy public key** button, the SPKI SHA-256, and whether the key is StrongBox, hardware-backed, or software. Copy that PEM and register it as the enrolled owner key. There is no server enrollment button. The private key stays in the Android Keystore and is not shown.
+6. Tap **Test sign**. Android's own prompt accepts either a fingerprint or the screen lock (PIN, pattern, or password). The app does not ask for a separate PIN. The screen verifies the signature locally against that SPKI and low-S, then shows PASS or FAIL. The same prompt is what an approval uses after sign-in.
+7. A new fingerprint invalidates the key, and a key from an older build is not reused. The screen then says to create a new owner key. Tap **Create a new owner key**, copy the new public key, and enroll that one. The app does not replace the key by itself.
+8. After the check, turn the unknown-apps permission off again.
+
+The test build and the normal owner-approval flow generate the same key: P-256 (`secp256r1`), sign-only, SHA-256, StrongBox when the phone has it and the trusted execution environment otherwise, `setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG or AUTH_DEVICE_CREDENTIAL)`, `setInvalidatedByBiometricEnrollment(true)`, and `setUnlockedDeviceRequired(true)`. The timeout `0` means every signature needs a fresh authentication. The prompt is `BiometricPrompt` with those same authenticators and a `CryptoObject` around the signature. `initSign` runs before the prompt, and only the signature inside the success result is used. There is no negative button, because the screen lock is the other way to cancel or approve. The app requires Android 12. With no screen lock it stops and explains that a PIN, pattern, or password is required.
 
 ## Notes
 

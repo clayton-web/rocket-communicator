@@ -36,6 +36,8 @@ fun AuthenticatedShellScreen(
     onCore: () -> Unit = {},
     onSignOut: () -> Unit,
     ownerSpki: String? = null,
+    ownerKeyNotice: String? = null,
+    onReenrollOwnerKey: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val display =
@@ -86,6 +88,24 @@ fun AuthenticatedShellScreen(
                 color = AicaaColors.muted,
                 modifier = Modifier.testTag("owner_spki")
             )
+        }
+        ownerKeyNotice?.let { notice ->
+            Text(
+                text = notice,
+                color = AicaaColors.ink,
+                modifier = Modifier.testTag("owner_key_notice")
+            )
+        }
+        if (onReenrollOwnerKey != null) {
+            AicaaFilledButton(
+                onClick = onReenrollOwnerKey,
+                enabled = !signingOut,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("owner_key_reenroll")
+            ) {
+                Text(text = stringResource(R.string.owner_key_reenroll))
+            }
         }
         AicaaFilledButton(
             onClick = onCapture,

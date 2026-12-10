@@ -23,6 +23,7 @@ import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
+import com.aicommunication.assistant.owner.OwnerKeyReenrollmentRequired
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
 import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
@@ -66,10 +67,25 @@ fun AuthenticatedOwnerFlow(
     }
     val context = LocalContext.current
     var ownerSpki by remember { mutableStateOf<String?>(null) }
+    var ownerKeyNotice by remember { mutableStateOf<String?>(null) }
+    var ownerNeedsReenroll by remember { mutableStateOf(false) }
+
+    fun refreshOwnerKey() {
+        val activity = context as? Activity ?: return
+        try {
+            val snapshot = DeviceOwnerSigner(activity).loadSnapshot()
+            ownerSpki = snapshot.spkiPem
+            ownerKeyNotice = snapshot.message
+            ownerNeedsReenroll = snapshot.needsReenrollment
+        } catch (error: OwnerKeyReenrollmentRequired) {
+            ownerSpki = null
+            ownerKeyNotice = error.message
+            ownerNeedsReenroll = true
+        }
+    }
 
     LaunchedEffect(Unit) {
-        val activity = context as? Activity ?: return@LaunchedEffect
-        ownerSpki = runCatching { DeviceOwnerSigner(activity).publicSpkiPem() }.getOrNull()
+        refreshOwnerKey()
     }
 
     val captureState by captureViewModel.uiState.collectAsState()
@@ -136,6 +152,22 @@ fun AuthenticatedOwnerFlow(
                 onCore = { destination = AuthenticatedDestination.CoreChat },
                 onSignOut = onSignOut,
                 ownerSpki = ownerSpki,
+                ownerKeyNotice = ownerKeyNotice,
+                onReenrollOwnerKey = if (ownerNeedsReenroll) {
+                    {
+                        val activity = context as? Activity
+                        if (activity != null) {
+                            try {
+                                DeviceOwnerSigner(activity).reenroll()
+                            } catch (_: Exception) {
+                                Unit
+                            }
+                        }
+                        refreshOwnerKey()
+                    }
+                } else {
+                    null
+                },
                 modifier = modifier
             )
         AuthenticatedDestination.CoreChat -> {

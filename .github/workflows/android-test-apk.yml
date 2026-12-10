@@ -20,7 +20,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          ref: '${{ github.event.pull_request.head.sha || github.sha }}'
 
       - name: Record the built commit
         run: |
@@ -88,6 +88,8 @@ jobs:
             -validity 1 \
             -dname "CN=Rocket owner test, O=Local, C=US"
 
+      # This release is the only one that sets the local key check. The key
+      # accepts the screen lock or a strong biometric, once per signature.
       - name: Build the unsigned release APK
         working-directory: apps/android
         run: |
