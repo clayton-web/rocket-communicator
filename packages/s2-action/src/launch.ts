@@ -208,7 +208,7 @@ export async function launchScenario(
     '4',
   ]);
   writeFileSync(path.join(runDir, 'go'), '1');
-  const finished = await waitExit(child, 30_000);
+  const finished = await waitExit(child, 180_000);
   if (!finished) {
     child.kill('SIGKILL');
     return fail(scenario, `timed out\n${stderr.slice(-2000)}`);

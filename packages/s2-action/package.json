@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@aicaa/rocket-core": "workspace:*"
+    "@aicaa/rocket-core": "workspace:*",
+    "playwright-core": "1.62.0"
   },
   "devDependencies": {
     "@aicaa/eslint-config": "workspace:*",
