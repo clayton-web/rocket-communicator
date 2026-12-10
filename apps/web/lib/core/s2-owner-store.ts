@@ -24,8 +24,16 @@ const SENSITIVE_PARAMS = new Set([
   'code',
   'auth_token',
   'auth_code',
+  'authorization_code',
   'signature',
   'key',
+  'sessionid',
+  'session_id',
+  'otp',
+  'bearer',
+  'pwd',
+  'password1',
+  'aws_access_key_id',
 ]);
 
 /** Suffixes that mark a prefixed credential name. `code` stays exact so zip_code is a field. */
@@ -57,7 +65,9 @@ function normalizeParamName(name: string): string {
     decoded = name;
   }
   const bare = decoded.replace(/\[\]/g, '').trim();
-  const camel = bare.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+  const camel = bare
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
   return camel.toLowerCase().replace(/-/g, '_').replace(/_+/g, '_');
 }
 
@@ -421,16 +431,15 @@ export async function prepareS2OwnerAction(
 }
 
 /**
- * Test-only clock. Production throws. The rocket_runner role still overwrites
- * recorded_at with the database clock, so this cannot age a runner insert.
+ * Test-only clock. The caller must set S2_TEST_CLOCK=1. This function does not.
+ * Production refuses a caller clock even when that flag is set. The rocket_runner
+ * role still overwrites recorded_at with the database clock.
  */
 export async function prepareS2OwnerActionAtClock(
   db: DbClient,
   input: PrepareOwnerActionInput,
   recordedAt: Date,
 ): Promise<PreparedOwnerCopy> {
-  // Explicit test flag. NODE_ENV is not the gate.
-  process.env.S2_TEST_CLOCK = '1';
   return prepareS2OwnerAction(db, input, { allowTestClock: true, recordedAt });
 }
 

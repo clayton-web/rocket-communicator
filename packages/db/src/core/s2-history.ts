@@ -628,14 +628,22 @@ interface WriteOptions {
 }
 
 function writeOptions(input: RecordS2EventInput): WriteOptions {
+  const asksForClock = input.recordedAt != null || input.allowTestClock === true;
+  if (asksForClock && process.env.NODE_ENV === 'production') {
+    throw persistenceValidation('S2 recorded_at is the database clock.');
+  }
   if (input.recordedAt && input.allowTestClock !== true) {
     throw persistenceValidation('S2 recorded_at is the database clock.');
   }
   if (input.allowTestClock === true && process.env.S2_TEST_CLOCK !== '1') {
     throw persistenceValidation('S2 test clock is not enabled.');
   }
+  const clockAllowed =
+    input.allowTestClock === true &&
+    process.env.S2_TEST_CLOCK === '1' &&
+    process.env.NODE_ENV !== 'production';
   return {
-    recordedAt: input.allowTestClock === true ? (input.recordedAt ?? null) : null,
+    recordedAt: clockAllowed ? (input.recordedAt ?? null) : null,
     bindPreparedExpiry: input.bindPreparedExpiry === true,
   };
 }

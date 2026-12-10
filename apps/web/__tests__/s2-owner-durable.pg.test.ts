@@ -52,10 +52,12 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
 
   beforeAll(() => {
     url = assertLoopback(RAW_URL ?? '');
+    process.env.S2_TEST_CLOCK = '1';
     setCoreIndexForTests(dbIndex);
   });
 
   afterAll(async () => {
+    delete process.env.S2_TEST_CLOCK;
     setOwnerGateTestPublicKey(null);
     setCoreIndexForTests(null);
     clearDbTestRuntime();

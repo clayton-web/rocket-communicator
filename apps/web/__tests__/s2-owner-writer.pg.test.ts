@@ -54,11 +54,13 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
 
   beforeAll(() => {
     url = assertLoopback(RAW_URL ?? '');
+    process.env.S2_TEST_CLOCK = '1';
     setCoreIndexForTests(dbIndex);
     setOwnerGateTestPublicKey(pair.publicKey.export({ type: 'spki', format: 'pem' }).toString());
   });
 
   afterAll(async () => {
+    delete process.env.S2_TEST_CLOCK;
     setOwnerGateTestPublicKey(null);
     setCoreIndexForTests(null);
     clearDbTestRuntime();
@@ -641,5 +643,89 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
         digest: open.copy.digest,
       }),
     ).rejects.toThrow(/matched verification/);
+  });
+
+  it('does not store a caller clock in production when the test flag is unset', async () => {
+    const db = client();
+    installDbTestRuntime(db);
+    const tag = stamp();
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousFlag = process.env.S2_TEST_CLOCK;
+    process.env.NODE_ENV = 'production';
+    delete process.env.S2_TEST_CLOCK;
+    const past = new Date('2001-01-01T00:00:00.000Z');
+    try {
+      await expect(
+        prepareS2OwnerActionAtClock(
+          db,
+          {
+            organizationId: `org${tag}`,
+            requestId: `cr${tag}p`,
+            actionId: stamp(),
+            nonce: sha(`prod-${tag}`),
+            method: 'POST',
+            url: ACTION_URL,
+            host: '10.88.1.1:8443',
+            bodySha256: sha('prod-body'),
+            contentType: 'application/x-www-form-urlencoded',
+            cookieSha256: sha('cookie'),
+            cost: '0',
+            operationKey: intendedOperationKey('POST', ACTION_URL),
+          },
+          past,
+        ),
+      ).rejects.toThrow(/database clock/);
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+      if (previousFlag === undefined) delete process.env.S2_TEST_CLOCK;
+      else process.env.S2_TEST_CLOCK = previousFlag;
+    }
+    const stored = await db.coreActionEvent.findMany({
+      where: { organizationId: `org${tag}` },
+    });
+    expect(stored.some((row) => row.recordedAt.getUTCFullYear() === 2001)).toBe(false);
+  });
+
+  it('lets a later prepare through after an approval is cancelled before the gate', async () => {
+    const db = client();
+    installDbTestRuntime(db);
+    const tag = stamp();
+    const org = `org${tag}`;
+    const first = await writePreparedOwnerAction(db, {
+      ...request(tag, 'approved'),
+      organizationId: org,
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const der = pair.publicKey.export({ type: 'spki', format: 'der' });
+    const signerSpki = Buffer.from(der).toString('base64');
+    const signed = await signCopy(first.copy);
+    await recordS2Event(db, {
+      organizationId: org,
+      actionId: first.copy.actionId,
+      nonce: first.copy.nonce,
+      kind: 'approval',
+      actorRole: 'authorizer',
+      digest: first.copy.digest,
+      approvalPayload: signed.payload,
+      signature: signed.signature,
+      signerSpki,
+      signerKeyId: createHash('sha256').update(Buffer.from(der)).digest('hex'),
+      enrolledSignerSpki: signerSpki,
+      decision: 'approved',
+      approvalTime: first.copy.expiresAtEpochMs,
+    });
+    expect(
+      await preserveConsequentialOutcome(db, {
+        organizationId: org,
+        actionId: first.copy.actionId,
+        control: 'cancel',
+      }),
+    ).toEqual({ outcome: null });
+    const next = await writePreparedOwnerAction(db, {
+      ...request(`${tag}n`, 'after-cancel'),
+      organizationId: org,
+    });
+    expect(next.ok).toBe(true);
   });
 });

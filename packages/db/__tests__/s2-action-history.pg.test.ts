@@ -338,6 +338,18 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
       db.$executeRaw`
         INSERT INTO core_action_event (
           id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, method, decision
+        ) VALUES (
+          ${`s2e_fwd_${stamp}`}, ${organizationId}, ${requestId}, ${released},
+          ${sha(`fwd-${stamp}`)}, 'gate_dispatch', 'gate',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'POST', 'forward'
+        )
+      `,
+    ).rejects.toThrow(/released action/);
+    await expect(
+      db.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
           seq, prev_hash, row_hash, digest, decision
         ) VALUES (
           ${`s2e_done_${stamp}`}, ${organizationId}, ${requestId}, ${released},

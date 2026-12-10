@@ -38,6 +38,7 @@ describe('prepared writer parity with the S2 owner gate', () => {
       'https://10.88.1.1.:8443/submit',
       'https://10.88.1.1:8443/submit?x=1',
       'https://10.88.1.1:8443/submit#section',
+      'https://10.88.1.1:8443/submit%20',
     ];
     for (const url of same) {
       expect(intendedOperationKey('POST', url), url).toBe(key);

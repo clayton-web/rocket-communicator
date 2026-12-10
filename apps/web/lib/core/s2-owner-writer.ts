@@ -35,7 +35,9 @@ function canonicalPath(pathname: string): string {
   }
   path = path.replace(/;[^/]*/g, '');
   path = path.replace(/\/+/g, '/');
+  path = path.replace(/\s+$/g, '');
   if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1);
+  path = path.replace(/\s+$/g, '');
   path = path.toLowerCase();
   if (!path.startsWith('/')) path = `/${path}`;
   return path.length === 0 ? '/' : path;
@@ -135,8 +137,18 @@ export async function writePreparedOwnerAction(
             SELECT 1 FROM core_action_event AS evidence
             WHERE evidence.organization_id = p.organization_id
               AND evidence.action_id = p.action_id
-              AND evidence.kind IN (
-                'approval', 'ticket_issued', 'ticket_consumed', 'gate_dispatch'
+              AND (
+                evidence.kind IN ('ticket_issued', 'ticket_consumed', 'gate_dispatch')
+                OR (
+                  evidence.kind = 'approval'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM core_action_event AS released_approval
+                    WHERE released_approval.organization_id = p.organization_id
+                      AND released_approval.action_id = p.action_id
+                      AND released_approval.kind = 'consequential_outcome'
+                      AND released_approval.decision = 'released'
+                  )
+                )
               )
           )
           OR EXISTS (
