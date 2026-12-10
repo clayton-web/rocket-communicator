@@ -212,6 +212,8 @@ export function createEvidenceConsequentialPort(
 ): ConsequentialOutcomePort & {
   evidence(): readonly OperationEvidence[];
   pending(): readonly PreserveCall[];
+  /** Union in rows loaded after construction. In-memory rows stay. */
+  reloadEvidence(rows: readonly OperationEvidence[]): void;
 } {
   const evidence = [...rows];
   const calls: PreserveCall[] = [];
@@ -276,6 +278,18 @@ export function createEvidenceConsequentialPort(
     },
     evidence: () => evidence,
     pending: () => calls,
+    reloadEvidence(incoming) {
+      for (const row of incoming) {
+        const known = evidence.some(
+          (current) =>
+            current.operationKey === row.operationKey &&
+            current.actionId === row.actionId &&
+            current.kind === row.kind &&
+            current.recordedAtMs === row.recordedAtMs,
+        );
+        if (!known) evidence.push({ ...row });
+      }
+    },
   };
 }
 
@@ -563,6 +577,12 @@ export function createExecutionCoordinator(
   }
 
   function finish(task: TaskState, status: RuntimeTaskStatus, reason: string | null): void {
+    if (
+      task.heldKeys.length > 0 &&
+      (status === 'cancelled' || status === 'interrupted' || status === 'failed')
+    ) {
+      preserveHeld(task, status === 'cancelled' ? 'cancel' : 'emergency_stop');
+    }
     task.status = status;
     task.stopReason = reason;
     releaseOccupancy(task);
@@ -571,6 +591,7 @@ export function createExecutionCoordinator(
   function interruptRunning(reason: string): void {
     for (const task of tasks.values()) {
       if (task.status !== 'running' && task.status !== 'awaiting_approval') continue;
+      preserveHeld(task, 'emergency_stop');
       releaseTaskCommitment(task);
       finish(task, 'interrupted', reason);
     }

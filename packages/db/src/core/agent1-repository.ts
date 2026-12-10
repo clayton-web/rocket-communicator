@@ -75,72 +75,96 @@ export type ReserveCoreSpendResult =
       reason: 'unknown_price' | 'task' | 'organization_month' | 'global_month' | 'malformed';
     };
 
+const USAGE_COST_CONSTRAINT = 'core_usage_record_cost_amount_finite_nonneg_check';
+
+function isUsageCostConstraintError(error: unknown): boolean {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof Error) parts.push(current.message);
+    if (typeof current === 'object' && 'meta' in current) {
+      parts.push(JSON.stringify(current.meta ?? {}));
+    }
+    current = typeof current === 'object' && 'cause' in current ? current.cause : undefined;
+  }
+  return parts.join('\n').includes(USAGE_COST_CONSTRAINT);
+}
+
 export async function reserveCoreSpend(
   db: DbClient,
   input: ReserveCoreSpendInput,
 ): Promise<ReserveCoreSpendResult> {
-  return db.$transaction(async (tx) => {
-    await lockSpendScope(tx, input.organizationId, input.requestId);
-    const existing = await tx.coreUsageRecord.findFirst({
-      where: { executionId: input.executionId, callSequence: input.callSequence },
+  try {
+    return await db.$transaction(async (tx) => {
+      await lockSpendScope(tx, input.organizationId, input.requestId);
+      const existing = await tx.coreUsageRecord.findFirst({
+        where: { executionId: input.executionId, callSequence: input.callSequence },
+      });
+      if (existing) {
+        return {
+          outcome: 'existing' as const,
+          id: existing.id,
+          state: existing.commitmentState,
+          amount: existing.costAmount,
+        };
+      }
+      if (input.reservationUsd === null || !Number.isFinite(input.reservationUsd)) {
+        return { outcome: 'refused' as const, reason: 'unknown_price' as const };
+      }
+      const executions = await tx.coreExecution.findMany({
+        where: { organizationId: input.organizationId, requestId: input.requestId },
+        select: { id: true },
+      });
+      const executionIds = [...new Set([...executions.map((row) => row.id), input.executionId])];
+      const now = input.now ?? new Date();
+      const month = utcMonthWindow(now);
+      const rows = await tx.$queryRawUnsafe<Array<Record<string, unknown>>>(
+        durableSpendSql(),
+        JSON.stringify(executionIds),
+        input.organizationId,
+        month.start,
+        month.end,
+      );
+      const parsed = parseDurableSpendRow(rows[0]);
+      if (!parsed.ok) return { outcome: 'refused' as const, reason: 'malformed' as const };
+      const decision = withinSpendLimits({
+        taskUsd: parsed.totals.taskUsd,
+        organizationMonthUsd: parsed.totals.organizationMonthUsd,
+        globalMonthUsd: parsed.totals.globalMonthUsd,
+        reservationUsd: input.reservationUsd,
+        limits: input.limits,
+      });
+      if (!decision.ok) {
+        return { outcome: 'refused' as const, reason: decision.reason };
+      }
+      const created = await tx.coreUsageRecord.create({
+        data: {
+          id: newId('cu'),
+          executionId: input.executionId,
+          organizationId: input.organizationId,
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          unit: 'usd',
+          costAmount: input.reservationUsd,
+          currency: 'USD',
+          pricingVersion: input.pricingVersion,
+          measurementClass: 'estimated',
+          commitmentState: 'outstanding',
+          callSequence: input.callSequence,
+          callClass: input.callClass,
+          recordedAt: now,
+        },
+      });
+      return { outcome: 'reserved' as const, id: created.id, amount: input.reservationUsd };
     });
-    if (existing) {
-      return {
-        outcome: 'existing' as const,
-        id: existing.id,
-        state: existing.commitmentState,
-        amount: existing.costAmount,
-      };
+  } catch (error) {
+    if (isUsageCostConstraintError(error)) {
+      return { outcome: 'refused' as const, reason: 'malformed' as const };
     }
-    if (input.reservationUsd === null || !Number.isFinite(input.reservationUsd)) {
-      return { outcome: 'refused' as const, reason: 'unknown_price' as const };
-    }
-    const executions = await tx.coreExecution.findMany({
-      where: { organizationId: input.organizationId, requestId: input.requestId },
-      select: { id: true },
-    });
-    const executionIds = [...new Set([...executions.map((row) => row.id), input.executionId])];
-    const now = input.now ?? new Date();
-    const month = utcMonthWindow(now);
-    const rows = await tx.$queryRawUnsafe<Array<Record<string, unknown>>>(
-      durableSpendSql(),
-      JSON.stringify(executionIds),
-      input.organizationId,
-      month.start,
-      month.end,
-    );
-    const parsed = parseDurableSpendRow(rows[0]);
-    if (!parsed.ok) return { outcome: 'refused' as const, reason: 'malformed' as const };
-    const decision = withinSpendLimits({
-      taskUsd: parsed.totals.taskUsd,
-      organizationMonthUsd: parsed.totals.organizationMonthUsd,
-      globalMonthUsd: parsed.totals.globalMonthUsd,
-      reservationUsd: input.reservationUsd,
-      limits: input.limits,
-    });
-    if (!decision.ok) {
-      return { outcome: 'refused' as const, reason: decision.reason };
-    }
-    const created = await tx.coreUsageRecord.create({
-      data: {
-        id: newId('cu'),
-        executionId: input.executionId,
-        organizationId: input.organizationId,
-        kind: 'ai_cost_commitment',
-        quantity: null,
-        unit: 'usd',
-        costAmount: input.reservationUsd,
-        currency: 'USD',
-        pricingVersion: input.pricingVersion,
-        measurementClass: 'estimated',
-        commitmentState: 'outstanding',
-        callSequence: input.callSequence,
-        callClass: input.callClass,
-        recordedAt: now,
-      },
-    });
-    return { outcome: 'reserved' as const, id: created.id, amount: input.reservationUsd };
-  });
+    throw error;
+  }
 }
 
 export interface SettleCoreSpendInput {
