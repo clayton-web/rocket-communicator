@@ -39,6 +39,13 @@
   - Preserve a consistent conversational experience on the Rocket Communicator interface (§1), whichever execution method runs underneath.
   - Avoid rebuilding existing capabilities unless there is a demonstrated benefit (EDD-41 (7); EDD-43).
   - **Evidence rule.** Estimates, including planning targets in this file and `strategy/FIRST_MILESTONE_AND_ESTIMATES.md`, are planning tools. They are not waiting periods, start gates or STOP conditions. Product progression and optimization use no arbitrary duration, task-count threshold, correction-cycle limit or optimization waiting period. The former review point of about the first 50–100 real tasks is removed. Expenditure limits (OD-3; EDD-53), security boundaries, permissions, operational timeouts, independent verification and signed restrictions stay as they are (GOVERNANCE_AND_SECURITY, including row 4; `reference/BROWSER_CONTROLS.md`).
+  - **Proportionate reliability and fault tolerance (owner direction, 2026-12-10; EDD-56).** Prefer useful capability over comprehensive fault tolerance at launch.
+    - The owner accepts occasional recoverable failures, interrupted tasks, lost task progress, expired sessions and manual restarts where the consequences are minor.
+    - Prevent unauthorized consequential actions, unintended duplicate actions and material data loss.
+    - Prefer safe failure plus a manual restart over complex automated recovery.
+    - Do not overengineer persistence, redundancy, session recovery or infrastructure resilience without demonstrated operational value.
+    - Evaluate an improvement by failure frequency, consequences, recovery effort, development cost and benefit. Add sophistication progressively from operational experience.
+    - Existing security boundaries, expenditure controls and mandatory acceptance criteria stay as they are.
 - **Current sequence (same direction).** Distinct from the development-sequence table and from the transition sequence above. Local and $0. Steps 1–4 are authorized. Steps 5–7 need a separate owner authorization; this file does not grant them. Current status also: PROJECT_STATE.
 
 | #   | Step                                                 | Authorization                |
