@@ -36,6 +36,7 @@ export const S2_EVENT_KINDS = [
   'gate_dispatch',
   'verification',
   'security_stop',
+  'consequential_outcome',
 ] as const;
 
 export type S2EventKind = (typeof S2_EVENT_KINDS)[number];
@@ -46,10 +47,30 @@ export type S2ActorRole = (typeof S2_ACTOR_ROLES)[number];
 
 const ROLE_KINDS: Record<S2ActorRole, readonly S2EventKind[]> = {
   authorizer: ['action_prepared', 'approval', 'ticket_issued'],
-  executor: ['action_prepared'],
+  executor: ['action_prepared', 'consequential_outcome'],
   gate: ['ticket_consumed', 'gate_dispatch'],
-  verifier: ['verification', 'security_stop'],
+  verifier: ['verification', 'security_stop', 'consequential_outcome'],
 };
+
+const GATE_EVIDENCE_KINDS = ['ticket_issued', 'ticket_consumed', 'gate_dispatch'] as const;
+
+export const CONSEQUENTIAL_OUTCOMES = [
+  'dispatched',
+  'completed_verified',
+  'outcome_uncertain',
+] as const;
+
+export type ConsequentialOutcome = (typeof CONSEQUENTIAL_OUTCOMES)[number];
+
+const OUTCOME_DECISIONS = [...CONSEQUENTIAL_OUTCOMES, 'released'] as const;
+
+export function consequentialTransition(from: string | null, to: string): boolean {
+  if (to === 'released') return from === null;
+  if (from === null) return (CONSEQUENTIAL_OUTCOMES as readonly string[]).includes(to);
+  if (from === 'dispatched') return to === 'completed_verified' || to === 'outcome_uncertain';
+  if (from === 'outcome_uncertain') return to === 'completed_verified';
+  return false;
+}
 
 const TOKEN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -92,8 +113,19 @@ export interface RecordS2EventInput {
    * A direct record uses the time of the call. This is not the prepared row's recorded_at.
    */
   approvalTime?: number | null;
-  /** Event time. Defaults to the database clock. Tests use it to age a prepared row. */
+  /**
+   * Event time. Ignored unless allowTestClock is set, and rejected in production.
+   * The prepared row's recorded_at otherwise comes from the database clock.
+   * rocket_runner inserts ignore a client timestamp even then.
+   */
   recordedAt?: Date | null;
+  /** Test-only permission to store recordedAt. Production throws if recordedAt is set. */
+  allowTestClock?: boolean;
+  /**
+   * Insert an approval only when the prepared row is still inside the 120s window
+   * at the insert statement itself. The predicate and the insert are one statement.
+   */
+  bindPreparedExpiry?: boolean;
 }
 
 interface NormalizedS2Event {
@@ -346,7 +378,9 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
     if (claims && claims.expiresAt > approvalTime + ACTION_TTL_MS) {
       throw persistenceValidation('S2 approval expiry exceeds the action TTL.');
     }
-    if (claims && approvalTime > claims.expiresAt) {
+    // The insert statement checks the database clock. A check here would accept
+    // a ticket that expires before that insert runs.
+    if (claims && !input.bindPreparedExpiry && approvalTime > claims.expiresAt) {
       throw persistenceValidation('S2 approval has expired.');
     }
     if (
@@ -370,6 +404,17 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
       })
     ) {
       throw persistenceValidation('S2 approval is not bound to this action.');
+    }
+  }
+  if (kind === 'consequential_outcome') {
+    if (!decision || !(OUTCOME_DECISIONS as readonly string[]).includes(decision)) {
+      throw persistenceValidation('S2 consequential outcome is not a known state.');
+    }
+    if (decision === 'completed_verified' && actorRole !== 'verifier') {
+      throw invalidState('S2 completed_verified requires the verifier role.');
+    }
+    if (decision !== 'completed_verified' && actorRole !== 'executor') {
+      throw invalidState('S2 role cannot record that consequential outcome.');
     }
   }
   if (
@@ -577,10 +622,84 @@ async function ensureS2Request(db: CoreDb, input: NormalizedS2Event) {
   return created;
 }
 
+interface WriteOptions {
+  recordedAt?: Date | null;
+  bindPreparedExpiry?: boolean;
+}
+
+function writeOptions(input: RecordS2EventInput): WriteOptions {
+  const asksForClock = input.recordedAt != null || input.allowTestClock === true;
+  if (asksForClock && process.env.NODE_ENV === 'production') {
+    throw persistenceValidation('S2 recorded_at is the database clock.');
+  }
+  if (input.recordedAt && input.allowTestClock !== true) {
+    throw persistenceValidation('S2 recorded_at is the database clock.');
+  }
+  if (input.allowTestClock === true && process.env.S2_TEST_CLOCK !== '1') {
+    throw persistenceValidation('S2 test clock is not enabled.');
+  }
+  const clockAllowed =
+    input.allowTestClock === true &&
+    process.env.S2_TEST_CLOCK === '1' &&
+    process.env.NODE_ENV !== 'production';
+  return {
+    recordedAt: clockAllowed ? (input.recordedAt ?? null) : null,
+    bindPreparedExpiry: input.bindPreparedExpiry === true,
+  };
+}
+
+async function insertApprovalWhileCurrent(
+  tx: CoreDb,
+  requestId: string,
+  input: NormalizedS2Event,
+): Promise<{ id: string } | 'expired' | 'replay'> {
+  const id = newId();
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    INSERT INTO core_action_event (
+      id, organization_id, request_id, execution_id, action_id, nonce_sha256,
+      kind, actor_role, seq, prev_hash, row_hash, digest,
+      body_sha256, cookie_sha256, content_type, method,
+      signer_key_id, signer_spki, signature, approval_payload, decision
+    )
+    SELECT
+      ${id}, ${input.organizationId}, ${requestId}, NULL, ${input.actionId}, ${input.nonceSha256},
+      ${input.kind}, ${input.actorRole}, 0, ${GENESIS}, ${GENESIS}, ${input.digest},
+      ${input.bodySha256}, ${input.cookieSha256}, ${input.contentType}, ${input.method},
+      ${input.signerKeyId}, ${input.signerSpki}, ${input.signature}, ${input.approvalPayload},
+      ${input.decision}
+    FROM core_action_event AS prepared
+    WHERE prepared.organization_id = ${input.organizationId}
+      AND prepared.action_id = ${input.actionId}
+      AND prepared.nonce_sha256 = ${input.nonceSha256}
+      AND prepared.kind = 'action_prepared'
+      AND statement_timestamp() <= prepared.recorded_at + interval '120 seconds'
+      AND NOT EXISTS (
+        SELECT 1 FROM core_action_event AS existing
+        WHERE existing.organization_id = ${input.organizationId}
+          AND existing.action_id = ${input.actionId}
+          AND existing.nonce_sha256 = ${input.nonceSha256}
+          AND existing.kind = 'approval'
+      )
+    RETURNING id
+  `;
+  const inserted = rows[0];
+  if (inserted) return { id: inserted.id };
+  const existing = await tx.coreActionEvent.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      actionId: input.actionId,
+      nonceSha256: input.nonceSha256,
+      kind: 'approval',
+    },
+  });
+  if (existing) return 'replay';
+  return 'expired';
+}
+
 async function writeS2Event(
   db: CoreDb,
   input: NormalizedS2Event,
-  recordedAt?: Date | null,
+  options?: WriteOptions,
 ): Promise<{ record: S2ChainRow & { id: string; requestId: string }; created: boolean }> {
   const request = await ensureS2Request(db, input);
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
@@ -610,8 +729,26 @@ async function writeS2Event(
     return { record: existing, created: false };
   }
 
+  if (input.kind === 'consequential_outcome') {
+    const prior = await tx.coreActionEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        actionId: input.actionId,
+        kind: 'consequential_outcome',
+      },
+      orderBy: { seq: 'desc' },
+    });
+    if (!consequentialTransition(prior?.decision ?? null, input.decision ?? '')) {
+      throw invalidState('S2 consequential outcome cannot change.');
+    }
+  }
+
   let executionId: string | null = null;
-  if (input.kind !== 'action_prepared' && input.kind !== 'approval') {
+  if (
+    input.kind !== 'action_prepared' &&
+    input.kind !== 'approval' &&
+    input.kind !== 'consequential_outcome'
+  ) {
     const prior = await tx.coreExecution.findFirst({
       where: { organizationId: input.organizationId, requestId: request.id },
       orderBy: { startedAt: 'desc' },
@@ -632,6 +769,34 @@ async function writeS2Event(
       });
       executionId = created.id;
     }
+  }
+
+  const recordedAt = options?.recordedAt;
+  if (options?.bindPreparedExpiry && input.kind === 'approval') {
+    const outcome = await insertApprovalWhileCurrent(tx, request.id, input);
+    if (outcome === 'expired') {
+      throw invalidState('S2 prepared ticket expired.');
+    }
+    if (outcome === 'replay') {
+      const replay = await tx.coreActionEvent.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          nonceSha256: input.nonceSha256,
+          kind: 'approval',
+        },
+      });
+      if (!replay) {
+        throw persistenceValidation('S2 approval was not readable after insert.');
+      }
+      return { record: replay, created: false };
+    }
+    const storedApproval = await tx.coreActionEvent.findFirst({ where: { id: outcome.id } });
+    if (!storedApproval) {
+      throw persistenceValidation('S2 approval was not readable after insert.');
+    }
+    await alignOperationalState(tx, request.id, storedApproval.executionId, input);
+    return { record: storedApproval, created: true };
   }
 
   const inserted = await tx.coreActionEvent.create({
@@ -671,13 +836,19 @@ async function writeS2Event(
 /** Append one S2 history event. The same action, nonce, and kind returns the existing row. */
 export async function recordS2Event(db: DbClient, input: RecordS2EventInput) {
   const normalized = normalize(input);
-  const write = () => db.$transaction((tx) => writeS2Event(tx, normalized, input.recordedAt));
+  const options = writeOptions(input);
+  const write = () => db.$transaction((tx) => writeS2Event(tx, normalized, options));
   try {
     return await write();
   } catch (error) {
     if (!isUniqueConflict(error)) throw error;
     return write();
   }
+}
+
+/** Append one event on a transaction the caller already opened. */
+export async function recordS2EventInTransaction(tx: DbTransaction, input: RecordS2EventInput) {
+  return writeS2Event(tx, normalize(input), writeOptions(input));
 }
 
 /** Write several events for one import. One transaction, so a failure keeps none of them. */
@@ -711,6 +882,17 @@ export async function consumeS2Ticket(
   db: DbClient,
   input: Omit<RecordS2EventInput, 'kind' | 'actorRole' | 'decision'> & { decision?: string | null },
 ) {
+  const released = await db.coreActionEvent.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      actionId: input.actionId,
+      kind: 'consequential_outcome',
+      decision: 'released',
+    },
+  });
+  if (released) {
+    throw invalidState('S2 ticket consumption refuses a released action.');
+  }
   const prior = await findConsumption(db, input.organizationId, input.actionId);
   if (prior) return { outcome: 'already_consumed' as const, record: prior };
   try {
@@ -792,4 +974,161 @@ export async function verifyS2Forward(
     return { ok: false, reason: 'failed' };
   }
   return { ok: true, issuedDigest: input.forwardDigest };
+}
+
+export type ConsequentialControl = 'cancel' | 'emergency_stop' | 'revocation';
+
+function isPreservedOutcome(decision: string | null | undefined): decision is ConsequentialOutcome {
+  return (
+    decision === 'dispatched' ||
+    decision === 'completed_verified' ||
+    decision === 'outcome_uncertain'
+  );
+}
+
+/** Latest preserved outcome. A pre-dispatch release is not an outcome. */
+export async function readConsequentialOutcome(
+  db: CoreDb,
+  organizationId: string,
+  actionId: string,
+): Promise<ConsequentialOutcome | null> {
+  const row = await db.coreActionEvent.findFirst({
+    where: { organizationId, actionId, kind: 'consequential_outcome' },
+    orderBy: { seq: 'desc' },
+  });
+  return isPreservedOutcome(row?.decision) ? row.decision : null;
+}
+
+async function preserveConsequentialOutcomeOn(
+  tx: CoreDb,
+  input: { organizationId: string; actionId: string; control: ConsequentialControl },
+): Promise<{ outcome: ConsequentialOutcome | null }> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
+  const prepared = await tx.coreActionEvent.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      actionId: input.actionId,
+      kind: 'action_prepared',
+    },
+  });
+  if (!prepared) return { outcome: null };
+  let outcome = await readConsequentialOutcome(tx, input.organizationId, input.actionId);
+  if (!outcome) {
+    const evidence = await tx.coreActionEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        actionId: input.actionId,
+        kind: { in: [...GATE_EVIDENCE_KINDS] },
+      },
+    });
+    if (evidence) {
+      await recordS2EventInTransaction(tx, {
+        organizationId: input.organizationId,
+        actionId: input.actionId,
+        nonce: `uncertain:${input.actionId}`,
+        kind: 'consequential_outcome',
+        actorRole: 'executor',
+        decision: 'outcome_uncertain',
+        digest: prepared.digest,
+      });
+      outcome = 'outcome_uncertain';
+    } else {
+      const released = await tx.coreActionEvent.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          kind: 'consequential_outcome',
+          decision: 'released',
+        },
+      });
+      if (!released) {
+        await recordS2EventInTransaction(tx, {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          nonce: `released:${input.actionId}`,
+          kind: 'consequential_outcome',
+          actorRole: 'executor',
+          decision: 'released',
+          digest: prepared.digest,
+        });
+      }
+    }
+  }
+  if (outcome && prepared.decision) {
+    await tx.coreExecution.updateMany({
+      where: {
+        organizationId: input.organizationId,
+        requestId: prepared.decision,
+        status: { in: ['pending', 'running', 'awaiting_approval'] },
+      },
+      data: { outcomeKind: outcome, errorClass: null },
+    });
+  }
+  await createCoreAuditEvent(tx, {
+    organizationId: input.organizationId,
+    actorKind: 'system',
+    ownerId: null,
+    action: `consequential_${input.control}`,
+    outcome: outcome ?? 'not_dispatched',
+    requestId: prepared.requestId,
+    executionId: null,
+    correlationId: input.actionId,
+    note: `Consequential outcome preserved through ${input.control}.`,
+  });
+  return { outcome };
+}
+
+/**
+ * Cancel, emergency stop, and revocation leave a dispatched, verified, or
+ * uncertain consequential outcome where it is. They do not dispatch it again.
+ * A prepared action the gate has not touched is released so a later attempt
+ * can be prepared. Gate evidence is recorded as outcome_uncertain instead,
+ * and that action is not repeated.
+ */
+export async function preserveConsequentialOutcome(
+  db: DbClient,
+  input: { organizationId: string; actionId: string; control: ConsequentialControl },
+): Promise<{ outcome: ConsequentialOutcome | null }> {
+  return db.$transaction((tx) => preserveConsequentialOutcomeOn(tx, input));
+}
+
+export async function preserveConsequentialOutcomeInTransaction(
+  tx: DbTransaction,
+  input: { organizationId: string; actionId: string; control: ConsequentialControl },
+): Promise<{ outcome: ConsequentialOutcome | null }> {
+  return preserveConsequentialOutcomeOn(tx, input);
+}
+
+/** Record a consequential outcome. An illegal transition is refused, including a repeat of an uncertain action. */
+export async function recordConsequentialOutcome(
+  db: DbClient,
+  input: {
+    organizationId: string;
+    actionId: string;
+    outcome: ConsequentialOutcome;
+    digest?: string | null;
+  },
+): Promise<void> {
+  if (input.outcome === 'completed_verified') {
+    const matched = await db.coreActionEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        actionId: input.actionId,
+        kind: 'verification',
+        decision: 'matched',
+      },
+    });
+    if (!matched) {
+      throw invalidState('S2 completed_verified requires a matched verification.');
+    }
+  }
+  await recordS2Event(db, {
+    organizationId: input.organizationId,
+    actionId: input.actionId,
+    nonce: `outcome:${input.outcome}:${input.actionId}`,
+    kind: 'consequential_outcome',
+    actorRole: input.outcome === 'completed_verified' ? 'verifier' : 'executor',
+    decision: input.outcome,
+    digest: input.digest ?? null,
+  });
 }

@@ -34,6 +34,7 @@ export { addressProblem, isPrivateAddress, parseNetworkDeny } from './destinatio
 export { forwardExact, systemRootBundle, type BridgeOutcome } from './bridge.js';
 export { GUEST_SUBUID_COUNT, SLOT_UID_SPAN, slotHostStart, slotPaths } from './slots.js';
 export { ACTION_TTL_MS, isActionId } from './ids.js';
+export { CREDENTIAL_URL_CASES, type CredentialUrlCase } from './credential-url-fixtures.js';
 export {
   approvalPayload,
   parseApprovalPayload,

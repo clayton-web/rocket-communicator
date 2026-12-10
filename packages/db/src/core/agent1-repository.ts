@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DbClient } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
+import { preserveConsequentialOutcomeInTransaction } from './s2-history.js';
 
 /** Dollar limits are optional. Omitted or null means that ceiling is off. */
 export interface CoreSpendLimits {
@@ -546,6 +547,20 @@ export async function closeCancelledRun(
     if (!request || !['pending', 'running', 'awaiting_approval'].includes(request.status)) {
       return { closed: false as const };
     }
+    const prepared = await tx.coreActionEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        decision: input.requestId,
+        kind: 'action_prepared',
+      },
+    });
+    const preserved = prepared
+      ? await preserveConsequentialOutcomeInTransaction(tx, {
+          organizationId: input.organizationId,
+          actionId: prepared.actionId,
+          control: 'cancel',
+        })
+      : { outcome: null as string | null };
     const closedRequest = await tx.coreRequest.updateMany({
       where: {
         id: request.id,
@@ -566,8 +581,8 @@ export async function closeCancelledRun(
       data: {
         status: 'cancelled',
         completedAt: input.now,
-        outcomeKind: 'cancelled',
-        errorClass: 'cancelled',
+        outcomeKind: preserved.outcome ?? 'cancelled',
+        errorClass: preserved.outcome ? null : 'cancelled',
       },
     });
     await tx.coreApproval.updateMany({

@@ -128,7 +128,10 @@ jobs:
 
   s2-isolation:
     name: S2 isolation tests
-    runs-on: ubuntu-latest
+    # ubuntu-latest is rolling to 26.04. playwright-core 1.62 --with-deps
+    # asks apt for font packages that image does not ship, so Chromium never
+    # installs. 24.04 is the image the last green main run used.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     services:
@@ -673,6 +676,7 @@ jobs:
             __tests__/reminder-worker-concurrency.pg.test.ts \
             __tests__/a8-5e-worker-concurrency.pg.test.ts \
             __tests__/s2-owner-durable.pg.test.ts \
+            __tests__/s2-owner-writer.pg.test.ts \
             --reporter=default --reporter=json --outputFile.json=/tmp/web-pg.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/web-pg.json
 
