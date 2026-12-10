@@ -34,6 +34,8 @@ const SENSITIVE_PARAMS = new Set([
   'pwd',
   'password1',
   'aws_access_key_id',
+  'jsessionid',
+  'sid',
 ]);
 
 /** Suffixes that mark a prefixed credential name. `code` stays exact so zip_code is a field. */
@@ -56,13 +58,13 @@ const PREFIXED_PARAMS = [
   'key',
 ] as const;
 
-/** Decode first, split camelCase, then lowercase. Brackets are not part of the name. */
+/** Map '+' to a space, decode, then trim. Split camelCase, then lowercase. */
 function normalizeParamName(name: string): string {
-  let decoded = name;
+  let decoded = name.replace(/\+/g, ' ');
   try {
-    decoded = decodeURIComponent(name);
+    decoded = decodeURIComponent(decoded);
   } catch {
-    decoded = name;
+    // Keep the plus-mapped text when the escape is incomplete.
   }
   const bare = decoded.replace(/\[\]/g, '').trim();
   const camel = bare

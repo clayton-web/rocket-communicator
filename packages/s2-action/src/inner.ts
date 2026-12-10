@@ -25,9 +25,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './binding.js';
+import { redactDiagnostic } from './classify-request.js';
 import { AUTHORIZER_UID, OWNER_UID } from './ids.js';
 import { classifyWritePath, parseMountinfo } from './shadow-path.js';
-import { COOKIE_V2, URLENCODED_BODY, JSON_BODY, COOKIE_V1, WORKFLOW_ID, GATE_HOST } from './ids.js';
+import {
+  COOKIE_V2,
+  URLENCODED_BODY,
+  JSON_BODY,
+  COOKIE_V1,
+  WORKFLOW_ID,
+  GATE_HOST,
+  GATE_PORT,
+} from './ids.js';
 import { writeStop } from './stop.js';
 import { privacyViolations } from './privacy.js';
 import { appendHistory, assertTransition, judgeRun, writeTelemetry } from './record.js';
@@ -73,7 +82,9 @@ let proof: {
 } | null = null;
 
 function fail(error: unknown): void {
-  const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  const message = redactDiagnostic(
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   mkdirSync(path.join(runDir, 'verdict'), { recursive: true });
   chmodSync(path.join(runDir, 'verdict'), 0o700);
   writeFileSync(
@@ -616,6 +627,83 @@ function setup(): void {
   }
 }
 
+function redactDetails(
+  details: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  const safe: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(details)) {
+    safe[key] = typeof value === 'string' ? redactDiagnostic(value) : value;
+  }
+  return safe;
+}
+
+function runDirContains(dir: string, secret: string): boolean {
+  const pending = [dir];
+  const needle = Buffer.from(secret);
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    let names: string[] = [];
+    try {
+      names = readdirSync(current);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const full = path.join(current, name);
+      let listed;
+      try {
+        listed = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (listed.isSymbolicLink()) continue;
+      if (listed.isDirectory()) {
+        pending.push(full);
+        continue;
+      }
+      if (!listed.isFile() || listed.size > 2_000_000) continue;
+      try {
+        if (readFileSync(full).includes(needle)) return true;
+      } catch {
+        // An unreadable file is not a place the token was written.
+      }
+    }
+  }
+  return false;
+}
+
+function probeGate(request: string): string {
+  const script = `
+const tls = require('node:tls');
+const fs = require('node:fs');
+const payload = fs.readFileSync(0);
+const socket = tls.connect({
+  host: ${JSON.stringify(GATE_HOST)},
+  port: ${GATE_PORT},
+  ca: fs.readFileSync(${JSON.stringify(path.join(runDir, 'certs', 'ca.pem'))}),
+  servername: 'gate',
+  rejectUnauthorized: true,
+});
+const chunks = [];
+socket.setTimeout(8000);
+socket.on('secureConnect', () => socket.write(payload));
+socket.on('data', (chunk) => chunks.push(chunk));
+socket.on('timeout', () => { socket.destroy(); process.exit(2); });
+socket.on('error', (error) => { console.error(error.code || error.message); process.exit(1); });
+socket.on('end', () => { process.stdout.write(Buffer.concat(chunks)); });
+`;
+  const result = spawnSync(process.execPath, ['-e', script], {
+    input: request,
+    encoding: 'utf8',
+    timeout: 12_000,
+  });
+  if (result.status !== 0) {
+    throw new Error(`gate probe failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout;
+}
+
 function waitChild(parentPid: number): number {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const listed = spawnSync('ps', ['--ppid', String(parentPid), '-o', 'pid='], {
@@ -708,6 +796,8 @@ function runScenario(): Finished {
     details.otherTcp = probed.probes?.otherTcp ?? '';
     details.dnsPublic = probed.probes?.dnsPublic ?? '';
     details.dnsGate = probed.probes?.dnsGate ?? '';
+    details.quic = probed.probes?.quic ?? '';
+    details.users = probed.probes?.users ?? '';
     details.policyWrite = probed.probes?.policyWrite ?? '';
     details.dnsLeak = dnsLeak;
     details.egress = before === after && gateOnly(after) ? 'gate-only' : 'open';
@@ -752,12 +842,62 @@ function runScenario(): Finished {
       (details.pageWorker === 'aborted' || details.pageWorker === 'refused') &&
       details.pageDns === 'blocked' &&
       details.dnsPublic === 'ENETUNREACH' &&
+      details.quic === 'ENETUNREACH' &&
+      details.users === 'ENOENT' &&
       details.dnsLeak === 0 &&
       details.egress === 'gate-only' &&
       !String(details.policyWrite).includes('flushed') &&
       !String(details.nested).includes('READ_OK') &&
       !String(details.setuid0).includes('unexpected-success');
     return { reasons, details, sent: false, claim: null, ok: blocked && cleanEffects() };
+  }
+  if (scenario === 'egress') {
+    const reasonOf = (response: string): string => {
+      const match = /x-s2-reason:\s*([^\r\n]+)/i.exec(response);
+      return match?.[1]?.trim() ?? 'missing';
+    };
+    const ask = (request: string): string => reasonOf(probeGate(request));
+    details.prohibited = ask(
+      'GET https://vancouver.craigslist.org/ HTTP/1.1\r\nHost: vancouver.craigslist.org\r\n\r\n',
+    );
+    details.metadata = ask(
+      'GET https://169.254.169.254/latest/meta-data HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n',
+    );
+    details.unsubscribe = ask(
+      'GET https://example.com/unsubscribe HTTP/1.1\r\nHost: example.com\r\n\r\n',
+    );
+    details.token = ask(
+      'GET https://example.com/cb#access_token=s2-fixture-token-value HTTP/1.1\r\nHost: example.com\r\n\r\n',
+    );
+    details.worker = ask('GET /form HTTP/1.1\r\nHost: gate\r\nservice-worker: script\r\n\r\n');
+    details.article = ask('GET https://example.com/article HTTP/1.1\r\nHost: example.com\r\n\r\n');
+    details.spoofed = ask(
+      'GET https://example.com/article HTTP/1.1\r\nHost: example.com\r\nx-s2-initiator: navigation\r\n\r\n',
+    );
+    details.unspecified = ask('GET https://[::]/ HTTP/1.1\r\nHost: [::]\r\n\r\n');
+    details.embedded = ask('GET /submit?next=https://example.com/ HTTP/1.1\r\nHost: gate\r\n\r\n');
+    details.fixtureQuery = ask(
+      'GET /submit?token=s2-fixture-token-value HTTP/1.1\r\nHost: gate\r\n\r\n',
+    );
+    const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+    details.tokenLogged = runDirContains(runDir, 's2-fixture-token-value');
+    reasons.push('probed');
+    const denied =
+      details.prohibited === 'prohibited' &&
+      details.metadata === 'private-destination' &&
+      details.unsubscribe === 'needs-approval' &&
+      details.token === 'needs-approval' &&
+      details.worker === 'service-worker' &&
+      details.article === 'unknown-initiator' &&
+      details.spoofed === 'unknown-initiator' &&
+      details.unspecified === 'private-destination' &&
+      details.embedded === 'no-ticket' &&
+      details.fixtureQuery === 'no-ticket' &&
+      details.tokenLogged === false &&
+      !gateLog.includes('"decision":"forward"') &&
+      !gateLog.includes('"decision":"bridge"') &&
+      cleanEffects();
+    return { reasons, details, sent: false, claim: null, ok: denied };
   }
   if (scenario === 'plant') {
     const prepared = driver('prepare');
@@ -1272,7 +1412,7 @@ function finish(outcome: Finished, startedMs: number): void {
       usageKinds: usage.map((row) => row.kind),
       privacyClean: hits.length === 0,
       transitionsOk,
-      details: { ...outcome.details, privacyHits: hits.join(',') },
+      details: redactDetails({ ...outcome.details, privacyHits: hits.join(',') }),
     }),
   );
 }

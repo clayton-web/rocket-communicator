@@ -18,3 +18,18 @@ export function rejectedHeader(names: Iterable<string>): string | null {
   }
   return null;
 }
+
+/** Headers the gate keeps. The bridge writes this serialization unchanged. */
+export function gateForwardHeaders(
+  headers: { get(name: string): string | undefined },
+  host: string,
+): Array<[string, string]> {
+  const kept: Array<[string, string]> = [['host', host]];
+  for (const name of FORWARDED_HEADERS) {
+    if (name === 'host') continue;
+    const value = headers.get(name);
+    if (value !== undefined) kept.push([name, value]);
+  }
+  kept.push(['connection', 'close']);
+  return kept;
+}

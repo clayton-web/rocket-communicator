@@ -18,6 +18,21 @@ export { screenUntrusted } from './record.js';
 export { writeStop, stopFile } from './stop.js';
 export { launchScenario, type LaunchResult } from './launch.js';
 export { materializeSlotWorkspace } from './slot-workspace.js';
+export {
+  classifyRequest,
+  isCredentialParam,
+  methodAfterRedirect,
+  redactDiagnostic,
+  redactedUrl,
+  TOKEN_QUERY_KEYS,
+  type Classification,
+  type RequestEffect,
+  type RequestInitiator,
+} from './classify-request.js';
+export { PROHIBITED_SOURCES, prohibitedSource } from './prohibited-sources.js';
+export { addressProblem, isPrivateAddress, parseNetworkDeny } from './destinations.js';
+export { forwardExact, systemRootBundle, type BridgeOutcome } from './bridge.js';
+export { GUEST_SUBUID_COUNT, SLOT_UID_SPAN, slotHostStart, slotPaths } from './slots.js';
 export { ACTION_TTL_MS, isActionId } from './ids.js';
 export { CREDENTIAL_URL_CASES, type CredentialUrlCase } from './credential-url-fixtures.js';
 export {

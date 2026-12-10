@@ -1,0 +1,11 @@
+# Lima is not installed or started by scripts/guest/build-debian-guest.sh.
+# Installing Lima needs a separate owner approval. This file is the prepared template.
+vmType: vz
+arch: aarch64
+cpus: 2
+memory: 4GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+networks: []
