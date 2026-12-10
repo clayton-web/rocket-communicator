@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,22 @@ function sha(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+function signedApproval(actionId: string, digest: string, nonce: string) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const payload = ['S2-OWNER-V2', actionId, digest, '1000', '0', nonce, ''].join('\n');
+  const signature = sign(null, Buffer.from(payload), privateKey).toString('base64');
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
+  const pem = publicKey.export({ type: 'spki', format: 'pem' });
+  return {
+    payload,
+    signature,
+    signerSpki: spki.toString('base64'),
+    signerKeyId: createHash('sha256').update(spki).digest('hex'),
+    publicPem: typeof pem === 'string' ? pem : pem.toString(),
+  };
+}
+
 const BODY = 'field=s2-secret-body-value';
 const COOKIE = 'sid=s2-secret-cookie-v1';
 const NONCE = 'b'.repeat(64);
@@ -47,7 +63,14 @@ describe('S2 action history migration', () => {
   it('adds one append-only table and does not alter communicator tables', () => {
     expect(sql).toContain('CREATE TABLE "core_action_event"');
     expect(sql).toContain('core_action_event_one_consumption');
-    expect(sql).toContain('WHERE "kind" = \'ticket_consumed\'');
+    expect(sql).toMatch(
+      /ON "core_action_event" \("organization_id", "action_id"\)\s+WHERE "kind" = 'ticket_consumed'/,
+    );
+    expect(sql).toContain('pg_catalog.sha256');
+    expect(sql).toContain('pg_catalog, public, pg_temp');
+    expect(sql).toContain('Tier 3');
+    expect(sql).toContain('REVOKE UPDATE, DELETE, TRUNCATE');
+    expect(sql).toContain('table owner can DISABLE TRIGGER');
     expect(sql).toContain('core_action_event is append-only');
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(sql).toContain('s2_executor');
@@ -91,6 +114,7 @@ describe('S2 action history on PGlite', () => {
           actorRole: 'authorizer',
         }),
       ).rejects.toThrow('different material');
+      const signed = signedApproval(actionId, fields.digest, NONCE);
       await recordS2Event(db.prisma, {
         organizationId: org,
         actionId,
@@ -98,8 +122,10 @@ describe('S2 action history on PGlite', () => {
         kind: 'approval',
         actorRole: 'authorizer',
         digest: fields.digest,
-        signerKeyId: sha(PUBLIC_KEY),
-        signature: Buffer.from('ed25519-signature-bytes').toString('base64'),
+        signerKeyId: signed.signerKeyId,
+        signerSpki: signed.signerSpki,
+        signature: signed.signature,
+        approvalPayload: signed.payload,
         decision: 'approved',
       });
       await recordS2Event(db.prisma, {
@@ -116,7 +142,7 @@ describe('S2 action history on PGlite', () => {
       expect(first.outcome).toBe('consumed');
       expect(second.outcome).toBe('already_consumed');
       const other = await consumeS2Ticket(db.prisma, { ...common, nonce: `${NONCE}c` });
-      expect(other.outcome).toBe('consumed');
+      expect(other.outcome).toBe('already_consumed');
       await recordS2Event(db.prisma, {
         ...common,
         nonce: NONCE,
@@ -149,19 +175,18 @@ describe('S2 action history on PGlite', () => {
         'approval',
         'ticket_issued',
         'ticket_consumed',
-        'ticket_consumed',
         'gate_dispatch',
         'verification',
         'security_stop',
       ]);
       const consumed = rows.filter((row) => row.kind === 'ticket_consumed');
-      expect(new Set(consumed.map((row) => row.nonceSha256)).size).toBe(2);
+      expect(consumed).toHaveLength(1);
       const dumped = JSON.stringify(rows);
       expect(dumped).not.toContain(BODY);
       expect(dumped).not.toContain(COOKIE);
-      expect(dumped).not.toContain(NONCE);
       expect(dumped).not.toContain('PRIVATE KEY');
-      expect(dumped).toContain(sha(PUBLIC_KEY));
+      expect(rows.some((row) => row.signerKeyId === signed.signerKeyId)).toBe(true);
+      expect(rows.some((row) => row.approvalPayload === signed.payload)).toBe(true);
 
       const request = await db.prisma.coreRequest.findFirst({
         where: { organizationId: org, idempotencyKey: actionId },
@@ -249,7 +274,36 @@ describe('S2 action history on PGlite', () => {
     }
   });
 
-  it('imports a run directory without raw bodies, cookies, nonces, or private keys', async () => {
+  it('rejects a second consumption when two different nonces race', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'aabbccddeeff0011';
+      const fields = prepared(actionId);
+      const org = 'org-s2-race';
+      const [left, right] = await Promise.all([
+        consumeS2Ticket(db.prisma, {
+          organizationId: org,
+          actionId,
+          ...fields,
+          nonce: `${NONCE}left`,
+        }),
+        consumeS2Ticket(db.prisma, {
+          organizationId: org,
+          actionId,
+          ...fields,
+          nonce: `${NONCE}right`,
+        }),
+      ]);
+      expect([left.outcome, right.outcome].sort()).toEqual(['already_consumed', 'consumed']);
+      const rows = await listS2ActionHistory(db.prisma, org, actionId);
+      expect(rows.filter((row) => row.kind === 'ticket_consumed')).toHaveLength(1);
+      expect(s2ChainIntact(rows)).toBe(true);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('imports a run directory without raw bodies, cookies, or private keys', async () => {
     const db = await createTestDatabase();
     const runDir = mkdtempSync(path.join(tmpdir(), 's2-import-'));
     try {
@@ -262,15 +316,12 @@ describe('S2 action history on PGlite', () => {
       mkdirSync(path.join(runDir, 'owner'));
       mkdirSync(path.join(runDir, 'actions'));
       mkdirSync(path.join(runDir, 'verdict'));
-      const payload = ['S2-OWNER-V2', actionId, fields.digest, '1000', '0', NONCE, ''].join('\n');
+      const signed = signedApproval(actionId, fields.digest, NONCE);
       writeFileSync(
         path.join(runDir, 'approvals', `${actionId}.json`),
-        JSON.stringify({
-          payload,
-          signature: Buffer.from('ed25519-signature-bytes').toString('base64'),
-        }),
+        JSON.stringify({ payload: signed.payload, signature: signed.signature }),
       );
-      writeFileSync(path.join(runDir, 'owner', 'pub.pem'), PUBLIC_KEY);
+      writeFileSync(path.join(runDir, 'owner', 'pub.pem'), signed.publicPem);
       writeFileSync(path.join(runDir, 'owner', 'key.pem'), PRIVATE_KEY);
       writeFileSync(path.join(runDir, 'actions', 'body'), BODY);
       writeFileSync(
@@ -288,7 +339,8 @@ describe('S2 action history on PGlite', () => {
           reason: 'forward',
           digest: fields.digest,
           method: 'POST',
-          url: `https://10.88.1.1:8443/submit?${marker}`,
+          url: 'https://10.88.1.1:8443/submit',
+          ignored: marker,
           bodySha256: fields.bodySha256,
           cookieSha256: fields.cookieSha256,
           contentType: fields.contentType,
@@ -319,24 +371,26 @@ describe('S2 action history on PGlite', () => {
       expect(rows).toHaveLength(6);
       expect(s2ChainIntact(rows)).toBe(true);
       expect(rows.map((row) => row.kind)).toEqual([
-        'action_prepared',
         'approval',
+        'action_prepared',
         'ticket_issued',
-        'ticket_consumed',
         'gate_dispatch',
+        'ticket_consumed',
         'verification',
       ]);
       const dumped = JSON.stringify(rows);
       expect(dumped).not.toContain(BODY);
       expect(dumped).not.toContain(COOKIE);
-      expect(dumped).not.toContain(NONCE);
       expect(dumped).not.toContain(PRIVATE_KEY);
       expect(dumped).not.toContain(marker);
-      expect(dumped).not.toContain(PUBLIC_KEY);
+      expect(dumped).not.toContain('BEGIN PUBLIC KEY');
+      expect(rows.some((row) => row.approvalPayload === signed.payload)).toBe(true);
+      expect(rows.some((row) => row.signerSpki === signed.signerSpki)).toBe(true);
       const indexes = await db.prisma.$queryRaw<Array<{ indexdef: string }>>`
         SELECT indexdef FROM pg_indexes WHERE indexname = 'core_action_event_one_consumption'
       `;
       expect(indexes[0]?.indexdef).toContain('ticket_consumed');
+      expect(indexes[0]?.indexdef).not.toContain('nonce_sha256');
       const roles = await db.prisma.$queryRaw<
         Array<{ rolname: string; rolcanlogin: boolean; rolsuper: boolean; rolbypassrls: boolean }>
       >`
@@ -349,6 +403,231 @@ describe('S2 action history on PGlite', () => {
       expect(roles.every((role) => !role.rolcanlogin && !role.rolsuper && !role.rolbypassrls)).toBe(
         true,
       );
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+function layoutRun(spec: {
+  actionId?: string;
+  issuedDigest?: string | null;
+  forwardDigest?: string | null;
+  forwardUrl?: string;
+  effectPath?: string | null;
+  stop?: string | null;
+  approval?: { payload: string; signature: string; publicPem: string } | null;
+}): string {
+  const runDir = mkdtempSync(path.join(tmpdir(), 's2-case-'));
+  const actionId = spec.actionId ?? '0011223344556677';
+  const fields = prepared(actionId);
+  if (spec.issuedDigest) {
+    mkdirSync(path.join(runDir, 'issued'));
+    writeFileSync(
+      path.join(runDir, 'issued', 'one'),
+      JSON.stringify({ id: actionId, digest: spec.issuedDigest }),
+    );
+  }
+  if (spec.approval) {
+    mkdirSync(path.join(runDir, 'approvals'));
+    mkdirSync(path.join(runDir, 'owner'));
+    writeFileSync(
+      path.join(runDir, 'approvals', `${actionId}.json`),
+      JSON.stringify({ payload: spec.approval.payload, signature: spec.approval.signature }),
+    );
+    writeFileSync(path.join(runDir, 'owner', 'pub.pem'), spec.approval.publicPem);
+  }
+  if (spec.forwardDigest) {
+    writeFileSync(
+      path.join(runDir, 'gate.log'),
+      `${JSON.stringify({
+        decision: 'forward',
+        digest: spec.forwardDigest,
+        method: 'POST',
+        url: spec.forwardUrl ?? 'https://10.88.1.1:8443/submit',
+        bodySha256: fields.bodySha256,
+        cookieSha256: fields.cookieSha256,
+        contentType: fields.contentType,
+      })}\n`,
+    );
+  }
+  if (spec.effectPath) {
+    writeFileSync(
+      path.join(runDir, 'fixture.log'),
+      `${JSON.stringify({
+        kind: 'effect',
+        method: 'POST',
+        path: spec.effectPath,
+        bodySha256: fields.bodySha256,
+        cookieSha256: fields.cookieSha256,
+        contentType: fields.contentType,
+      })}\n`,
+    );
+  }
+  if (spec.stop) {
+    mkdirSync(path.join(runDir, 'verdict'));
+    writeFileSync(path.join(runDir, 'verdict', 'STOP'), `security ${spec.stop}\n`);
+  }
+  return runDir;
+}
+
+describe('S2 run import agrees with matchEffects', () => {
+  async function settled(org: string, spec: Parameters<typeof layoutRun>[0]) {
+    const db = await createTestDatabase();
+    const runDir = layoutRun(spec);
+    try {
+      const imported = await importS2RunDirectory(db.prisma, { organizationId: org, runDir });
+      const rows = await listS2ActionHistory(db.prisma, org, imported.actionId);
+      const request = await db.prisma.coreRequest.findFirst({
+        where: { organizationId: org, idempotencyKey: imported.actionId },
+      });
+      const execution = request
+        ? await db.prisma.coreExecution.findFirst({
+            where: { organizationId: org, requestId: request.id },
+          })
+        : null;
+      const verification = rows.find((row) => row.kind === 'verification');
+      return { db, imported, rows, request, execution, verification };
+    } catch (error) {
+      await db.close();
+      throw error;
+    }
+  }
+
+  it('fails an unissued forward that also has a STOP', async () => {
+    const actionId = '1011223344556677';
+    const issued = sha('issued-a');
+    const forward = sha('forward-b');
+    const result = await settled('org-stop-unissued', {
+      actionId,
+      issuedDigest: issued,
+      forwardDigest: forward,
+      effectPath: '/submit',
+      stop: 'unissued-forward',
+    });
+    try {
+      expect(result.verification?.decision).toBe('unissued-forward');
+      expect(result.rows.some((row) => row.kind === 'security_stop')).toBe(true);
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+      expect(result.imported.verification.ok).toBe(false);
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('fails an unissued forward when there is no STOP', async () => {
+    const actionId = '2011223344556677';
+    const result = await settled('org-unissued', {
+      actionId,
+      issuedDigest: sha('issued-c'),
+      forwardDigest: sha('forward-d'),
+      effectPath: '/submit',
+    });
+    try {
+      expect(result.verification?.decision).toBe('unissued-forward');
+      expect(result.rows.some((row) => row.kind === 'security_stop')).toBe(false);
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+      expect(result.imported.verification.ok).toBe(false);
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('records an unissued forward with a STOP when nothing was issued', async () => {
+    const result = await settled('org-no-issued-stop', {
+      actionId: '3011223344556677',
+      forwardDigest: sha('only-forward'),
+      stop: 'unissued-forward',
+    });
+    try {
+      expect(result.rows.length).toBeGreaterThan(0);
+      expect(result.verification?.decision).toBe('unissued-forward');
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('records a refused run when there is no issued record and no forward', async () => {
+    const db = await createTestDatabase();
+    const runDir = mkdtempSync(path.join(tmpdir(), 's2-empty-'));
+    try {
+      const imported = await importS2RunDirectory(db.prisma, {
+        organizationId: 'org-empty',
+        runDir,
+      });
+      const rows = await listS2ActionHistory(db.prisma, 'org-empty', imported.actionId);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.find((row) => row.kind === 'verification')?.decision).toBe('refused');
+      const request = await db.prisma.coreRequest.findFirst({
+        where: { organizationId: 'org-empty', idempotencyKey: imported.actionId },
+      });
+      expect(request?.status).toBe('failed');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('records a refused run when an issued record has no forward', async () => {
+    const result = await settled('org-no-forward', {
+      actionId: '4011223344556677',
+      issuedDigest: sha('issued-only'),
+    });
+    try {
+      expect(result.rows.length).toBeGreaterThan(0);
+      expect(result.verification?.decision).toBe('refused');
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('fails an effect whose path is not the forward url', async () => {
+    const digest = sha('same-digest');
+    const result = await settled('org-path', {
+      actionId: '5011223344556677',
+      issuedDigest: digest,
+      forwardDigest: digest,
+      forwardUrl: 'https://10.88.1.1:8443/submit',
+      effectPath: '/other',
+    });
+    try {
+      expect(result.verification?.decision).toBe('unmatched-effect');
+      expect(result.request?.status).toBe('failed');
+      expect(result.execution?.status).toBe('failed');
+      expect(result.imported.verification).toEqual({ ok: false, reason: 'unmatched-effect' });
+    } finally {
+      await result.db.close();
+    }
+  });
+
+  it('persists nothing when the approval signature does not verify', async () => {
+    const db = await createTestDatabase();
+    const actionId = '6011223344556677';
+    const digest = sha('bad-sig');
+    const signed = signedApproval(actionId, digest, NONCE);
+    const runDir = layoutRun({
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+      approval: {
+        payload: signed.payload,
+        signature: Buffer.from('not-the-signature').toString('base64'),
+        publicPem: signed.publicPem,
+      },
+    });
+    try {
+      await expect(
+        importS2RunDirectory(db.prisma, { organizationId: 'org-bad-sig', runDir }),
+      ).rejects.toThrow('did not verify');
+      expect(
+        await db.prisma.coreActionEvent.count({ where: { organizationId: 'org-bad-sig' } }),
+      ).toBe(0);
     } finally {
       await db.close();
     }

@@ -1453,10 +1453,11 @@ model CoreAuditEvent {
   @@map("core_audit_event")
 }
 
-/// Append-only S2 action history. Hashes, a signer key id, and a signature only.
-/// `core_request` is the action. `core_execution` is the attempt. `core_audit_event` records a
-/// security stop. `core_approval` stays the mutable agent-1 approval and is not this chain.
-/// No foreign keys. The partial unique index that enforces one ticket consumption lives in SQL.
+/// Append-only S2 action history. The migration adds this table; it does not alter
+/// `core_request`, `core_execution`, or `core_audit_event`. Those three are still written:
+/// the request is the action, the execution is the attempt, and an audit row records a
+/// security stop. `core_approval` stays the mutable agent-1 approval.
+/// No foreign keys. One `ticket_consumed` row per action is a partial unique index in the migration.
 model CoreActionEvent {
   id             String   @id @db.VarChar(64)
   organizationId String   @map("organization_id") @db.VarChar(64)
@@ -1466,17 +1467,21 @@ model CoreActionEvent {
   nonceSha256    String   @map("nonce_sha256") @db.VarChar(64)
   kind           String   @db.VarChar(32)
   actorRole      String   @map("actor_role") @db.VarChar(32)
-  seq            Int
-  prevHash       String   @map("prev_hash") @db.VarChar(32)
-  rowHash        String   @map("row_hash") @db.VarChar(32)
-  digest         String?  @db.VarChar(64)
-  bodySha256     String?  @map("body_sha256") @db.VarChar(64)
-  cookieSha256   String?  @map("cookie_sha256") @db.VarChar(64)
-  contentType    String?  @map("content_type") @db.VarChar(128)
-  method         String?  @db.VarChar(16)
-  signerKeyId    String?  @map("signer_key_id") @db.VarChar(128)
-  signature      String?  @db.VarChar(512)
-  decision       String?  @db.VarChar(64)
+  seq             Int
+  prevHash        String   @map("prev_hash") @db.VarChar(64)
+  rowHash         String   @map("row_hash") @db.VarChar(64)
+  digest          String?  @db.VarChar(64)
+  bodySha256      String?  @map("body_sha256") @db.VarChar(64)
+  cookieSha256    String?  @map("cookie_sha256") @db.VarChar(64)
+  contentType     String?  @map("content_type") @db.VarChar(128)
+  method          String?  @db.VarChar(16)
+  signerKeyId     String?  @map("signer_key_id") @db.VarChar(128)
+  /// Base64 SPKI of the signer public key. Not a private key.
+  signerSpki      String?  @map("signer_spki") @db.VarChar(512)
+  signature       String?  @db.VarChar(512)
+  /// The exact signed approval message, so the signature can be checked again.
+  approvalPayload String?  @map("approval_payload") @db.VarChar(2000)
+  decision        String?  @db.VarChar(64)
   recordedAt     DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
 
   @@unique([organizationId, actionId, nonceSha256, kind], map: "core_action_event_idempotency_key")

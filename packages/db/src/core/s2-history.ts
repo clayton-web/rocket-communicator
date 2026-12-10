@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 
 import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
 import {
@@ -47,7 +47,8 @@ const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIO
 const CONTENT_TYPE =
   /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}$/;
 const SIGNATURE = /^[A-Za-z0-9+/=_-]{16,512}$/;
-const GENESIS = '0'.repeat(32);
+const GENESIS = '0'.repeat(64);
+const SPKI = /^[A-Za-z0-9+/]{16,508}={0,2}$/;
 const S2_ACTOR = 's2-action';
 
 const DIGEST_REQUIRED = new Set<S2EventKind>([
@@ -70,7 +71,9 @@ export interface RecordS2EventInput {
   contentType?: string | null;
   method?: string | null;
   signerKeyId?: string | null;
+  signerSpki?: string | null;
   signature?: string | null;
+  approvalPayload?: string | null;
   decision?: string | null;
 }
 
@@ -86,7 +89,9 @@ interface NormalizedS2Event {
   contentType: string | null;
   method: string | null;
   signerKeyId: string | null;
+  signerSpki: string | null;
   signature: string | null;
+  approvalPayload: string | null;
   decision: string | null;
 }
 
@@ -95,6 +100,8 @@ export interface S2ChainRow {
   prevHash: string;
   rowHash: string;
   organizationId: string;
+  requestId: string;
+  executionId: string | null;
   actionId: string;
   nonceSha256: string;
   kind: string;
@@ -105,12 +112,22 @@ export interface S2ChainRow {
   contentType: string | null;
   method: string | null;
   signerKeyId: string | null;
+  signerSpki: string | null;
   signature: string | null;
+  approvalPayload: string | null;
   decision: string | null;
 }
 
+export type S2VerifyFailure =
+  | 'unissued-forward'
+  | 'unmatched-effect'
+  | 'unmatched-forward'
+  | 'broken-chain'
+  | 'refused'
+  | 'failed';
+
 export type S2VerifyResult =
-  { ok: true; issuedDigest: string } | { ok: false; reason: 'unissued-forward' | 'broken-chain' };
+  { ok: true; issuedDigest: string } | { ok: false; reason: S2VerifyFailure };
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -144,13 +161,19 @@ function optionalText(value: string | null | undefined): string | null {
   return value;
 }
 
+function prefixed(value: string): string {
+  return `${Buffer.byteLength(value, 'utf8')}:${value}`;
+}
+
 /**
- * Canonical chain material. The SQL trigger joins the same fields with '|' and hashes with md5.
- * NULL is an empty string. The raw nonce is not an input. Action digests stay sha256.
+ * Canonical chain material. Each field is its UTF-8 byte length, a colon, then the bytes.
+ * NULL is an empty string. Order matches the SQL trigger, including request and execution ids.
  */
 export function s2EventRowHash(row: S2ChainRow): string {
   const material = [
     row.organizationId,
+    row.requestId,
+    row.executionId ?? '',
     row.actionId,
     row.nonceSha256,
     row.kind,
@@ -164,9 +187,42 @@ export function s2EventRowHash(row: S2ChainRow): string {
     row.method ?? '',
     row.signerKeyId ?? '',
     row.signature ?? '',
+    row.approvalPayload ?? '',
+    row.signerSpki ?? '',
     row.decision ?? '',
-  ].join('|');
-  return createHash('md5').update(material, 'utf8').digest('hex');
+  ]
+    .map(prefixed)
+    .join('');
+  return sha256(material);
+}
+
+/** Ed25519 check of the stored approval. A bad key id, SPKI, or signature is not ok. */
+export function s2ApprovalSignatureOk(input: {
+  payload: string;
+  signature: string;
+  signerSpki: string;
+  signerKeyId: string;
+}): boolean {
+  let spki: Buffer;
+  try {
+    spki = Buffer.from(input.signerSpki, 'base64');
+  } catch {
+    return false;
+  }
+  const keyId = createHash('sha256').update(spki).digest('hex');
+  if (spki.length < 16 || keyId !== input.signerKeyId) return false;
+  try {
+    const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    if (key.asymmetricKeyType !== 'ed25519') return false;
+    return verify(
+      null,
+      Buffer.from(input.payload, 'utf8'),
+      key,
+      Buffer.from(input.signature, 'base64'),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function s2ChainIntact(rows: readonly S2ChainRow[]): boolean {
@@ -217,6 +273,14 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
   if (signature !== null && !SIGNATURE.test(signature)) {
     throw persistenceValidation('S2 signature is not a bounded signature encoding.');
   }
+  const signerSpki = optionalText(input.signerSpki);
+  if (signerSpki !== null && !SPKI.test(signerSpki)) {
+    throw persistenceValidation('S2 signer SPKI is not a bounded public key.');
+  }
+  const approvalPayload = optionalText(input.approvalPayload);
+  if (approvalPayload !== null && approvalPayload.length > 2000) {
+    throw persistenceValidation('S2 approval payload is too long.');
+  }
   const decision = optionalText(input.decision);
   if (decision !== null && !TOKEN.test(decision)) {
     throw persistenceValidation('S2 decision is not a bounded token.');
@@ -224,8 +288,21 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
   if (kind === 'action_prepared' && (!bodySha256 || !cookieSha256 || !contentType || !method)) {
     throw persistenceValidation('S2 prepared action stores digest fields only.');
   }
-  if (kind === 'approval' && (!signerKeyId || !signature || decision !== 'approved')) {
-    throw persistenceValidation('S2 approval stores a signer key id and a signature.');
+  if (
+    kind === 'approval' &&
+    (!signerKeyId ||
+      !signature ||
+      !signerSpki ||
+      !approvalPayload ||
+      decision !== 'approved' ||
+      !s2ApprovalSignatureOk({
+        payload: approvalPayload,
+        signature,
+        signerSpki,
+        signerKeyId,
+      }))
+  ) {
+    throw persistenceValidation('S2 approval signature did not verify.');
   }
   if (
     (kind === 'verification' || kind === 'security_stop' || kind === 'ticket_issued') &&
@@ -240,6 +317,7 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
     contentType,
     method,
     signerKeyId,
+    signerSpki,
     signature,
     decision,
   ];
@@ -247,7 +325,7 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
     throw persistenceValidation('S2 history stores hashes, not the raw nonce.');
   }
   if (
-    [signerKeyId, signature, decision, contentType].some(
+    [signerKeyId, signerSpki, signature, decision, contentType].some(
       (field) => field !== null && (field.includes('PRIVATE KEY') || field.includes('BEGIN ')),
     )
   ) {
@@ -265,7 +343,9 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
     contentType,
     method,
     signerKeyId,
+    signerSpki,
     signature,
+    approvalPayload,
     decision,
   };
 }
@@ -278,7 +358,9 @@ function sameMaterial(
     contentType: string | null;
     method: string | null;
     signerKeyId: string | null;
+    signerSpki: string | null;
     signature: string | null;
+    approvalPayload: string | null;
     decision: string | null;
     actorRole: string;
   },
@@ -292,7 +374,9 @@ function sameMaterial(
     existing.contentType === input.contentType &&
     existing.method === input.method &&
     existing.signerKeyId === input.signerKeyId &&
+    existing.signerSpki === input.signerSpki &&
     existing.signature === input.signature &&
+    existing.approvalPayload === input.approvalPayload &&
     existing.decision === input.decision
   );
 }
@@ -389,6 +473,16 @@ async function insertS2Event(
 
   return db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
+    if (input.kind === 'ticket_consumed') {
+      const consumed = await tx.coreActionEvent.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          kind: 'ticket_consumed',
+        },
+      });
+      if (consumed) return { record: consumed, created: false };
+    }
     const existing = await tx.coreActionEvent.findFirst({
       where: {
         organizationId: input.organizationId,
@@ -447,7 +541,9 @@ async function insertS2Event(
         contentType: input.contentType,
         method: input.method,
         signerKeyId: input.signerKeyId,
+        signerSpki: input.signerSpki,
         signature: input.signature,
+        approvalPayload: input.approvalPayload,
         decision: input.decision,
       },
     });
@@ -471,21 +567,36 @@ export async function recordS2Event(db: DbClient, input: RecordS2EventInput) {
   }
 }
 
-/** Insert the one consumption row. A second call does not add a row. */
+async function findConsumption(db: DbClient, organizationId: string, actionId: string) {
+  return db.coreActionEvent.findFirst({
+    where: { organizationId, actionId, kind: 'ticket_consumed' },
+    orderBy: { seq: 'asc' },
+  });
+}
+
+/** Insert the one consumption row for an action. A different nonce does not add a second row. */
 export async function consumeS2Ticket(
   db: DbClient,
   input: Omit<RecordS2EventInput, 'kind' | 'actorRole' | 'decision'> & { decision?: string | null },
 ) {
-  const result = await recordS2Event(db, {
-    ...input,
-    kind: 'ticket_consumed',
-    actorRole: 'gate',
-    decision: input.decision ?? 'consumed',
-  });
-  return {
-    outcome: result.created ? ('consumed' as const) : ('already_consumed' as const),
-    record: result.record,
-  };
+  const prior = await findConsumption(db, input.organizationId, input.actionId);
+  if (prior) return { outcome: 'already_consumed' as const, record: prior };
+  try {
+    const result = await recordS2Event(db, {
+      ...input,
+      kind: 'ticket_consumed',
+      actorRole: 'gate',
+      decision: input.decision ?? 'consumed',
+    });
+    if (result.created) return { outcome: 'consumed' as const, record: result.record };
+    const row = (await findConsumption(db, input.organizationId, input.actionId)) ?? result.record;
+    return { outcome: 'already_consumed' as const, record: row };
+  } catch (error) {
+    if (!isUniqueConflict(error)) throw error;
+    const row = await findConsumption(db, input.organizationId, input.actionId);
+    if (!row) throw error;
+    return { outcome: 'already_consumed' as const, record: row };
+  }
 }
 
 export async function listS2ActionHistory(db: DbClient, organizationId: string, actionId: string) {
@@ -508,10 +619,30 @@ export async function verifyS2Forward(
   }
   const rows = await listS2ActionHistory(db, input.organizationId, input.actionId);
   if (!s2ChainIntact(rows)) return { ok: false, reason: 'broken-chain' };
-  const issued = rows.filter(
-    (row) => row.kind === 'ticket_issued' && row.actorRole === 'authorizer',
+  const issued = new Set(
+    rows
+      .filter((row) => row.kind === 'ticket_issued' && row.actorRole === 'authorizer')
+      .map((row) => row.digest)
+      .filter((digest): digest is string => digest !== null),
   );
-  const match = issued.find((row) => row.digest === input.forwardDigest);
-  if (!match?.digest) return { ok: false, reason: 'unissued-forward' };
-  return { ok: true, issuedDigest: match.digest };
+  const forwards = rows.filter((row) => row.kind === 'gate_dispatch' && row.decision === 'forward');
+  if (forwards.some((row) => !row.digest || !issued.has(row.digest))) {
+    return { ok: false, reason: 'unissued-forward' };
+  }
+  const verification = [...rows].reverse().find((row) => row.kind === 'verification');
+  if (verification && verification.decision !== 'matched') {
+    const reason = verification.decision;
+    if (
+      reason === 'unissued-forward' ||
+      reason === 'unmatched-effect' ||
+      reason === 'unmatched-forward' ||
+      reason === 'refused' ||
+      reason === 'failed'
+    ) {
+      return { ok: false, reason };
+    }
+    return { ok: false, reason: 'failed' };
+  }
+  if (!issued.has(input.forwardDigest)) return { ok: false, reason: 'unissued-forward' };
+  return { ok: true, issuedDigest: input.forwardDigest };
 }

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import {
   closeSync,
   constants,
@@ -12,9 +12,16 @@ import path from 'node:path';
 
 import type { DbClient } from '../client/create-prisma-client.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
-import { recordS2Event, verifyS2Forward, type S2VerifyResult } from './s2-history.js';
+import {
+  consumeS2Ticket,
+  recordS2Event,
+  s2ApprovalSignatureOk,
+  verifyS2Forward,
+  type S2VerifyResult,
+} from './s2-history.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const TOKEN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 interface IssuedRecord {
   id: string;
@@ -26,12 +33,15 @@ interface GateLine {
   reason?: string;
   digest?: string;
   method?: string;
+  url?: string;
   bodySha256?: string;
   cookieSha256?: string;
   contentType?: string;
+  path?: string;
 }
 
 interface EffectLine {
+  kind?: string;
   method?: string;
   path?: string;
   bodySha256?: string;
@@ -39,8 +49,17 @@ interface EffectLine {
   contentType?: string;
 }
 
-function sha256(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
+interface VerifiedApproval {
+  payload: string;
+  signature: string;
+  signerKeyId: string;
+  signerSpki: string;
+  nonce: string;
+  digest: string;
+}
+
+function sha256Buffer(value: Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 /** Read a regular file and refuse a symlink. Returns null when the path is absent. */
@@ -99,7 +118,7 @@ function parseApproval(payload: string): { id: string; digest: string; nonce: st
   const id = lines[1] ?? '';
   const digest = lines[2] ?? '';
   const nonce = lines[5] ?? '';
-  if (!id || !HEX64.test(digest) || nonce.length < 8) return null;
+  if (!TOKEN.test(id) || !HEX64.test(digest) || nonce.length < 8) return null;
   return { id, digest, nonce };
 }
 
@@ -109,16 +128,32 @@ function httpMethod(value: string | undefined): string | null {
   return null;
 }
 
-function judgeRun(
+function hexOrNull(value: string | undefined): string | null {
+  return value && HEX64.test(value) ? value : null;
+}
+
+/**
+ * Same comparison as packages/s2-action matchEffects, including the effect path.
+ * Forwards are the unfiltered gate lines whose decision is forward.
+ */
+function matchEffects(
   effects: readonly EffectLine[],
-  forwards: readonly GateLine[],
-  issuedDigest: string,
-): 'matched' | 'unissued-forward' | 'unmatched-effect' {
-  if (forwards.some((line) => line.digest !== issuedDigest)) return 'unissued-forward';
+  gate: readonly GateLine[],
+  issuedDigests: ReadonlySet<string>,
+):
+  | { ok: true }
+  | { ok: false; reason: 'unissued-forward' | 'unmatched-effect' | 'unmatched-forward' } {
+  const forwards = gate.filter((record) => record.decision === 'forward');
+  for (const forward of forwards) {
+    if (!forward.digest || !issuedDigests.has(forward.digest)) {
+      return { ok: false, reason: 'unissued-forward' };
+    }
+  }
   const used = new Set<number>();
   for (const effect of effects) {
     const index = forwards.findIndex((forward, forwardIndex) => {
       if (used.has(forwardIndex)) return false;
+      if (!forward.url || !effect.path || !forward.url.endsWith(effect.path)) return false;
       return (
         forward.method === effect.method &&
         forward.bodySha256 === effect.bodySha256 &&
@@ -126,145 +161,230 @@ function judgeRun(
         forward.contentType === effect.contentType
       );
     });
-    if (index < 0) return 'unmatched-effect';
+    if (index < 0) return { ok: false, reason: 'unmatched-effect' };
     used.add(index);
   }
-  if (used.size !== forwards.length) return 'unmatched-effect';
-  return 'matched';
+  if (used.size !== forwards.length) return { ok: false, reason: 'unmatched-forward' };
+  return { ok: true };
+}
+
+function readStop(runDir: string): string | null {
+  const text = readText(path.join(runDir, 'verdict', 'STOP'));
+  if (text === null) return null;
+  return /^security ([a-z0-9-]{1,64})\n?$/.exec(text)?.[1] ?? 'failed';
+}
+
+function discoverActionId(runDir: string, issued: readonly IssuedRecord[]): string {
+  const issuedId = issued.find((row) => TOKEN.test(row.id))?.id;
+  if (issuedId) return issuedId;
+  for (const name of names(path.join(runDir, 'approvals'))) {
+    const id = name.replace(/\.json$/, '');
+    if (TOKEN.test(id)) return id;
+  }
+  for (const name of names(path.join(runDir, 'control'))) {
+    const match = /^(?:issue|consumed|arm)-([a-z0-9][a-z0-9_-]{0,63})$/.exec(name);
+    if (match?.[1]) return match[1];
+  }
+  return 's2-refused';
+}
+
+function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } | null {
+  try {
+    const key = createPublicKey(pem);
+    if (key.asymmetricKeyType !== 'ed25519') return null;
+    const der = key.export({ type: 'spki', format: 'der' });
+    const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
+    return { signerSpki: spki.toString('base64'), signerKeyId: sha256Buffer(spki) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the approval and check its Ed25519 signature before any history row is written.
+ * A file that does not verify fails closed. A missing file is a refused run, not an error.
+ */
+function readVerifiedApproval(runDir: string, actionId: string): VerifiedApproval | null {
+  const approval = readJson<{ payload?: string; signature?: string }>(
+    path.join(runDir, 'approvals', `${actionId}.json`),
+  );
+  if (!approval) return null;
+  const claims = approval.payload ? parseApproval(approval.payload) : null;
+  const publicKey = readText(path.join(runDir, 'owner', 'pub.pem'));
+  const signature = approval.signature ?? '';
+  const spki = publicKey && !publicKey.includes('PRIVATE KEY') ? spkiFromPem(publicKey) : null;
+  if (!claims || claims.id !== actionId || !spki || !signature) {
+    throw persistenceValidation('S2 approval signature did not verify.');
+  }
+  if (
+    !s2ApprovalSignatureOk({
+      payload: approval.payload ?? '',
+      signature,
+      signerSpki: spki.signerSpki,
+      signerKeyId: spki.signerKeyId,
+    })
+  ) {
+    throw persistenceValidation('S2 approval signature did not verify.');
+  }
+  return {
+    payload: approval.payload ?? '',
+    signature,
+    signerKeyId: spki.signerKeyId,
+    signerSpki: spki.signerSpki,
+    nonce: claims.nonce,
+    digest: claims.digest,
+  };
+}
+
+function judgeDecision(
+  effects: readonly EffectLine[],
+  gate: readonly GateLine[],
+  issuedDigests: ReadonlySet<string>,
+  stopReason: string | null,
+): string {
+  const forwards = gate.filter((line) => line.decision === 'forward');
+  if (forwards.length === 0 && (issuedDigests.size === 0 || effects.length === 0)) {
+    return stopReason ?? 'refused';
+  }
+  const judged = matchEffects(effects, gate, issuedDigests);
+  if (!judged.ok) return judged.reason;
+  return stopReason ?? 'matched';
 }
 
 /**
  * Append one finished run directory into Core history.
- * Reads the authorizer's issued record, the approval signature, and hash fields.
- * Does not read actions/, inbox/, executor/, private keys, or raw bodies.
+ * The STOP file is read first. Forwards are judged unfiltered, with the effect path,
+ * against every digest the authorizer issued. Refused and empty runs are recorded.
+ * A present approval whose signature does not verify is not imported.
  */
 export async function importS2RunDirectory(
   db: DbClient,
   input: { organizationId: string; runDir: string },
 ): Promise<{ actionId: string; verification: S2VerifyResult }> {
-  const issuedDir = path.join(input.runDir, 'issued');
+  const stopReason = readStop(input.runDir);
   const issued: IssuedRecord[] = [];
-  for (const name of names(issuedDir)) {
-    const parsed = readJson<{ id?: string; digest?: string }>(path.join(issuedDir, name));
-    if (parsed?.id && parsed.digest && HEX64.test(parsed.digest)) {
+  for (const name of names(path.join(input.runDir, 'issued'))) {
+    const parsed = readJson<{ id?: string; digest?: string }>(
+      path.join(input.runDir, 'issued', name),
+    );
+    if (parsed?.id && parsed.digest && TOKEN.test(parsed.id) && HEX64.test(parsed.digest)) {
       issued.push({ id: parsed.id, digest: parsed.digest });
     }
   }
-  if (issued.length !== 1 || !issued[0]) {
-    throw persistenceValidation('S2 run import expects one authorizer issued record.');
-  }
-  const actionId = issued[0].id;
-  const digest = issued[0].digest;
-  const approval = readJson<{ payload?: string; signature?: string }>(
-    path.join(input.runDir, 'approvals', `${actionId}.json`),
-  );
-  const claims = approval?.payload ? parseApproval(approval.payload) : null;
-  if (!claims || claims.id !== actionId || claims.digest !== digest) {
-    throw persistenceValidation('S2 run import could not read the authorizer approval.');
-  }
-  const signature = approval?.signature ?? '';
-  const publicKey = readText(path.join(input.runDir, 'owner', 'pub.pem'));
-  if (!publicKey || publicKey.includes('PRIVATE KEY')) {
-    throw persistenceValidation('S2 run import requires the owner public key.');
-  }
-  const signerKeyId = sha256(publicKey);
-  const consumed = readJson<{ nonce?: string }>(
-    path.join(input.runDir, 'control', `consumed-${actionId}`),
-  );
-  const dispatchNonce = consumed?.nonce ?? '';
+  const actionId = discoverActionId(input.runDir, issued);
+  const approval = readVerifiedApproval(input.runDir, actionId);
   const gate = readJsonLines<GateLine>(path.join(input.runDir, 'gate.log'));
-  const forwards = gate.filter((line) => line.decision === 'forward' && line.digest === digest);
-  const forward = forwards[0];
-  const method = httpMethod(forward?.method);
-  const contentType = forward?.contentType ?? null;
-  const bodySha256 =
-    forward?.bodySha256 && HEX64.test(forward.bodySha256) ? forward.bodySha256 : null;
-  const cookieSha256 =
-    forward?.cookieSha256 && HEX64.test(forward.cookieSha256) ? forward.cookieSha256 : null;
-  if (!method || !contentType || !bodySha256 || !cookieSha256) {
-    throw persistenceValidation('S2 run import requires prepared digest fields from the gate log.');
-  }
+  const effects = readJsonLines<EffectLine>(path.join(input.runDir, 'fixture.log'));
+  const issuedDigests = new Set(issued.map((row) => row.digest));
+  const decision = judgeDecision(effects, gate, issuedDigests, stopReason);
+  const forwards = gate.filter((line) => line.decision === 'forward' && hexOrNull(line.digest));
+  const matchedForward = forwards.find((line) => line.digest && issuedDigests.has(line.digest));
+  const digest = issued[0]?.digest ?? hexOrNull(forwards[0]?.digest) ?? approval?.digest ?? null;
 
-  const prepared = {
-    organizationId: input.organizationId,
-    actionId,
-    digest,
-    bodySha256,
-    cookieSha256,
-    contentType,
-    method,
-  };
-  await recordS2Event(db, {
-    ...prepared,
-    nonce: `prepare:${actionId}`,
-    kind: 'action_prepared',
-    actorRole: 'authorizer',
-  });
-  await recordS2Event(db, {
-    organizationId: input.organizationId,
-    actionId,
-    nonce: claims.nonce,
-    kind: 'approval',
-    actorRole: 'authorizer',
-    digest,
-    signerKeyId,
-    signature,
-    decision: 'approved',
-  });
-  await recordS2Event(db, {
-    organizationId: input.organizationId,
-    actionId,
-    nonce: claims.nonce,
-    kind: 'ticket_issued',
-    actorRole: 'authorizer',
-    digest,
-    decision: 'issued',
-  });
-  if (dispatchNonce.length >= 8) {
+  const base = { organizationId: input.organizationId, actionId };
+  if (stopReason) {
     await recordS2Event(db, {
-      ...prepared,
-      nonce: dispatchNonce,
-      kind: 'ticket_consumed',
-      actorRole: 'gate',
-      decision: 'consumed',
+      ...base,
+      nonce: `stop:${stopReason}`,
+      kind: 'security_stop',
+      actorRole: 'verifier',
+      decision: stopReason,
     });
+  }
+  if (approval) {
     await recordS2Event(db, {
-      ...prepared,
-      nonce: dispatchNonce,
+      ...base,
+      nonce: approval.nonce,
+      kind: 'approval',
+      actorRole: 'authorizer',
+      digest: approval.digest,
+      signerKeyId: approval.signerKeyId,
+      signerSpki: approval.signerSpki,
+      signature: approval.signature,
+      approvalPayload: approval.payload,
+      decision: 'approved',
+    });
+  }
+  const preparedSource = matchedForward ?? null;
+  const preparedBody = hexOrNull(preparedSource?.bodySha256);
+  const preparedCookie = hexOrNull(preparedSource?.cookieSha256);
+  const preparedType = preparedSource?.contentType ?? null;
+  const preparedMethod = httpMethod(preparedSource?.method);
+  if (
+    digest &&
+    issuedDigests.has(digest) &&
+    preparedBody &&
+    preparedCookie &&
+    preparedType &&
+    preparedMethod
+  ) {
+    await recordS2Event(db, {
+      ...base,
+      nonce: `prepare:${actionId}`,
+      kind: 'action_prepared',
+      actorRole: 'authorizer',
+      digest,
+      bodySha256: preparedBody,
+      cookieSha256: preparedCookie,
+      contentType: preparedType,
+      method: preparedMethod,
+    });
+  }
+  for (const row of issued) {
+    await recordS2Event(db, {
+      ...base,
+      nonce: `issued:${row.digest}`,
+      kind: 'ticket_issued',
+      actorRole: 'authorizer',
+      digest: row.digest,
+      decision: 'issued',
+    });
+  }
+  for (const [index, forward] of forwards.entries()) {
+    const forwardDigest = hexOrNull(forward.digest);
+    if (!forwardDigest) continue;
+    await recordS2Event(db, {
+      ...base,
+      nonce: `gate:${index}:${forwardDigest}`,
       kind: 'gate_dispatch',
       actorRole: 'gate',
+      digest: forwardDigest,
+      bodySha256: hexOrNull(forward.bodySha256),
+      cookieSha256: hexOrNull(forward.cookieSha256),
+      contentType: forward.contentType ?? null,
+      method: httpMethod(forward.method),
       decision: 'forward',
     });
   }
-
-  const effects = readJsonLines<EffectLine>(path.join(input.runDir, 'fixture.log'));
-  const verdict = judgeRun(effects, forwards, digest);
+  const consumed = readJson<{ nonce?: string }>(
+    path.join(input.runDir, 'control', `consumed-${actionId}`),
+  );
+  if (digest && consumed?.nonce && consumed.nonce.length >= 8) {
+    await consumeS2Ticket(db, {
+      ...base,
+      nonce: consumed.nonce,
+      digest,
+      bodySha256: preparedBody,
+      cookieSha256: preparedCookie,
+      contentType: preparedType,
+      method: preparedMethod,
+    });
+  }
   await recordS2Event(db, {
-    organizationId: input.organizationId,
-    actionId,
+    ...base,
     nonce: `verify:${actionId}`,
     kind: 'verification',
     actorRole: 'verifier',
     digest,
-    decision: verdict,
+    decision,
   });
-  const stop = readText(path.join(input.runDir, 'verdict', 'STOP'));
-  if (stop) {
-    const reason = /^security ([a-z0-9-]{1,64})\n?$/.exec(stop)?.[1];
-    if (!reason) throw persistenceValidation('S2 security stop reason is not a token.');
-    await recordS2Event(db, {
-      organizationId: input.organizationId,
-      actionId,
-      nonce: `stop:${reason}`,
-      kind: 'security_stop',
-      actorRole: 'verifier',
-      decision: reason,
-    });
-  }
-  const verification = await verifyS2Forward(db, {
-    organizationId: input.organizationId,
-    actionId,
-    forwardDigest: digest,
-  });
+  const forwardDigest = hexOrNull(forwards[0]?.digest) ?? digest;
+  const verification = forwardDigest
+    ? await verifyS2Forward(db, {
+        organizationId: input.organizationId,
+        actionId,
+        forwardDigest,
+      })
+    : ({ ok: false, reason: 'refused' } as const);
   return { actionId, verification };
 }

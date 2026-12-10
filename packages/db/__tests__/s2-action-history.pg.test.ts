@@ -77,11 +77,37 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
           seq, prev_hash, row_hash, digest, decision
         ) VALUES (
           ${`s2e_second_${stamp}`}, ${organizationId}, ${winner.requestId}, ${actionId},
-          ${sha(nonce)}, 'ticket_consumed', 'gate',
-          0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${fields.digest}, 'consumed'
+          ${sha(`${nonce}-other`)}, 'ticket_consumed', 'gate',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${fields.digest}, 'consumed'
         )
       `,
     ).rejects.toThrow(/already exists|unique|duplicate/i);
+  });
+
+  it('lets one of two consumptions win when the nonces differ', async () => {
+    const left = client();
+    const right = client();
+    const stamp = randomBytes(8).toString('hex');
+    const organizationId = `s2d${stamp}`;
+    const actionId = `dif${stamp}`;
+    const digest = sha(`digest-${stamp}`);
+    const common = {
+      organizationId,
+      actionId,
+      digest,
+      bodySha256: sha(`body-${stamp}`),
+      cookieSha256: sha(`cookie-${stamp}`),
+      contentType: 'application/json',
+      method: 'POST' as const,
+    };
+    const [first, second] = await Promise.all([
+      consumeS2Ticket(left, { ...common, nonce: `left${stamp}aaaaaaaa` }),
+      consumeS2Ticket(right, { ...common, nonce: `right${stamp}bbbbbbbb` }),
+    ]);
+    expect([first.outcome, second.outcome].sort()).toEqual(['already_consumed', 'consumed']);
+    const rows = await listS2ActionHistory(left, organizationId, actionId);
+    expect(rows.filter((row) => row.kind === 'ticket_consumed')).toHaveLength(1);
+    expect(s2ChainIntact(rows)).toBe(true);
   });
 
   it('enforces role grants for approvals and keeps the chain append-only', async () => {
@@ -130,11 +156,14 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
       await tx.$executeRaw`
         INSERT INTO core_action_event (
           id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
-          seq, prev_hash, row_hash, digest, signer_key_id, signature, decision
+          seq, prev_hash, row_hash, digest, signer_key_id, signer_spki, signature,
+          approval_payload, decision
         ) VALUES (
           ${`s2e_appr_${stamp}`}, ${organizationId}, ${`req_${stamp}`}, ${actionId},
           ${nonceHash}, 'approval', 'authorizer',
-          0, ${'0'.repeat(32)}, ${'0'.repeat(32)}, ${digest}, ${signer}, ${signature}, 'approved'
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, ${signer},
+          ${Buffer.from(`spki-${stamp}`).toString('base64')}, ${signature},
+          ${`payload-${stamp}`}, 'approved'
         )
       `;
     });
