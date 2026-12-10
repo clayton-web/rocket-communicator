@@ -100,6 +100,56 @@ components:
         actionHash:
           type: string
           maxLength: 64
+        s2:
+          $ref: '#/components/schemas/CoreS2ActionCopy'
+    CoreS2ActionCopy:
+      type: object
+      description: Bound S2 action fields the owner phone recomputes before signing. No body bytes.
+      required:
+        - actionId
+        - method
+        - url
+        - host
+        - bodySha256
+        - contentType
+        - cookieSha256
+        - cost
+        - digest
+        - expiresAtEpochMs
+      properties:
+        actionId:
+          type: string
+          maxLength: 64
+        method:
+          type: string
+          maxLength: 16
+        url:
+          type: string
+          maxLength: 2048
+        host:
+          type: string
+          maxLength: 256
+        bodySha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+        contentType:
+          type: string
+          maxLength: 256
+        cookieSha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+        cost:
+          type: string
+          maxLength: 32
+        digest:
+          type: string
+          minLength: 64
+          maxLength: 64
+        expiresAtEpochMs:
+          type: integer
+          format: int64
     CoreSpend:
       type: object
       required: [committed, calculated, measurementClass]

@@ -1,13 +1,14 @@
 package com.aicommunication.assistant.owner
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
-import java.security.GeneralSecurityException
+import android.security.keystore.UserNotAuthenticatedException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -44,6 +45,38 @@ object OwnerKeystore {
             )
         }
     }
+
+    const val PROVISION_USE = "use"
+    const val PROVISION_CREATE = "create"
+    const val PROVISION_REMOVED = "removed"
+
+    /** A deleted key is not recreated. First creation is the only generate path. */
+    fun provisionDecision(provisioned: Boolean, aliasPresent: Boolean): String = when {
+        provisioned && !aliasPresent -> PROVISION_REMOVED
+        aliasPresent -> PROVISION_USE
+        else -> PROVISION_CREATE
+    }
+}
+
+/**
+ * initSign happens before the prompt. After auth, only the CryptoObject signature
+ * is updated and signed. A real Keystore check of UserNotAuthenticatedException
+ * is an owner phone test, not a JVM test.
+ */
+internal fun <S> beginBoundSignature(signature: S, initSign: (S) -> Unit): S {
+    initSign(signature)
+    return signature
+}
+
+internal fun <S> completeBoundSignature(
+    authorized: S?,
+    payload: ByteArray,
+    update: (S, ByteArray) -> Unit,
+    sign: (S) -> ByteArray
+): ByteArray {
+    val bound = authorized ?: throw IllegalStateException("missing bound signature")
+    update(bound, payload)
+    return sign(bound)
 }
 
 class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
@@ -57,6 +90,13 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
             val privateKey = privateKey()
             OwnerKeystore.assertNonExportableKeystoreKey(privateKey)
             val signature = Signature.getInstance("SHA256withECDSA")
+            beginBoundSignature(signature) { operation ->
+                try {
+                    operation.initSign(privateKey)
+                } catch (_: UserNotAuthenticatedException) {
+                    // Per-use keys throw until this Signature is authorized by the prompt.
+                }
+            }
             val prompt = BiometricPrompt.Builder(activity)
                 .setTitle("Approve this action")
                 .setDescription("Sign only the action shown on this screen.")
@@ -73,11 +113,14 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
                         result: BiometricPrompt.AuthenticationResult
                     ) {
                         try {
-                            val authorized = result.cryptoObject?.signature ?: signature
-                            authorized.initSign(privateKey)
-                            authorized.update(payload)
-                            onSigned(authorized.sign())
-                        } catch (error: GeneralSecurityException) {
+                            val signed = completeBoundSignature(
+                                result.cryptoObject?.signature,
+                                payload,
+                                { operation, bytes -> operation.update(bytes) },
+                                { operation -> operation.sign() }
+                            )
+                            onSigned(signed)
+                        } catch (error: Exception) {
                             onError(error.message ?: "Owner signature failed.")
                         }
                     }
@@ -93,8 +136,17 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
     }
 
     private fun ensureKey() {
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val keyStore = keyStore()
-        if (keyStore.containsAlias(OwnerKeystore.ALIAS)) return
+        val present = keyStore.containsAlias(OwnerKeystore.ALIAS)
+        when (OwnerKeystore.provisionDecision(prefs.getBoolean(PROVISIONED, false), present)) {
+            OwnerKeystore.PROVISION_REMOVED ->
+                throw IllegalStateException(
+                    "owner signing key was removed and will not be recreated"
+                )
+            OwnerKeystore.PROVISION_USE -> return
+            else -> Unit
+        }
         val generator = KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_EC,
             OwnerKeystore.ANDROID_KEYSTORE
@@ -109,6 +161,7 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
             generator.initialize(OwnerKeystore.keySpec(false))
             generator.generateKeyPair()
         }
+        prefs.edit().putBoolean(PROVISIONED, true).apply()
     }
 
     private fun privateKey(): PrivateKey {
@@ -121,4 +174,9 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
 
     private fun keyStore(): KeyStore =
         KeyStore.getInstance(OwnerKeystore.ANDROID_KEYSTORE).apply { load(null) }
+
+    private companion object {
+        const val PREFS = "s2_owner_key"
+        const val PROVISIONED = "provisioned"
+    }
 }

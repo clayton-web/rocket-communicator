@@ -13,6 +13,7 @@ vi.mock('@/lib/core/turn-service', () => ({
 import { requireOwnerSession } from '@/lib/auth/require-owner';
 import { POST as confirm } from '@/app/api/v1/core/confirm/route';
 import { approvalPayload } from '../../../../packages/s2-action/src/owner-crypto.js';
+import { flipEcdsaS, normalizeLowS } from '../../../../packages/s2-action/src/owner-signature.js';
 import { enrollSyntheticOwnerKey, resetSyntheticOwnerEnrollment } from '@/lib/core/s2-owner-gate';
 
 const owner = {
@@ -46,7 +47,9 @@ function signed(
     approvalNonce: 'd'.repeat(64),
     ...overrides,
   });
-  const signature = sign(null, Buffer.from(payload), pair.privateKey).toString('base64');
+  const signature = normalizeLowS(sign(null, Buffer.from(payload), pair.privateKey)).toString(
+    'base64',
+  );
   return { payload, signature };
 }
 
@@ -177,6 +180,21 @@ describe('confirm route owner signature', () => {
       ownerSignature: fresh.signature,
     });
     expect(missing.message).toBe('Owner key is not enrolled.');
+  });
+
+  it('rejects a high-S signature of an otherwise valid approval', async () => {
+    const good = signed(enrolled, { approvalNonce: 'a'.repeat(64) });
+    const flipped = flipEcdsaS(Buffer.from(good.signature, 'base64'));
+    expect(flipped).not.toBeNull();
+    const result = await post({
+      approvalId: 'cap_test',
+      actionHash: 'hash',
+      s2ActionId: actionId,
+      ownerPayload: good.payload,
+      ownerSignature: (flipped ?? Buffer.alloc(0)).toString('base64'),
+    });
+    expect(result.status).toBe(409);
+    expect(result.message).toContain('bad-signature');
   });
 
   it('still accepts a confirm body that has no owner signature fields', async () => {

@@ -4,6 +4,7 @@ import com.aicommunication.assistant.network.OwnerApiRepository
 import com.aicommunication.assistant.network.OwnerApiRequest
 import com.aicommunication.assistant.network.OwnerApiResult
 import com.aicommunication.assistant.owner.BoundActionFields
+import com.aicommunication.assistant.owner.S2ActionDigest
 import com.aicommunication.assistant.owner.actionPresentation
 import java.util.Base64
 
@@ -15,7 +16,10 @@ data class S2PendingAction(
     val actionId: String? = null,
     val method: String? = null,
     val url: String? = null,
-    val bodySummary: String? = null,
+    val host: String? = null,
+    val bodySha256: String? = null,
+    val contentType: String? = null,
+    val cookieSha256: String? = null,
     val cost: String? = null,
     val digest: String? = null,
     val expiresAtEpochMs: Long? = null
@@ -41,20 +45,40 @@ data class PresentedCoreVisibility(
     val showApprovalActions: Boolean
 )
 
-fun boundActionOf(pending: S2PendingAction?): BoundActionFields? {
+fun boundActionOf(
+    pending: S2PendingAction?,
+    nowEpochMs: Long = System.currentTimeMillis()
+): BoundActionFields? {
     if (pending == null) return null
     val actionId = pending.actionId ?: return null
     val method = pending.method ?: return null
     val url = pending.url ?: return null
-    val bodySummary = pending.bodySummary ?: return null
+    val host = pending.host ?: return null
+    val bodySha256 = pending.bodySha256 ?: return null
+    val contentType = pending.contentType ?: return null
+    val cookieSha256 = pending.cookieSha256 ?: return null
     val cost = pending.cost ?: return null
     val digest = pending.digest ?: return null
     val expiresAtEpochMs = pending.expiresAtEpochMs ?: return null
+    if (expiresAtEpochMs < nowEpochMs) return null
+    if (expiresAtEpochMs > nowEpochMs + S2ActionDigest.TTL_MS) return null
+    val derivedHost = S2ActionDigest.hostFromUrl(url) ?: return null
+    if (host != derivedHost) return null
+    val recomputed = S2ActionDigest.fromHashes(
+        method,
+        url,
+        derivedHost,
+        bodySha256,
+        contentType,
+        cookieSha256
+    )
+    if (recomputed != digest) return null
     val fields = BoundActionFields(
         actionId = actionId,
         method = method,
         url = url,
-        bodySummary = bodySummary,
+        host = derivedHost,
+        contentType = contentType,
         cost = cost,
         digest = digest,
         expiresAtEpochMs = expiresAtEpochMs

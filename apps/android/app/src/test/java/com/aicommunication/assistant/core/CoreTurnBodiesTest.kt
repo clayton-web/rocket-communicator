@@ -1,9 +1,11 @@
 package com.aicommunication.assistant.core
 
 import com.aicommunication.assistant.network.ownerApiMoshi
+import com.aicommunication.assistant.owner.actionPresentation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CoreTurnBodiesTest {
@@ -63,21 +65,31 @@ class CoreTurnBodiesTest {
     }
 
     @Test
-    fun pendingApproval_readsTheBoundActionCopy() {
+    fun pendingApproval_recomputesTheDigestAndRefusesAMismatch() {
+        val now = 1_700_000_000_000L
         val json = """
             {"approvalId":"cap_1","actionHash":"abc","s2":{
               "actionId":"abcdef0123456789","method":"POST",
-              "url":"https://10.88.1.1:8443/submit",
-              "bodySummary":"form, 24 bytes","cost":"0",
-              "digest":"${"ab".repeat(32)}","expiresAtEpochMs":1700000000000
+              "url":"https://10.88.1.1:8443/submit","host":"10.88.1.1:8443",
+              "bodySha256":"8575c7bfc1f181354887fe1ae7d3e3675bf73b249ff8fc92cf9c0317cf4703ad",
+              "contentType":"application/x-www-form-urlencoded",
+              "cookieSha256":"c9dd64414b1f0e1286190eedab1e976de363b2b6d6d435f84ea20c510248bdb7",
+              "cost":"0",
+              "digest":"9371100dbe14d2e23e9cdbe45df505a5a424697a16bef823b82f782d56bbe4a4",
+              "expiresAtEpochMs":1700000060000
             }}
         """.trimIndent()
         val pending = ownerApiMoshi().adapter(CorePendingApproval::class.java).fromJson(json)
-        val bound = boundActionOf(pending?.s2)
+        val bound = boundActionOf(pending?.s2, now)
         assertNotNull(bound)
         assertEquals("POST", bound?.method)
-        assertEquals("https://10.88.1.1:8443/submit", bound?.url)
-        assertEquals("0", bound?.cost)
+        assertEquals("form", bound?.let { actionPresentation(it)?.bodySummary })
+        assertFalse(bound?.contentType?.contains("24 bytes") ?: true)
+        val mismatched = pending?.s2?.copy(digest = "00".repeat(32))
+        assertNull(boundActionOf(mismatched, now))
+        assertNull(boundActionOf(pending?.s2?.copy(expiresAtEpochMs = now - 1), now))
+        assertNull(boundActionOf(pending?.s2?.copy(expiresAtEpochMs = now + 120_001), now))
+        assertNotNull(boundActionOf(pending?.s2?.copy(expiresAtEpochMs = now + 120_000), now))
     }
 
     @Test

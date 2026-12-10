@@ -15,6 +15,7 @@
 
 package com.aicommunication.assistant.contracts.models
 
+import com.aicommunication.assistant.contracts.models.CoreS2ActionCopy
 
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -27,6 +28,7 @@ import java.io.Serializable
  * @param summary 
  * @param expiresAt 
  * @param actionHash 
+ * @param s2 
  */
 
 
@@ -42,7 +44,10 @@ data class CorePendingApproval (
     val expiresAt: kotlin.String,
 
     @Json(name = "actionHash")
-    val actionHash: kotlin.String
+    val actionHash: kotlin.String,
+
+    @Json(name = "s2")
+    val s2: CoreS2ActionCopy? = null
 
 ) : Serializable {
     companion object {

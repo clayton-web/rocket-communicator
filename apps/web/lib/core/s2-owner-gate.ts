@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createPublicKey, verify } from 'node:crypto';
 
 /**
  * Same canonical message and decision as packages/s2-action/src/owner-approval.ts.
@@ -39,13 +39,59 @@ function parseApprovalPayload(payload: string): ApprovalClaims | null {
   };
 }
 
-function signatureHash(signature: Buffer): string {
-  return createHash('sha256').update(signature).digest('hex');
+const P256_N = BigInt('0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551');
+const P256_HALF_N = P256_N >> 1n;
+
+function isP256PublicKey(publicKeyPem: string): boolean {
+  try {
+    const key = createPublicKey(publicKeyPem);
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+  } catch {
+    return false;
+  }
 }
 
-function isAcceptableSignature(signature: Buffer): boolean {
-  if (signature.length === 64) return true;
-  return signature.length >= 8 && signature[0] === 0x30;
+function readLength(signature: Buffer, offset: number): { length: number; offset: number } | null {
+  const first = signature[offset];
+  if (first === undefined) return null;
+  if ((first & 0x80) === 0) return { length: first, offset: offset + 1 };
+  const count = first & 0x7f;
+  if (count === 0 || count > 2 || offset + 1 + count > signature.length) return null;
+  let length = 0;
+  let cursor = offset + 1;
+  for (let index = 0; index < count; index += 1) {
+    const byte = signature[cursor];
+    if (byte === undefined) return null;
+    length = (length << 8) | byte;
+    cursor += 1;
+  }
+  return { length, offset: cursor };
+}
+
+function isLowS(signature: Buffer): boolean {
+  if (signature.length < 8 || signature[0] !== 0x30) return false;
+  const sequence = readLength(signature, 1);
+  if (!sequence || sequence.offset + sequence.length !== signature.length) return false;
+  if (signature[sequence.offset] !== 0x02) return false;
+  const rLength = readLength(signature, sequence.offset + 1);
+  if (!rLength || rLength.offset + rLength.length > signature.length) return false;
+  const sOffset = rLength.offset + rLength.length;
+  if (signature[sOffset] !== 0x02) return false;
+  const sLength = readLength(signature, sOffset + 1);
+  if (!sLength || sLength.offset + sLength.length !== signature.length || sLength.length === 0) {
+    return false;
+  }
+  let s = 0n;
+  for (let index = 0; index < sLength.length; index += 1) {
+    const byte = signature[sLength.offset + index];
+    if (byte === undefined) return false;
+    s = (s << 8n) | BigInt(byte);
+  }
+  return s > 0n && s <= P256_HALF_N && s < P256_N;
+}
+
+function replayKey(actionId: string, approvalNonce: string): string {
+  return `${actionId}\n${approvalNonce}`;
 }
 
 function evaluateOwnerApproval(input: {
@@ -55,13 +101,14 @@ function evaluateOwnerApproval(input: {
   actionId: string;
   expectedDigest: string;
   now: number;
-  usedSignatureHashes: ReadonlySet<string>;
-}): { ok: true; signatureHash: string } | { ok: false; reason: OwnerRejection } {
+  usedReplayKeys: ReadonlySet<string>;
+}): { ok: true; replayKey: string } | { ok: false; reason: OwnerRejection } {
   const claims = parseApprovalPayload(input.payload);
   if (!claims) return { ok: false, reason: 'bad-signature' };
   if (claims.id !== input.actionId) return { ok: false, reason: 'action-mismatch' };
   if (claims.digest !== input.expectedDigest) return { ok: false, reason: 'digest-mismatch' };
-  if (!isAcceptableSignature(input.signature)) return { ok: false, reason: 'bad-signature' };
+  if (!isP256PublicKey(input.publicKeyPem)) return { ok: false, reason: 'wrong-key' };
+  if (!isLowS(input.signature)) return { ok: false, reason: 'bad-signature' };
   let verified = false;
   try {
     verified = verify(
@@ -76,9 +123,9 @@ function evaluateOwnerApproval(input: {
   if (!verified) return { ok: false, reason: 'wrong-key' };
   if (claims.expiresAt > input.now + OWNER_TTL_MS) return { ok: false, reason: 'ttl-exceeds-cap' };
   if (input.now > claims.expiresAt) return { ok: false, reason: 'expired' };
-  const hash = signatureHash(input.signature);
-  if (input.usedSignatureHashes.has(hash)) return { ok: false, reason: 'replay' };
-  return { ok: true, signatureHash: hash };
+  const key = replayKey(claims.id, claims.approvalNonce);
+  if (input.usedReplayKeys.has(key)) return { ok: false, reason: 'replay' };
+  return { ok: true, replayKey: key };
 }
 
 /**
@@ -91,12 +138,12 @@ interface PreparedAction {
 
 let publicKeyPem: string | null = null;
 const prepared = new Map<string, PreparedAction>();
-const usedSignatureHashes = new Set<string>();
+const usedReplayKeys = new Set<string>();
 
 export function resetSyntheticOwnerEnrollment(): void {
   publicKeyPem = null;
   prepared.clear();
-  usedSignatureHashes.clear();
+  usedReplayKeys.clear();
 }
 
 export function enrollSyntheticOwnerKey(input: {
@@ -137,9 +184,9 @@ export function decideDeliveredOwnerApproval(input: {
     actionId: input.s2ActionId,
     expectedDigest: action.digest,
     now: input.now,
-    usedSignatureHashes,
+    usedReplayKeys,
   });
   if (!decision.ok) return decision;
-  usedSignatureHashes.add(decision.signatureHash);
+  usedReplayKeys.add(decision.replayKey);
   return { ok: true };
 }

@@ -1,8 +1,10 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { actionDigestFromHashes } from '../src/binding.js';
 import { ACTION_TTL_MS } from '../src/ids.js';
 import { evaluateOwnerApproval } from '../src/owner-approval.js';
 import { approvalPayload } from '../src/owner-crypto.js';
+import { flipEcdsaS, normalizeLowS } from '../src/owner-signature.js';
 
 const now = 1_700_000_000_000;
 const actionId = 'abcdef0123456789';
@@ -31,7 +33,7 @@ function signed(input: {
     cost: input.cost ?? '0',
     approvalNonce: input.approvalNonce ?? 'n'.repeat(64),
   });
-  const signature = sign(null, Buffer.from(payload), input.privateKey);
+  const signature = normalizeLowS(sign(null, Buffer.from(payload), input.privateKey));
   return { payload, signature };
 }
 
@@ -52,7 +54,7 @@ describe('registered owner approval', () => {
       expectedDigest: digest,
       now,
       ttlMs: ACTION_TTL_MS,
-      usedSignatureHashes: new Set(),
+      usedReplayKeys: new Set(),
       ...overrides,
     });
   }
@@ -78,7 +80,7 @@ describe('registered owner approval', () => {
       expectedDigest: digest,
       now,
       ttlMs: ACTION_TTL_MS,
-      usedSignatureHashes: new Set(),
+      usedReplayKeys: new Set(),
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -90,7 +92,7 @@ describe('registered owner approval', () => {
       expectedDigest: digest,
       now,
       ttlMs: ACTION_TTL_MS,
-      usedSignatureHashes: new Set([first.signatureHash]),
+      usedReplayKeys: new Set([first.replayKey]),
     });
     expect(second).toEqual({ ok: false, reason: 'replay' });
   });
@@ -119,7 +121,7 @@ describe('registered owner approval', () => {
     });
   });
 
-  it('still accepts the harness Ed25519 signature format', () => {
+  it('accepts only a P-256 key and rejects a high-S signature of the same message', () => {
     const ed = generateKeyPairSync('ed25519');
     const payload = approvalPayload({
       id: actionId,
@@ -128,20 +130,47 @@ describe('registered owner approval', () => {
       cost: '0',
       approvalNonce: 'e'.repeat(64),
     });
-    const signature = sign(null, Buffer.from(payload), ed.privateKey);
-    expect(signature.length).toBe(64);
     expect(
       evaluateOwnerApproval({
         publicKeyPem: ed.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
         payload,
-        signature,
+        signature: sign(null, Buffer.from(payload), ed.privateKey),
         actionId,
         expectedDigest: digest,
         now,
         ttlMs: ACTION_TTL_MS,
-        usedSignatureHashes: new Set(),
-      }).ok,
-    ).toBe(true);
+        usedReplayKeys: new Set(),
+      }),
+    ).toEqual({ ok: false, reason: 'wrong-key' });
+
+    const { payload: lowPayload, signature: low } = signed({ privateKey: owner.privateKey });
+    const flipped = flipEcdsaS(low);
+    expect(flipped).not.toBeNull();
+    expect(
+      evaluateOwnerApproval({
+        publicKeyPem,
+        payload: lowPayload,
+        signature: flipped ?? Buffer.alloc(0),
+        actionId,
+        expectedDigest: digest,
+        now,
+        ttlMs: ACTION_TTL_MS,
+        usedReplayKeys: new Set(),
+      }),
+    ).toEqual({ ok: false, reason: 'bad-signature' });
+  });
+
+  it('matches the shared Android digest vector', () => {
+    expect(
+      actionDigestFromHashes({
+        method: 'POST',
+        url: 'https://10.88.1.1:8443/submit',
+        host: '10.88.1.1:8443',
+        bodySha256: '8575c7bfc1f181354887fe1ae7d3e3675bf73b249ff8fc92cf9c0317cf4703ad',
+        contentType: 'application/x-www-form-urlencoded',
+        cookieSha256: 'c9dd64414b1f0e1286190eedab1e976de363b2b6d6d435f84ea20c510248bdb7',
+      }),
+    ).toBe('9371100dbe14d2e23e9cdbe45df505a5a424697a16bef823b82f782d56bbe4a4');
   });
 
   it('rejects a malformed signature', () => {
@@ -155,7 +184,7 @@ describe('registered owner approval', () => {
         expectedDigest: digest,
         now,
         ttlMs: ACTION_TTL_MS,
-        usedSignatureHashes: new Set(),
+        usedReplayKeys: new Set(),
       }),
     ).toEqual({ ok: false, reason: 'bad-signature' });
   });

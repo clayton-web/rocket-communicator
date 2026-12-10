@@ -35,4 +35,45 @@ class OwnerKeystoreTest {
     fun keySpec_canFallBackWhenStrongBoxIsUnavailable() {
         assertFalse(OwnerKeystore.keySpec(strongBox = false).isStrongBoxBacked)
     }
+
+    @Test
+    fun boundSignature_initializesBeforeThePromptAndDoesNotReinitialize() {
+        val events = mutableListOf<String>()
+        val prepared = beginBoundSignature("local-signature") { events += "initSign" }
+        assertEquals("local-signature", prepared)
+        val signed = completeBoundSignature(
+            "prompt-signature",
+            byteArrayOf(1),
+            { signature, _ -> events += "update:$signature" },
+            { signature ->
+                events += "sign:$signature"
+                byteArrayOf(0x30)
+            }
+        )
+        assertEquals(1, signed.size)
+        assertEquals(
+            listOf("initSign", "update:prompt-signature", "sign:prompt-signature"),
+            events
+        )
+        val missing = runCatching {
+            completeBoundSignature(
+                null,
+                byteArrayOf(1),
+                { _, _ -> },
+                { byteArrayOf() }
+            )
+        }
+        assertTrue(missing.isFailure)
+    }
+
+    @Test
+    fun deletedKey_isNotRecreated() {
+        assertEquals(OwnerKeystore.PROVISION_CREATE, OwnerKeystore.provisionDecision(false, false))
+        assertEquals(OwnerKeystore.PROVISION_USE, OwnerKeystore.provisionDecision(false, true))
+        assertEquals(OwnerKeystore.PROVISION_USE, OwnerKeystore.provisionDecision(true, true))
+        assertEquals(
+            OwnerKeystore.PROVISION_REMOVED,
+            OwnerKeystore.provisionDecision(true, false)
+        )
+    }
 }

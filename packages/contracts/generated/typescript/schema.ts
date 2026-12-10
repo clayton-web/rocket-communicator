@@ -2726,11 +2726,26 @@ export interface components {
         };
         /** @enum {string} */
         CoreTurnKind: "run" | "report" | "cancel";
+        /** @description Bound S2 action fields the owner phone recomputes before signing. No body bytes. */
+        CoreS2ActionCopy: {
+            actionId: string;
+            method: string;
+            url: string;
+            host: string;
+            bodySha256: string;
+            contentType: string;
+            cookieSha256: string;
+            cost: string;
+            digest: string;
+            /** Format: int64 */
+            expiresAtEpochMs: number;
+        };
         CorePendingApproval: {
             approvalId: string;
             summary: string;
             expiresAt: string;
             actionHash: string;
+            s2?: components["schemas"]["CoreS2ActionCopy"];
         };
         CoreSpend: {
             committed: number;

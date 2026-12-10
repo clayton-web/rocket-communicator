@@ -25,7 +25,8 @@ class OwnerApprovalScreenTest {
         actionId = "abcdef0123456789",
         method = "POST",
         url = "https://10.88.1.1:8443/submit",
-        bodySummary = "form, 24 bytes",
+        host = "10.88.1.1:8443",
+        contentType = "application/x-www-form-urlencoded",
         cost = "0",
         digest = "ab".repeat(32),
         expiresAtEpochMs = 1_700_000_000_000L
@@ -48,7 +49,7 @@ class OwnerApprovalScreenTest {
         composeRule.onNodeWithText("Method POST").assertIsDisplayed()
         composeRule.onNodeWithText("Origin https://10.88.1.1:8443").assertIsDisplayed()
         composeRule.onNodeWithText("Path /submit").assertIsDisplayed()
-        composeRule.onNodeWithText("Body form, 24 bytes").assertIsDisplayed()
+        composeRule.onNodeWithText("Body form").assertIsDisplayed()
         composeRule.onNodeWithText("Cost 0").assertIsDisplayed()
         composeRule.onNodeWithText("Expires 2023-11-14T22:13:20Z").assertIsDisplayed()
         composeRule.onNodeWithText("s2-secret-body-value", substring = true).assertDoesNotExist()

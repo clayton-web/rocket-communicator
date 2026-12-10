@@ -379,7 +379,7 @@ function setup(): void {
   chown(path.join(runDir, 'inbox'), 1, OWNER_UID);
   chmodSync(path.join(runDir, 'executor'), 0o711);
   chown(path.join(runDir, 'executor'), 1, 1);
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const keyPath = path.join(runDir, 'owner', 'key.pem');
   ownerKeyText = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   writeFileSync(keyPath, ownerKeyText, { mode: 0o400 });
