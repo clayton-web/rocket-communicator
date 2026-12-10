@@ -28,7 +28,8 @@ class SyntheticP256Signer : OwnerPayloadSigner {
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initSign(keyPair.private)
         signature.update(payload)
-        return signature.sign()
+        return P256LowS.normalize(signature.sign())
+            ?: throw IllegalArgumentException("owner signature was not valid DER")
     }
 
     fun verify(payload: ByteArray, signatureBytes: ByteArray): Boolean {

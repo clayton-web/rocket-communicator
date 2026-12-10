@@ -68,26 +68,32 @@ function readLength(signature: Buffer, offset: number): { length: number; offset
   return { length, offset: cursor };
 }
 
+function readInteger(signature: Buffer, offset: number): { value: bigint; offset: number } | null {
+  if (signature[offset] !== 0x02) return null;
+  const length = readLength(signature, offset + 1);
+  if (!length || length.length === 0 || length.offset + length.length > signature.length) {
+    return null;
+  }
+  if ((signature[length.offset]! & 0x80) !== 0) return null;
+  let value = 0n;
+  for (let index = 0; index < length.length; index += 1) {
+    const byte = signature[length.offset + index];
+    if (byte === undefined) return null;
+    value = (value << 8n) | BigInt(byte);
+  }
+  return { value, offset: length.offset + length.length };
+}
+
 function isLowS(signature: Buffer): boolean {
   if (signature.length < 8 || signature[0] !== 0x30) return false;
   const sequence = readLength(signature, 1);
   if (!sequence || sequence.offset + sequence.length !== signature.length) return false;
-  if (signature[sequence.offset] !== 0x02) return false;
-  const rLength = readLength(signature, sequence.offset + 1);
-  if (!rLength || rLength.offset + rLength.length > signature.length) return false;
-  const sOffset = rLength.offset + rLength.length;
-  if (signature[sOffset] !== 0x02) return false;
-  const sLength = readLength(signature, sOffset + 1);
-  if (!sLength || sLength.offset + sLength.length !== signature.length || sLength.length === 0) {
-    return false;
-  }
-  let s = 0n;
-  for (let index = 0; index < sLength.length; index += 1) {
-    const byte = signature[sLength.offset + index];
-    if (byte === undefined) return false;
-    s = (s << 8n) | BigInt(byte);
-  }
-  return s > 0n && s <= P256_HALF_N && s < P256_N;
+  const r = readInteger(signature, sequence.offset);
+  if (!r) return false;
+  const s = readInteger(signature, r.offset);
+  if (!s || s.offset !== signature.length) return false;
+  if (r.value <= 0n || s.value <= 0n || r.value >= P256_N || s.value >= P256_N) return false;
+  return s.value <= P256_HALF_N;
 }
 
 function replayKey(actionId: string, approvalNonce: string): string {

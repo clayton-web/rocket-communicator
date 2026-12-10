@@ -8,7 +8,6 @@ import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
-import android.security.keystore.UserNotAuthenticatedException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -59,9 +58,9 @@ object OwnerKeystore {
 }
 
 /**
- * initSign happens before the prompt. After auth, only the CryptoObject signature
- * is updated and signed. A real Keystore check of UserNotAuthenticatedException
- * is an owner phone test, not a JVM test.
+ * initSign happens before the prompt and its errors propagate. After auth, only
+ * the CryptoObject signature is updated and signed. A per-use key normally fails
+ * at sign(), not initSign. The phone check is recorded for the owner install.
  */
 internal fun <S> beginBoundSignature(signature: S, initSign: (S) -> Unit): S {
     initSign(signature)
@@ -91,11 +90,7 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
             OwnerKeystore.assertNonExportableKeystoreKey(privateKey)
             val signature = Signature.getInstance("SHA256withECDSA")
             beginBoundSignature(signature) { operation ->
-                try {
-                    operation.initSign(privateKey)
-                } catch (_: UserNotAuthenticatedException) {
-                    // Per-use keys throw until this Signature is authorized by the prompt.
-                }
+                operation.initSign(privateKey)
             }
             val prompt = BiometricPrompt.Builder(activity)
                 .setTitle("Approve this action")
@@ -113,13 +108,17 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
                         result: BiometricPrompt.AuthenticationResult
                     ) {
                         try {
-                            val signed = completeBoundSignature(
+                            val raw = completeBoundSignature(
                                 result.cryptoObject?.signature,
                                 payload,
                                 { operation, bytes -> operation.update(bytes) },
                                 { operation -> operation.sign() }
                             )
-                            onSigned(signed)
+                            val normalized = P256LowS.normalize(raw)
+                                ?: throw IllegalArgumentException(
+                                    "owner signature was not valid DER"
+                                )
+                            onSigned(normalized)
                         } catch (error: Exception) {
                             onError(error.message ?: "Owner signature failed.")
                         }
