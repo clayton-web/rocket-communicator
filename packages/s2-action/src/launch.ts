@@ -27,6 +27,8 @@ export interface LaunchResult {
   transitionsOk: boolean;
   details: Record<string, string | number | boolean>;
   error?: string;
+  /** Host path of this run. Set by launchScenario after the namespace exits. */
+  runDir?: string;
 }
 
 function distPath(name: string): string {
@@ -218,7 +220,7 @@ export async function launchScenario(
     return fail(scenario, `no result\n${stderr.slice(-2000)}\n${stdout.slice(-2000)}`);
   const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
   if (parsed.error && stderr) parsed.error = `${parsed.error}\n${stderr.slice(-1000)}`;
-  return parsed;
+  return { ...parsed, runDir };
 }
 
 function fail(scenario: string, error: string): LaunchResult {

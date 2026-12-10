@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm generate && tsc -p tsconfig.build.json && node ./scripts/copy-generated.mjs",
+    "build": "pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/s2-action build && pnpm generate && tsc -p tsconfig.build.json && node ./scripts/copy-generated.mjs",
     "generate": "prisma generate",
     "lint": "eslint .",
-    "test": "pnpm --filter @aicaa/domain build && pnpm generate && vitest run",
+    "test": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/s2-action build && pnpm generate && vitest run",
     "validate": "DATABASE_URL=\"postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public\" prisma validate",
     "migrate:local": "node ./scripts/run-local-prisma.mjs migrate deploy",
     "migrate:status:local": "node ./scripts/run-local-prisma.mjs migrate status",
@@ -34,6 +34,7 @@
   },
   "dependencies": {
     "@aicaa/domain": "workspace:*",
+    "@aicaa/s2-action": "workspace:*",
     "@electric-sql/pglite": "^0.3.4",
     "@prisma/client": "6.19.3",
     "pglite-prisma-adapter": "^0.6.1"

@@ -3,7 +3,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ACTION_TTL_MS, flipEcdsaS, sha256 } from '@aicaa/s2-action';
+import { ACTION_TTL_MS, sha256 } from '@aicaa/s2-action';
+import { flipEcdsaS } from '../../s2-action/src/owner-signature.js';
 import {
   approvalSummary,
   createMemoryS2Gate,

@@ -1,5 +1,7 @@
 import { createPublicKey } from 'node:crypto';
 
+import { isActionId } from './ids.js';
+
 /** secp256r1 order. A signature is low-S when s is in [1, n/2]. */
 const P256_N = BigInt('0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551');
 const P256_HALF_N = P256_N >> 1n;
@@ -17,10 +19,13 @@ export function replayKey(actionId: string, approvalNonce: string): string {
   return `${actionId}\n${approvalNonce}`;
 }
 
+/** Owner approval nonces are 32 to 128 lowercase hex characters. */
+export const APPROVAL_NONCE_PATTERN = /^[0-9a-f]{32,128}$/;
+
 /** Filename for the on-disk single-use record. Not a hash of the signature. */
 export function replayFileName(actionId: string, approvalNonce: string): string | null {
-  if (!/^[0-9a-f]{16}$/.test(actionId)) return null;
-  if (!/^[0-9a-f]{32,128}$/.test(approvalNonce)) return null;
+  if (!isActionId(actionId)) return null;
+  if (!APPROVAL_NONCE_PATTERN.test(approvalNonce)) return null;
   return `${actionId}.${approvalNonce}`;
 }
 

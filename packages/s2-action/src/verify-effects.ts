@@ -19,6 +19,10 @@ export interface GateRecord {
   path?: string;
 }
 
+/**
+ * Match fixture effects to gate forwards.
+ * `issuedDigests` is the set the authorizer issued. An executor claim is not enough.
+ */
 export function matchEffects(
   effects: readonly EffectRecord[],
   gate: readonly GateRecord[],

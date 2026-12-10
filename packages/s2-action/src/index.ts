@@ -30,4 +30,11 @@ export {
   type OwnerApprovalDecisionInput,
   type OwnerRejection,
 } from './owner-approval.js';
-export { flipEcdsaS, normalizeLowS } from './owner-signature.js';
+export {
+  APPROVAL_NONCE_PATTERN,
+  isLowS,
+  isP256PublicKey,
+  normalizeLowS,
+  parseDerEcdsa,
+  replayFileName,
+} from './owner-signature.js';

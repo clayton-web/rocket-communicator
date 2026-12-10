@@ -40,7 +40,9 @@ describe('only Core repositories touch core tables', () => {
         text.includes('"core_execution"') ||
         text.includes('"core_usage_record"') ||
         text.includes('"core_audit_event"') ||
-        text.includes('"core_approval"')
+        text.includes('"core_approval"') ||
+        text.includes('.coreActionEvent') ||
+        text.includes('"core_action_event"')
       ) {
         offenders.push(relative);
       }

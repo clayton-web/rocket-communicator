@@ -154,6 +154,9 @@ importers:
       '@aicaa/domain':
         specifier: workspace:*
         version: link:../domain
+      '@aicaa/s2-action':
+        specifier: workspace:*
+        version: link:../s2-action
       '@electric-sql/pglite':
         specifier: ^0.3.4
         version: 0.3.16

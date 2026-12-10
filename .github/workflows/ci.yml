@@ -209,6 +209,22 @@ jobs:
             echo "S2 tests were skipped or left as todo"
             exit 1
           fi
+          pnpm build:domain
+          pnpm --filter @aicaa/db generate
+          pnpm --filter @aicaa/db exec vitest run --config vitest.harness.config.ts --reporter=verbose | tee /tmp/s2-history-import.txt
+          sed -E 's/\x1b\[[0-9;]*m//g' /tmp/s2-history-import.txt > /tmp/s2-history-import-plain.txt
+          if ! grep -q "imports an authorized harness run" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import of a harness run did not run"
+            exit 1
+          fi
+          if ! grep -q "Tests  1 passed (1)" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import did not pass exactly one test"
+            exit 1
+          fi
+          if grep -E "skipped|todo" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import was skipped"
+            exit 1
+          fi
 
   web:
     name: Web format, lint, test, build
@@ -617,6 +633,7 @@ jobs:
         run: |
           pnpm --filter @aicaa/db exec vitest run \
             __tests__/a8-4a-occurrence-concurrency.pg.test.ts \
+            __tests__/s2-action-history.pg.test.ts \
             __tests__/a8-5a-owner-notification.pg.test.ts \
             __tests__/a8-5b-notification-concurrency.pg.test.ts \
             __tests__/a8-5d-producer-concurrency.pg.test.ts \
