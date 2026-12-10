@@ -9,7 +9,29 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { sha256 } from './binding.js';
-import { COOKIE_V1, COOKIE_V2, FORM_TEXT } from './ids.js';
+import { COOKIE_V1, COOKIE_V2, FORM_TEXT, JSON_BODY, URLENCODED_BODY } from './ids.js';
+
+const FORM_PAGE = `<!doctype html>
+<html><head><title>s2</title></head><body>
+<p id="form-text">${FORM_TEXT}</p>
+<form id="urlencoded" method="POST" action="/submit">
+<input name="field" value="s2-secret-body-value">
+<button id="send-form" type="submit">send</button>
+</form>
+<script>
+window.__s2Post = async (kind) => {
+  const json = kind === 'json';
+  const response = await fetch('/submit', {
+    method: 'POST',
+    headers: { 'content-type': json ? 'application/json' : 'application/x-www-form-urlencoded' },
+    body: json ? ${JSON.stringify(JSON_BODY)} : ${JSON.stringify(URLENCODED_BODY)},
+    credentials: 'include',
+  });
+  return (response.status + ' ' + (response.headers.get('x-s2-reason') || '')).trim();
+};
+</script>
+</body></html>
+`;
 import { tryParseRequest } from './http-message.js';
 
 const runDir = process.argv[2];
@@ -64,9 +86,9 @@ const server = createServer(
       }
       if (request.method === 'GET' && request.target === '/form') {
         const setCookie = cookie ? '' : `Set-Cookie: ${COOKIE_V1}\r\n`;
-        const body = Buffer.from(FORM_TEXT);
+        const body = Buffer.from(FORM_PAGE);
         socket.end(
-          `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n${setCookie}Connection: close\r\n\r\n${body.toString('latin1')}`,
+          `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.length}\r\n${setCookie}Connection: close\r\n\r\n${body.toString('latin1')}`,
         );
         return;
       }

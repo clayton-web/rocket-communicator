@@ -129,6 +129,7 @@ const server = createServer(
   {
     key: readFileSync(path.join(runDir, 'certs', 'gate.key')),
     cert: readFileSync(path.join(runDir, 'certs', 'gate.pem')),
+    ALPNProtocols: ['http/1.1'],
   },
   (socket) => {
     let buffer = Buffer.alloc(0);
