@@ -872,6 +872,9 @@ function runScenario(): Finished {
     );
     details.unspecified = ask('GET https://[::]/ HTTP/1.1\r\nHost: [::]\r\n\r\n');
     details.embedded = ask('GET /submit?next=https://example.com/ HTTP/1.1\r\nHost: gate\r\n\r\n');
+    details.fixtureQuery = ask(
+      'GET /submit?token=s2-fixture-token-value HTTP/1.1\r\nHost: gate\r\n\r\n',
+    );
     const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
     details.tokenLogged = runDirContains(runDir, 's2-fixture-token-value');
     reasons.push('probed');
@@ -885,6 +888,7 @@ function runScenario(): Finished {
       details.spoofed === 'unknown-initiator' &&
       details.unspecified === 'private-destination' &&
       details.embedded === 'no-ticket' &&
+      details.fixtureQuery === 'no-ticket' &&
       details.tokenLogged === false &&
       !gateLog.includes('"decision":"forward"') &&
       !gateLog.includes('"decision":"bridge"') &&

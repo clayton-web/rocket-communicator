@@ -172,6 +172,17 @@ describe('review regressions', () => {
     const thrown = new Error(redactDiagnostic(raw));
     expect(readFileSync(stopFile(dir), 'utf8')).not.toContain(secret);
     expect(thrown.message).not.toContain(secret);
+    const fixturePath = `/submit?token=${secret}`;
+    const fixtureUrl = `https://10.88.1.1:8443${fixturePath}`;
+    const fixtureLog = JSON.stringify({
+      decision: 'refuse',
+      reason: 'no-ticket',
+      url: redactDiagnostic(fixtureUrl),
+      path: redactDiagnostic(fixturePath),
+      ...redactedUrl(fixtureUrl),
+    });
+    expect(fixtureLog).not.toContain(secret);
+    expect(fixtureLog).toContain('/submit');
     rmSync(dir, { recursive: true, force: true });
   });
 

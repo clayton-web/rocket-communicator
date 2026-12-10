@@ -167,8 +167,8 @@ export function redactDiagnostic(text: string): string {
     .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`);
   const withoutUrls = withoutHeaders.replace(/https?:\/\/[^\s'")]+/gi, (url) => redactUrlText(url));
   return withoutUrls.replace(
-    /(^|[&;?#\s])([^=&\s;#]+)=([^&\s#]+)/g,
-    (full, prefix: string, name: string, value: string) =>
+    /(^|[?&#;\s&])([^?&#;=\s]+)=([^&#\s]*)/g,
+    (full, prefix: string, name: string) =>
       isCredentialParam(name) ? `${prefix}${name}=${REDACTED}` : full,
   );
 }

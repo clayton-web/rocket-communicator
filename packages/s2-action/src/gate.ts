@@ -317,7 +317,11 @@ const server = createServer(
           headers: forwardedHeaders(request.headers, `${GATE_ORIGIN}${request.target}`),
           body: request.body,
         });
-        log({ decision: 'allow-get', path: request.target });
+        log({
+          decision: 'allow-get',
+          ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
+          path: redactDiagnostic(request.target),
+        });
         forward(socket, payload, () => undefined);
         return;
       }
@@ -348,7 +352,7 @@ const server = createServer(
       const material = {
         digest: bound.digest,
         method: request.method,
-        url,
+        url: redactDiagnostic(url),
         bodySha256: bound.bodySha256,
         cookieSha256: bound.cookieSha256,
         contentType: contentType.trim(),
