@@ -7,6 +7,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import androidx.test.core.app.ApplicationProvider
+import java.security.InvalidAlgorithmParameterException
 import java.security.Signature
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,7 +84,8 @@ class OwnerKeystoreTest {
                 userAuthenticationRequired = true,
                 userAuthenticationType = authenticators,
                 invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 0
+                validityDurationSeconds = 0,
+                strongBiometricEnrolled = true
             )
         )
         assertEquals(
@@ -92,7 +94,18 @@ class OwnerKeystoreTest {
                 userAuthenticationRequired = true,
                 userAuthenticationType = authenticators,
                 invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = -1
+                validityDurationSeconds = -1,
+                strongBiometricEnrolled = true
+            )
+        )
+        assertEquals(
+            OwnerKeystore.PROVISION_USE,
+            OwnerKeystore.existingKeyDecision(
+                userAuthenticationRequired = true,
+                userAuthenticationType = KeyProperties.AUTH_DEVICE_CREDENTIAL,
+                invalidatedByBiometricEnrollment = false,
+                validityDurationSeconds = 0,
+                strongBiometricEnrolled = false
             )
         )
         assertEquals(
@@ -101,7 +114,8 @@ class OwnerKeystoreTest {
                 userAuthenticationRequired = true,
                 userAuthenticationType = authenticators,
                 invalidatedByBiometricEnrollment = false,
-                validityDurationSeconds = 0
+                validityDurationSeconds = 0,
+                strongBiometricEnrolled = true
             )
         )
         assertEquals(
@@ -110,7 +124,8 @@ class OwnerKeystoreTest {
                 userAuthenticationRequired = true,
                 userAuthenticationType = KeyProperties.AUTH_BIOMETRIC_STRONG,
                 invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 0
+                validityDurationSeconds = 0,
+                strongBiometricEnrolled = false
             )
         )
         assertEquals(
@@ -119,16 +134,40 @@ class OwnerKeystoreTest {
                 userAuthenticationRequired = true,
                 userAuthenticationType = authenticators,
                 invalidatedByBiometricEnrollment = true,
-                validityDurationSeconds = 30
+                validityDurationSeconds = 30,
+                strongBiometricEnrolled = false
             )
         )
+        assertEquals(
+            OwnerKeystore.PROVISION_CREATE,
+            OwnerKeystore.provisionDecision(provisioned = false, aliasPresent = false)
+        )
+        assertFalse(
+            OwnerKeystore.invalidateOnBiometricEnrollment(
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+            )
+        )
+        assertTrue(
+            OwnerKeystore.invalidateOnBiometricEnrollment(BiometricManager.BIOMETRIC_SUCCESS)
+        )
+        val rejected = InvalidAlgorithmParameterException("no biometric enrolled")
+        assertTrue(OwnerKeystore.shouldDropBiometricInvalidation(rejected))
+        assertTrue(
+            OwnerKeystore.describeError(rejected).startsWith("InvalidAlgorithmParameterException:")
+        )
+        val passcode = OwnerKeystore.keySpec(
+            strongBox = false,
+            invalidateOnBiometricEnrollment = false
+        )
+        assertFalse(passcode.isInvalidatedByBiometricEnrollment)
+        assertEquals(0, passcode.userAuthenticationValidityDurationSeconds)
+        assertEquals(OwnerKeystore.KEY_AUTHENTICATORS, passcode.userAuthenticationType)
         val invalidated = KeyPermanentlyInvalidatedException("fingerprint changed")
         assertTrue(OwnerKeystore.isPermanentInvalidation(RuntimeException(invalidated)))
         assertFalse(OwnerKeystore.isPermanentInvalidation(IllegalStateException("missing")))
-        assertEquals(
-            OwnerKeystore.REENROLL_MESSAGE,
-            OwnerKeystore.userVisibleKeyError(invalidated)
-        )
+        val visible = OwnerKeystore.userVisibleKeyError(invalidated)
+        assertTrue(visible.contains(OwnerKeystore.REENROLL_MESSAGE))
+        assertTrue(visible.contains("KeyPermanentlyInvalidatedException"))
     }
 
     @Test

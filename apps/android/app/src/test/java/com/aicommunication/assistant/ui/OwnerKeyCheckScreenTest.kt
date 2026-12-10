@@ -2,6 +2,7 @@ package com.aicommunication.assistant.ui
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -99,8 +100,25 @@ class OwnerKeyCheckScreenTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("owner_key_reenroll").performClick()
+        composeRule.onNodeWithTag("owner_key_reenroll").assertIsEnabled().performClick()
         assertTrue(replaced)
+    }
+
+    @Test
+    fun createButton_isEnabledAndCallsCreationWhenThereIsNoKey() {
+        var created = false
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                OwnerKeyCheckScreen(
+                    state = OwnerKeyCheckState(),
+                    onCopy = {},
+                    onTestSign = {},
+                    onReenroll = { created = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("owner_key_reenroll").assertIsEnabled().performClick()
+        assertTrue(created)
     }
 
     @Test
