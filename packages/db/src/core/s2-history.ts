@@ -49,8 +49,10 @@ const ROLE_KINDS: Record<S2ActorRole, readonly S2EventKind[]> = {
   authorizer: ['action_prepared', 'approval', 'ticket_issued'],
   executor: ['action_prepared', 'consequential_outcome'],
   gate: ['ticket_consumed', 'gate_dispatch'],
-  verifier: ['verification', 'security_stop'],
+  verifier: ['verification', 'security_stop', 'consequential_outcome'],
 };
+
+const GATE_EVIDENCE_KINDS = ['ticket_issued', 'ticket_consumed', 'gate_dispatch'] as const;
 
 export const CONSEQUENTIAL_OUTCOMES = [
   'dispatched',
@@ -408,6 +410,12 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
     if (!decision || !(OUTCOME_DECISIONS as readonly string[]).includes(decision)) {
       throw persistenceValidation('S2 consequential outcome is not a known state.');
     }
+    if (decision === 'completed_verified' && actorRole !== 'verifier') {
+      throw invalidState('S2 completed_verified requires the verifier role.');
+    }
+    if (decision !== 'completed_verified' && actorRole !== 'executor') {
+      throw invalidState('S2 role cannot record that consequential outcome.');
+    }
   }
   if (
     (kind === 'verification' || kind === 'security_stop' || kind === 'ticket_issued') &&
@@ -620,11 +628,14 @@ interface WriteOptions {
 }
 
 function writeOptions(input: RecordS2EventInput): WriteOptions {
-  if (input.recordedAt && process.env.NODE_ENV === 'production') {
+  if (input.recordedAt && input.allowTestClock !== true) {
     throw persistenceValidation('S2 recorded_at is the database clock.');
   }
+  if (input.allowTestClock === true && process.env.S2_TEST_CLOCK !== '1') {
+    throw persistenceValidation('S2 test clock is not enabled.');
+  }
   return {
-    recordedAt: input.allowTestClock && input.recordedAt ? input.recordedAt : null,
+    recordedAt: input.allowTestClock === true ? (input.recordedAt ?? null) : null,
     bindPreparedExpiry: input.bindPreparedExpiry === true,
   };
 }
@@ -863,6 +874,17 @@ export async function consumeS2Ticket(
   db: DbClient,
   input: Omit<RecordS2EventInput, 'kind' | 'actorRole' | 'decision'> & { decision?: string | null },
 ) {
+  const released = await db.coreActionEvent.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      actionId: input.actionId,
+      kind: 'consequential_outcome',
+      decision: 'released',
+    },
+  });
+  if (released) {
+    throw invalidState('S2 ticket consumption refuses a released action.');
+  }
   const prior = await findConsumption(db, input.organizationId, input.actionId);
   if (prior) return { outcome: 'already_consumed' as const, record: prior };
   try {
@@ -982,26 +1004,46 @@ async function preserveConsequentialOutcomeOn(
     },
   });
   if (!prepared) return { outcome: null };
-  const outcome = await readConsequentialOutcome(tx, input.organizationId, input.actionId);
+  let outcome = await readConsequentialOutcome(tx, input.organizationId, input.actionId);
   if (!outcome) {
-    const released = await tx.coreActionEvent.findFirst({
+    const evidence = await tx.coreActionEvent.findFirst({
       where: {
         organizationId: input.organizationId,
         actionId: input.actionId,
-        kind: 'consequential_outcome',
-        decision: 'released',
+        kind: { in: [...GATE_EVIDENCE_KINDS] },
       },
     });
-    if (!released) {
+    if (evidence) {
       await recordS2EventInTransaction(tx, {
         organizationId: input.organizationId,
         actionId: input.actionId,
-        nonce: `released:${input.actionId}`,
+        nonce: `uncertain:${input.actionId}`,
         kind: 'consequential_outcome',
         actorRole: 'executor',
-        decision: 'released',
+        decision: 'outcome_uncertain',
         digest: prepared.digest,
       });
+      outcome = 'outcome_uncertain';
+    } else {
+      const released = await tx.coreActionEvent.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          kind: 'consequential_outcome',
+          decision: 'released',
+        },
+      });
+      if (!released) {
+        await recordS2EventInTransaction(tx, {
+          organizationId: input.organizationId,
+          actionId: input.actionId,
+          nonce: `released:${input.actionId}`,
+          kind: 'consequential_outcome',
+          actorRole: 'executor',
+          decision: 'released',
+          digest: prepared.digest,
+        });
+      }
     }
   }
   if (outcome && prepared.decision) {
@@ -1031,8 +1073,9 @@ async function preserveConsequentialOutcomeOn(
 /**
  * Cancel, emergency stop, and revocation leave a dispatched, verified, or
  * uncertain consequential outcome where it is. They do not dispatch it again.
- * A prepared action that was never dispatched is released so a later attempt
- * can be prepared. The uncertain action is not repeated.
+ * A prepared action the gate has not touched is released so a later attempt
+ * can be prepared. Gate evidence is recorded as outcome_uncertain instead,
+ * and that action is not repeated.
  */
 export async function preserveConsequentialOutcome(
   db: DbClient,
@@ -1058,12 +1101,25 @@ export async function recordConsequentialOutcome(
     digest?: string | null;
   },
 ): Promise<void> {
+  if (input.outcome === 'completed_verified') {
+    const matched = await db.coreActionEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        actionId: input.actionId,
+        kind: 'verification',
+        decision: 'matched',
+      },
+    });
+    if (!matched) {
+      throw invalidState('S2 completed_verified requires a matched verification.');
+    }
+  }
   await recordS2Event(db, {
     organizationId: input.organizationId,
     actionId: input.actionId,
     nonce: `outcome:${input.outcome}:${input.actionId}`,
     kind: 'consequential_outcome',
-    actorRole: 'executor',
+    actorRole: input.outcome === 'completed_verified' ? 'verifier' : 'executor',
     decision: input.outcome,
     digest: input.digest ?? null,
   });

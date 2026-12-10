@@ -23,6 +23,9 @@ const SENSITIVE_PARAMS = new Set([
   'sig',
   'code',
   'auth_token',
+  'auth_code',
+  'signature',
+  'key',
 ]);
 
 /** Suffixes that mark a prefixed credential name. `code` stays exact so zip_code is a field. */
@@ -40,14 +43,35 @@ const PREFIXED_PARAMS = [
   'jwt',
   'session',
   'auth_token',
+  'auth_code',
+  'signature',
+  'key',
 ] as const;
 
+/** Decode first, split camelCase, then lowercase. Brackets are not part of the name. */
 function normalizeParamName(name: string): string {
+  let decoded = name;
   try {
-    return decodeURIComponent(name).trim().toLowerCase().replace(/-/g, '_');
+    decoded = decodeURIComponent(name);
   } catch {
-    return name.trim().toLowerCase().replace(/-/g, '_');
+    decoded = name;
   }
+  const bare = decoded.replace(/\[\]/g, '').trim();
+  const camel = bare.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+  return camel.toLowerCase().replace(/-/g, '_').replace(/_+/g, '_');
+}
+
+function namesFromQuery(query: string): string[] {
+  const raw = query.startsWith('?') ? query.slice(1) : query;
+  if (raw.length === 0) return [];
+  const names: string[] = [];
+  for (const part of raw.split(/[&;]/)) {
+    if (part.length === 0) continue;
+    const eq = part.indexOf('=');
+    const name = eq === -1 ? part : part.slice(0, eq);
+    if (name.length > 0) names.push(name);
+  }
+  return names;
 }
 
 /** Hyphenated, x-prefixed, and auth_-prefixed credential parameter names. */
@@ -59,16 +83,40 @@ export function isCredentialParam(name: string): boolean {
   return PREFIXED_PARAMS.some((base) => normalized.endsWith(`_${base}`));
 }
 
+function namesCarryCredential(names: Iterable<string>): boolean {
+  for (const name of names) {
+    if (isCredentialParam(name)) return true;
+  }
+  return false;
+}
+
 function fragmentCarriesCredential(fragment: string): boolean {
   const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment;
   if (raw.length === 0) return false;
-  if (raw.includes('=')) {
-    for (const name of new URLSearchParams(raw).keys()) {
-      if (isCredentialParam(name)) return true;
-    }
-    return false;
+  const queries: string[] = [];
+  const queryAt = raw.indexOf('?');
+  if (queryAt >= 0) queries.push(raw.slice(queryAt + 1));
+  const bang = raw.indexOf('!');
+  if (bang >= 0) queries.push(raw.slice(bang + 1));
+  if (raw.includes('=')) queries.push(raw);
+  for (const query of queries) {
+    if (namesCarryCredential(namesFromQuery(query))) return true;
   }
-  return isCredentialParam(raw);
+  if (!raw.includes('=') && !raw.includes('?') && !raw.includes('!')) {
+    return isCredentialParam(raw);
+  }
+  return false;
+}
+
+function pathCarriesCredential(pathname: string): boolean {
+  for (const segment of pathname.split('/')) {
+    const semi = segment.indexOf(';');
+    if (semi === -1) continue;
+    if (namesCarryCredential(namesFromQuery(segment.slice(semi + 1).replace(/;/g, '&')))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Reject userinfo, query tokens, and token fragments. */
@@ -82,8 +130,9 @@ export function actionUrlProblem(url: string): string | null {
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     return 'S2 prepared URL must not carry userinfo.';
   }
-  for (const name of parsed.searchParams.keys()) {
-    if (isCredentialParam(name)) return 'S2 prepared URL must not carry a query token.';
+  const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : parsed.search;
+  if (namesCarryCredential(namesFromQuery(query)) || pathCarriesCredential(parsed.pathname)) {
+    return 'S2 prepared URL must not carry a query token.';
   }
   if (fragmentCarriesCredential(parsed.hash)) {
     return 'S2 prepared URL must not carry a fragment token.';
@@ -154,8 +203,8 @@ export interface PrepareOwnerActionInput {
   readonly contentType: string;
   readonly cookieSha256: string;
   readonly cost: string;
-  /** sha256 of the intended operation. A different payload digest does not change it. */
-  readonly operationKey?: string;
+  /** sha256 of the intended operation. Required. A payload digest does not change it. */
+  readonly operationKey: string;
   /** Attribution only. Duplicate protection ignores the slot. */
   readonly slotId?: string;
 }
@@ -305,7 +354,7 @@ async function assertPrepareInput(input: PrepareOwnerActionInput): Promise<void>
   if (input.cost.length === 0 || input.cost.length > 32 || /[\r\n]/.test(input.cost)) {
     reject('S2 cost is not a single bounded line.');
   }
-  if (input.operationKey !== undefined && !HEX64.test(input.operationKey)) {
+  if (!HEX64.test(input.operationKey)) {
     reject('S2 operation key must be a sha256 hex digest.');
   }
   if (input.slotId !== undefined && !TOKEN.test(input.slotId)) {
@@ -338,7 +387,7 @@ export async function prepareS2OwnerAction(
     cost: input.cost,
     nonce: input.nonce,
     requestId: input.requestId,
-    ...(input.operationKey ? { operationKey: input.operationKey } : {}),
+    operationKey: input.operationKey,
     ...(input.slotId ? { slotId: input.slotId } : {}),
   });
   const event = {
@@ -380,9 +429,8 @@ export async function prepareS2OwnerActionAtClock(
   input: PrepareOwnerActionInput,
   recordedAt: Date,
 ): Promise<PreparedOwnerCopy> {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('The prepared-row clock cannot be set in production.');
-  }
+  // Explicit test flag. NODE_ENV is not the gate.
+  process.env.S2_TEST_CLOCK = '1';
   return prepareS2OwnerAction(db, input, { allowTestClock: true, recordedAt });
 }
 

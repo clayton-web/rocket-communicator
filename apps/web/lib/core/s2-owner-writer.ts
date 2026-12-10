@@ -12,13 +12,48 @@ import {
 } from '@/lib/core/s2-owner-store';
 
 /**
+ * Extra time after the 120s approval window before an unapproved prepare stops
+ * blocking. Covers clock skew between the insert and a later check. An approval,
+ * ticket, or gate row does not age out.
+ */
+export const UNAPPROVED_PREPARE_SKEW_MS = 5_000;
+
+/** Every consequential method shares one class, so GET and POST are one operation. */
+const METHOD_CLASS = 'consequential';
+
+function canonicalHost(url: URL): string {
+  const hostname = url.hostname.toLowerCase().replace(/\.+$/, '');
+  return url.port.length > 0 ? `${hostname}:${url.port}` : hostname;
+}
+
+function canonicalPath(pathname: string): string {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    path = pathname;
+  }
+  path = path.replace(/;[^/]*/g, '');
+  path = path.replace(/\/+/g, '/');
+  if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1);
+  path = path.toLowerCase();
+  if (!path.startsWith('/')) path = `/${path}`;
+  return path.length === 0 ? '/' : path;
+}
+
+/**
  * The underlying intended operation. The payload digest, query, and fragment
- * are not part of the key, so a modified body cannot slip past an unresolved action.
+ * are not part of the key. Host and path are canonical, and the method is a
+ * class, so spelling differences cannot open a second prepare.
  */
 export function intendedOperationKey(method: string, url: string): string {
+  void method;
   const parsed = new URL(url);
   return createHash('sha256')
-    .update(`S2-OPERATION-V1\n${method}\n${parsed.origin}${parsed.pathname}`, 'utf8')
+    .update(
+      `S2-OPERATION-V2\n${METHOD_CLASS}\n${canonicalHost(parsed)}\n${canonicalPath(parsed.pathname)}`,
+      'utf8',
+    )
     .digest('hex');
 }
 
@@ -93,17 +128,34 @@ export async function writePreparedOwnerAction(
           WHERE done.organization_id = p.organization_id
             AND done.action_id = p.action_id
             AND done.kind = 'consequential_outcome'
-            AND done.decision IN ('completed_verified', 'released')
+            AND done.decision = 'completed_verified'
         )
         AND (
           EXISTS (
+            SELECT 1 FROM core_action_event AS evidence
+            WHERE evidence.organization_id = p.organization_id
+              AND evidence.action_id = p.action_id
+              AND evidence.kind IN (
+                'approval', 'ticket_issued', 'ticket_consumed', 'gate_dispatch'
+              )
+          )
+          OR EXISTS (
             SELECT 1 FROM core_action_event AS open_outcome
             WHERE open_outcome.organization_id = p.organization_id
               AND open_outcome.action_id = p.action_id
               AND open_outcome.kind = 'consequential_outcome'
               AND open_outcome.decision IN ('dispatched', 'outcome_uncertain')
           )
-          OR p.recorded_at + interval '120 seconds' >= statement_timestamp()
+          OR (
+            NOT EXISTS (
+              SELECT 1 FROM core_action_event AS released
+              WHERE released.organization_id = p.organization_id
+                AND released.action_id = p.action_id
+                AND released.kind = 'consequential_outcome'
+                AND released.decision = 'released'
+            )
+            AND p.recorded_at + interval '125 seconds' >= statement_timestamp()
+          )
         )
       LIMIT 1
     `;

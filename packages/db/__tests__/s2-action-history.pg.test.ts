@@ -279,4 +279,72 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
       }),
     ).rejects.toThrow(/permission denied/i);
   });
+
+  it('refuses release after gate evidence and consumption after release', async () => {
+    const db = client();
+    const stamp = randomBytes(8).toString('hex');
+    const organizationId = `rev${stamp}`;
+    const gated = `g${stamp}`.slice(0, 16);
+    const released = `r${stamp}`.slice(0, 16);
+    const digest = sha(`review-${stamp}`);
+    const requestId = `req${stamp}`;
+
+    await db.$executeRaw`
+      INSERT INTO core_action_event (
+        id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+        seq, prev_hash, row_hash, digest, method, decision
+      ) VALUES (
+        ${`s2e_gate_${stamp}`}, ${organizationId}, ${requestId}, ${gated},
+        ${sha(`gate-${stamp}`)}, 'gate_dispatch', 'gate',
+        0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'POST', 'forward'
+      )
+    `;
+    await expect(
+      db.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, decision
+        ) VALUES (
+          ${`s2e_rel_${stamp}`}, ${organizationId}, ${requestId}, ${gated},
+          ${sha(`rel-${stamp}`)}, 'consequential_outcome', 'executor',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'released'
+        )
+      `,
+    ).rejects.toThrow(/gate evidence/);
+
+    await db.$executeRaw`
+      INSERT INTO core_action_event (
+        id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+        seq, prev_hash, row_hash, digest, decision
+      ) VALUES (
+        ${`s2e_open_${stamp}`}, ${organizationId}, ${requestId}, ${released},
+        ${sha(`open-${stamp}`)}, 'consequential_outcome', 'executor',
+        0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'released'
+      )
+    `;
+    await expect(
+      db.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, decision
+        ) VALUES (
+          ${`s2e_use_${stamp}`}, ${organizationId}, ${requestId}, ${released},
+          ${sha(`use-${stamp}`)}, 'ticket_consumed', 'gate',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'consumed'
+        )
+      `,
+    ).rejects.toThrow(/released action/);
+    await expect(
+      db.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, decision
+        ) VALUES (
+          ${`s2e_done_${stamp}`}, ${organizationId}, ${requestId}, ${released},
+          ${sha(`done-${stamp}`)}, 'consequential_outcome', 'executor',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'completed_verified'
+        )
+      `,
+    ).rejects.toThrow(/verifier|check constraint|outcome_check/i);
+  });
 });

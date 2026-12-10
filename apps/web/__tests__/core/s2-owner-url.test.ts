@@ -1,32 +1,22 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
+import { CREDENTIAL_URL_CASES } from '../../../../packages/s2-action/src/credential-url-fixtures.js';
 import { actionUrlProblem } from '@/lib/core/s2-owner-store';
 
 describe('prepared action URL', () => {
-  it('rejects userinfo, fragments, and hyphenated or prefixed token names', () => {
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit')).toBeNull();
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?x=1')).toBeNull();
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?zip_code=94107')).toBeNull();
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit#section')).toBeNull();
-    expect(actionUrlProblem('https://user:secret@10.88.1.1:8443/submit')).toMatch(/userinfo/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?access_token=abc')).toMatch(
-      /query token/,
-    );
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?Access-Token=abc')).toMatch(
-      /query token/,
-    );
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?api-key=abc')).toMatch(/query token/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?x-api-key=abc')).toMatch(/query token/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?auth_token=abc')).toMatch(/query token/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?sig=abc')).toMatch(/query token/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit?code=abc')).toMatch(/query token/);
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit#access_token=abc')).toMatch(
-      /fragment token/,
-    );
-    expect(actionUrlProblem('https://10.88.1.1:8443/submit#Access-Token=abc')).toMatch(
-      /fragment token/,
-    );
-    expect(actionUrlProblem('https://10.88.1.1:8443/cb#token')).toMatch(/fragment token/);
+  it('matches the shared credential URL cases', () => {
+    for (const item of CREDENTIAL_URL_CASES) {
+      const problem = actionUrlProblem(item.url);
+      if (item.problem === null) {
+        expect(problem, item.url).toBeNull();
+      } else if (item.problem === 'userinfo') {
+        expect(problem, item.url).toMatch(/userinfo/);
+      } else if (item.problem === 'query') {
+        expect(problem, item.url).toMatch(/query token/);
+      } else {
+        expect(problem, item.url).toMatch(/fragment token/);
+      }
+    }
   });
 });

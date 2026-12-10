@@ -18,6 +18,7 @@ export { screenUntrusted } from './record.js';
 export { writeStop, stopFile } from './stop.js';
 export { launchScenario, type LaunchResult } from './launch.js';
 export { ACTION_TTL_MS, isActionId } from './ids.js';
+export { CREDENTIAL_URL_CASES, type CredentialUrlCase } from './credential-url-fixtures.js';
 export {
   approvalPayload,
   parseApprovalPayload,

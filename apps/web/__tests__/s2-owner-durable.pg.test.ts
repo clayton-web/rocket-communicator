@@ -89,6 +89,7 @@ describe.skipIf(!RAW_URL)('durable owner approval on PostgreSQL', () => {
       contentType: VECTOR.contentType,
       cookieSha256: VECTOR.cookieSha256,
       cost: '0',
+      operationKey: createHash('sha256').update(`op-${tag}`, 'utf8').digest('hex'),
     };
     const copy = recordedAt
       ? await prepareS2OwnerActionAtClock(db, input, recordedAt)

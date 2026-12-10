@@ -8,12 +8,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   closeCancelledRun,
+  consumeS2Ticket,
   createCoreExecution,
   createCoreRequest,
   createPrismaClient,
   preserveConsequentialOutcome,
   readConsequentialOutcome,
   recordConsequentialOutcome,
+  recordS2Event,
   type DbClient,
 } from '@aicaa/db';
 import * as dbIndex from '@aicaa/db';
@@ -24,6 +26,7 @@ import { setCoreIndexForTests } from '@/lib/core/core-db';
 import { decideDeliveredOwnerApproval, setOwnerGateTestPublicKey } from '@/lib/core/s2-owner-gate';
 import { confirmPreparedOwnerDigest, prepareS2OwnerActionAtClock } from '@/lib/core/s2-owner-store';
 import {
+  intendedOperationKey,
   writePreparedOwnerAction,
   type WritePreparedOwnerActionInput,
 } from '@/lib/core/s2-owner-writer';
@@ -248,6 +251,15 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
     ).rejects.toThrow(/cannot change/);
     expect(await readConsequentialOutcome(db, org, first.copy.actionId)).toBe('outcome_uncertain');
 
+    await recordS2Event(db, {
+      organizationId: org,
+      actionId: first.copy.actionId,
+      nonce: `verify${first.copy.actionId}`,
+      kind: 'verification',
+      actorRole: 'verifier',
+      decision: 'matched',
+      digest: first.copy.digest,
+    });
     await recordConsequentialOutcome(db, {
       organizationId: org,
       actionId: first.copy.actionId,
@@ -284,6 +296,17 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
       });
       expect(written.ok).toBe(true);
       if (!written.ok) return;
+      if (outcome === 'completed_verified') {
+        await recordS2Event(db, {
+          organizationId: org,
+          actionId: written.copy.actionId,
+          nonce: `verify${written.copy.actionId}`,
+          kind: 'verification',
+          actorRole: 'verifier',
+          decision: 'matched',
+          digest: written.copy.digest,
+        });
+      }
       await recordConsequentialOutcome(db, {
         organizationId: org,
         actionId: written.copy.actionId,
@@ -403,6 +426,7 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
       contentType: 'application/x-www-form-urlencoded',
       cookieSha256: sha('cookie'),
       cost: '0',
+      operationKey: intendedOperationKey('POST', ACTION_URL),
     };
     const expiredCopy = await prepareS2OwnerActionAtClock(
       db,
@@ -458,5 +482,164 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
       expectedRequestId: liveCopy.requestId,
     });
     expect(live).toEqual({ ok: true });
+  });
+
+  it('keeps blocking after gate evidence, and only an unapproved prepare ages out', async () => {
+    const db = client();
+    installDbTestRuntime(db);
+    const tag = stamp();
+    const org = `org${tag}`;
+    const operationKey = intendedOperationKey('POST', ACTION_URL);
+    const aged = await prepareS2OwnerActionAtClock(
+      db,
+      {
+        organizationId: org,
+        requestId: `cr${tag}a`,
+        actionId: stamp(),
+        nonce: sha(`aged-${tag}`),
+        method: 'POST',
+        url: ACTION_URL,
+        host: '10.88.1.1:8443',
+        bodySha256: sha('aged-body'),
+        contentType: 'application/x-www-form-urlencoded',
+        cookieSha256: sha('cookie'),
+        cost: '0',
+        operationKey,
+      },
+      new Date(Date.now() - 130_000),
+    );
+    const quiet = await writePreparedOwnerAction(db, {
+      ...request(`${tag}q`, 'quiet'),
+      organizationId: org,
+    });
+    expect(quiet.ok).toBe(true);
+
+    const evidenced = await prepareS2OwnerActionAtClock(
+      db,
+      {
+        organizationId: org,
+        requestId: `cr${tag}g`,
+        actionId: stamp(),
+        nonce: sha(`gate-${tag}`),
+        method: 'POST',
+        url: 'https://10.88.1.1:8443/other',
+        host: '10.88.1.1:8443',
+        bodySha256: sha('gate-body'),
+        contentType: 'application/x-www-form-urlencoded',
+        cookieSha256: sha('cookie'),
+        cost: '0',
+        operationKey: intendedOperationKey('GET', 'https://10.88.1.1:8443/other'),
+      },
+      new Date(Date.now() - 130_000),
+    );
+    await recordS2Event(db, {
+      organizationId: org,
+      actionId: evidenced.actionId,
+      nonce: `gate${evidenced.actionId}`,
+      kind: 'gate_dispatch',
+      actorRole: 'gate',
+      digest: evidenced.digest,
+      bodySha256: evidenced.bodySha256,
+      cookieSha256: evidenced.cookieSha256,
+      contentType: evidenced.contentType,
+      method: evidenced.method,
+      decision: 'forward',
+    });
+    await recordS2Event(db, {
+      organizationId: org,
+      actionId: evidenced.actionId,
+      nonce: `used${evidenced.actionId}aa`,
+      kind: 'ticket_consumed',
+      actorRole: 'gate',
+      digest: evidenced.digest,
+      decision: 'consumed',
+    });
+    const duplicate = await writePreparedOwnerAction(db, {
+      ...request(`${tag}d`, 'dup'),
+      organizationId: org,
+      url: 'https://10.88.1.1:8443/other/',
+      method: 'GET',
+    });
+    expect(duplicate).toEqual({ ok: false, reason: 'operation-unresolved' });
+    expect(aged.actionId).not.toBe(evidenced.actionId);
+  });
+
+  it('records outcome_uncertain when cancel follows gate evidence and refuses a released ticket', async () => {
+    const db = client();
+    installDbTestRuntime(db);
+    const tag = stamp();
+    const org = `org${tag}`;
+    const sent = await writePreparedOwnerAction(db, {
+      ...request(tag, 'sent'),
+      organizationId: org,
+    });
+    expect(sent.ok).toBe(true);
+    if (!sent.ok) return;
+    await recordS2Event(db, {
+      organizationId: org,
+      actionId: sent.copy.actionId,
+      nonce: `gate${sent.copy.actionId}`,
+      kind: 'gate_dispatch',
+      actorRole: 'gate',
+      digest: sent.copy.digest,
+      bodySha256: sent.copy.bodySha256,
+      cookieSha256: sent.copy.cookieSha256,
+      contentType: sent.copy.contentType,
+      method: sent.copy.method,
+      decision: 'forward',
+    });
+    expect(
+      await preserveConsequentialOutcome(db, {
+        organizationId: org,
+        actionId: sent.copy.actionId,
+        control: 'cancel',
+      }),
+    ).toEqual({ outcome: 'outcome_uncertain' });
+    await expect(
+      recordConsequentialOutcome(db, {
+        organizationId: org,
+        actionId: sent.copy.actionId,
+        outcome: 'dispatched',
+        digest: sent.copy.digest,
+      }),
+    ).rejects.toThrow(/cannot change/);
+    const again = await writePreparedOwnerAction(db, {
+      ...request(`${tag}z`, 'again'),
+      organizationId: org,
+    });
+    expect(again).toEqual({ ok: false, reason: 'operation-unresolved' });
+
+    const open = await writePreparedOwnerAction(db, {
+      ...request(`${tag}r`, 'release'),
+      organizationId: org,
+      url: 'https://10.88.1.1:8443/release',
+    });
+    expect(open.ok).toBe(true);
+    if (!open.ok) return;
+    await preserveConsequentialOutcome(db, {
+      organizationId: org,
+      actionId: open.copy.actionId,
+      control: 'emergency_stop',
+    });
+    await expect(
+      consumeS2Ticket(db, {
+        organizationId: org,
+        actionId: open.copy.actionId,
+        nonce: `consume${tag}aaaa`,
+        digest: open.copy.digest,
+        bodySha256: open.copy.bodySha256,
+        cookieSha256: open.copy.cookieSha256,
+        contentType: open.copy.contentType,
+        method: open.copy.method,
+      }),
+    ).rejects.toThrow(/released/);
+    await expect(
+      recordConsequentialOutcome(db, {
+        organizationId: org,
+        actionId: open.copy.actionId,
+        outcome: 'completed_verified',
+        digest: open.copy.digest,
+      }),
+    ).rejects.toThrow(/matched verification/);
   });
 });

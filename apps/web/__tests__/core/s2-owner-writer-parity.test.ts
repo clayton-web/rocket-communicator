@@ -8,7 +8,7 @@ import { evaluateOwnerApproval } from '../../../../packages/s2-action/src/owner-
 import { approvalPayload } from '../../../../packages/s2-action/src/owner-crypto.js';
 import { normalizeLowS } from '../../../../packages/s2-action/src/owner-signature.js';
 import { PREPARED_OWNER_TTL_MS, preparedActionDigest } from '@/lib/core/s2-owner-store';
-import { intendedOperationKey } from '@/lib/core/s2-owner-writer';
+import { intendedOperationKey, UNAPPROVED_PREPARE_SKEW_MS } from '@/lib/core/s2-owner-writer';
 
 const MATERIAL = {
   method: 'POST',
@@ -27,11 +27,28 @@ describe('prepared writer parity with the S2 owner gate', () => {
   });
 
   it('keys the intended operation without the payload digest', () => {
-    const left = intendedOperationKey('POST', 'https://10.88.1.1:8443/submit?x=1');
-    const right = intendedOperationKey('POST', 'https://10.88.1.1:8443/submit?x=2#section');
-    expect(left).toBe(right);
-    expect(intendedOperationKey('POST', 'https://10.88.1.1:8443/other')).not.toBe(left);
-    expect(left).toMatch(/^[0-9a-f]{64}$/);
+    const base = 'https://10.88.1.1:8443/submit';
+    const key = intendedOperationKey('POST', base);
+    const same = [
+      'https://10.88.1.1:8443/submit/',
+      'https://10.88.1.1:8443//submit',
+      'https://10.88.1.1:8443/%73ubmit',
+      'https://10.88.1.1:8443/SUBMIT',
+      'https://10.88.1.1:8443/submit;x=1',
+      'https://10.88.1.1.:8443/submit',
+      'https://10.88.1.1:8443/submit?x=1',
+      'https://10.88.1.1:8443/submit#section',
+    ];
+    for (const url of same) {
+      expect(intendedOperationKey('POST', url), url).toBe(key);
+      expect(intendedOperationKey('GET', url), url).toBe(key);
+    }
+    expect(intendedOperationKey('POST', 'https://xn--bcher-kva.example/submit')).toBe(
+      intendedOperationKey('GET', 'https://bücher.example/submit'),
+    );
+    expect(intendedOperationKey('POST', 'https://10.88.1.1:8443/other')).not.toBe(key);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(PREPARED_OWNER_TTL_MS + UNAPPROVED_PREPARE_SKEW_MS).toBe(125_000);
   });
 
   it('accepts the writer payload once and refuses replay, a bad digest, and a late expiry', () => {
