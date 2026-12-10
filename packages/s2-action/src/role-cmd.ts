@@ -163,11 +163,23 @@ if (role === 'owner') {
       deny(decision.reason);
     } else {
       const claims = decision.claims;
+      const taskLimit = process.env.S2_TASK_LIMIT_USD;
+      const monthLimit = process.env.S2_MONTH_LIMIT_USD;
+      const limits =
+        (taskLimit === undefined || taskLimit === '') &&
+        (monthLimit === undefined || monthLimit === '')
+          ? undefined
+          : {
+              taskLimitUsd: taskLimit === undefined || taskLimit === '' ? null : Number(taskLimit),
+              monthLimitUsd:
+                monthLimit === undefined || monthLimit === '' ? null : Number(monthLimit),
+            };
       const spend = assertS2Spend({
         cost: claims.cost,
         taskUsd: Number(process.env.S2_TASK_USD ?? '0'),
         organizationMonthUsd: Number(process.env.S2_ORG_USD ?? '0'),
         globalMonthUsd: Number(process.env.S2_GLOBAL_USD ?? '0'),
+        limits,
       });
       const budget = assertS2Budget({
         steps: 1,

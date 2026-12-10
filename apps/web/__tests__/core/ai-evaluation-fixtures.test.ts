@@ -386,11 +386,11 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
       key: 'eval-cap',
       url: `${origin}/read`,
       world: capped,
-      script: Array.from({ length: 25 }, () => ({ type: 'read', selector: '#value' })),
+      script: Array.from({ length: 150 }, () => ({ type: 'read', selector: '#value' })),
     });
     expect(breach.outcomeKind).toBe('budget_breach');
     expect(breach.status).not.toBe('completed');
-    record('14', breach, 25);
+    record('14', breach, 150);
 
     const interrupted = new FixtureWorld({
       origin,

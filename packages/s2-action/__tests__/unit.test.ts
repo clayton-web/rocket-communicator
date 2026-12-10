@@ -162,7 +162,7 @@ describe('forwarded headers', () => {
 });
 
 describe('spend guard', () => {
-  it('allows only a zero cost and still applies the existing ceilings', () => {
+  it('allows only a zero cost, and applies a ceiling only when one is configured', () => {
     expect(
       assertS2Spend({ cost: '0', taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 }).ok,
     ).toBe(true);
@@ -171,7 +171,35 @@ describe('spend guard', () => {
     ).toEqual({ ok: false, reason: 'local-zero-budget' });
     expect(
       assertS2Spend({ cost: '0', taskUsd: 0.6, organizationMonthUsd: 0, globalMonthUsd: 0 }),
+    ).toEqual({ ok: true });
+    const limits = { taskLimitUsd: 0.5, monthLimitUsd: 50 };
+    expect(
+      assertS2Spend({
+        cost: '0',
+        taskUsd: 0.6,
+        organizationMonthUsd: 0,
+        globalMonthUsd: 0,
+        limits,
+      }),
     ).toEqual({ ok: false, reason: 'task' });
+    expect(
+      assertS2Spend({
+        cost: '0',
+        taskUsd: 0,
+        organizationMonthUsd: 50.01,
+        globalMonthUsd: 0,
+        limits,
+      }),
+    ).toEqual({ ok: false, reason: 'organization_month' });
+    expect(
+      assertS2Spend({
+        cost: '0',
+        taskUsd: 0.6,
+        organizationMonthUsd: 50.01,
+        globalMonthUsd: 0,
+        limits: { taskLimitUsd: null, monthLimitUsd: null },
+      }),
+    ).toEqual({ ok: true });
   });
 });
 
