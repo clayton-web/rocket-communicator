@@ -310,7 +310,7 @@ describe('real Chromium approval continuation', () => {
           kind: 'cancel',
           parentRequestId: paused.requestId,
         },
-        { db: db.prisma, registry: fixtureRegistry(fixture.origin) },
+        { db: db.prisma },
       );
       expect(cancelled.status).toBe('completed');
       expect(clicks.n).toBe(0);
