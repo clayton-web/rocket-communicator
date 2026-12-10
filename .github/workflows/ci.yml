@@ -216,6 +216,14 @@ jobs:
             echo "S2 history import of a harness run did not run"
             exit 1
           fi
+          if ! grep -q "Tests  1 passed (1)" /tmp/s2-history-import.txt; then
+            echo "S2 history import did not pass exactly one test"
+            exit 1
+          fi
+          if grep -E "skipped|todo" /tmp/s2-history-import.txt; then
+            echo "S2 history import was skipped"
+            exit 1
+          fi
 
   web:
     name: Web format, lint, test, build

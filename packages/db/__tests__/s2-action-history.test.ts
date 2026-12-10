@@ -1,9 +1,10 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approvalPayload, flipEcdsaS, replayFileName, signApproval } from '@aicaa/s2-action/owner';
+import { approvalPayload, signApproval } from '../../s2-action/src/owner-crypto.js';
+import { flipEcdsaS, replayFileName } from '../../s2-action/src/owner-signature.js';
 import { describe, expect, it } from 'vitest';
 
 import { importS2RunDirectory, matchImportedEffects } from '../src/core/s2-history-import.js';
@@ -1004,6 +1005,154 @@ describe('S2 run import agrees with matchEffects', () => {
           decision: 'approved',
         }),
       ).rejects.toThrow('not bound');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects an approval whose expiry is 130 seconds ahead', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'dd11223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = signedApproval(actionId, digest, NONCE, Date.now() + 130_000);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-ttl-130',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature: signed.signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('action TTL');
+      expect(
+        await db.prisma.coreActionEvent.count({ where: { organizationId: 'org-ttl-130' } }),
+      ).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects an approval whose expiry is one year ahead', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'de11223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = signedApproval(
+        actionId,
+        digest,
+        NONCE,
+        Date.now() + 365 * 24 * 60 * 60 * 1000,
+      );
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-ttl-year',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature: signed.signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('action TTL');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not match an import whose approval expiry is 130 seconds ahead', async () => {
+    const db = await createTestDatabase();
+    const actionId = 'df11223344556677';
+    const digest = sha('ttl-import');
+    const signed = signedApproval(actionId, digest, NONCE, Date.now() + 130_000);
+    const runDir = layoutRun({
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+      approval: signed,
+    });
+    try {
+      await expect(
+        importS2RunDirectory(db.prisma, {
+          organizationId: 'org-ttl-import',
+          runDir,
+          enrolledSignerSpki: signed.signerSpki,
+        }),
+      ).rejects.toThrow('action TTL');
+      expect(
+        await db.prisma.coreActionEvent.count({ where: { organizationId: 'org-ttl-import' } }),
+      ).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('records a security stop when an over-cap approval is invalid', async () => {
+    const db = await createTestDatabase();
+    const actionId = 'e011223344556677';
+    const digest = sha('ttl-stop');
+    const signed = signedApproval(actionId, digest, NONCE, Date.now() + 130_000);
+    const runDir = layoutRun({
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+      stop: 'ttl-exceeds-cap',
+      approval: signed,
+    });
+    try {
+      const imported = await importS2RunDirectory(db.prisma, {
+        organizationId: 'org-ttl-stop',
+        runDir,
+        enrolledSignerSpki: signed.signerSpki,
+      });
+      expect(imported.verification).toEqual({ ok: false, reason: 'failed' });
+      const rows = await listS2ActionHistory(db.prisma, 'org-ttl-stop', imported.actionId);
+      expect(rows.some((row) => row.kind === 'security_stop')).toBe(true);
+      expect(rows.some((row) => row.kind === 'approval')).toBe(false);
+      expect(rows.find((row) => row.kind === 'verification')?.decision).not.toBe('matched');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('judges approval expiry from the issued file mtime', async () => {
+    const db = await createTestDatabase();
+    const actionId = 'e111223344556677';
+    const digest = sha('gate-time');
+    const expiresAt = Date.now() - 30_000;
+    const signed = signedApproval(actionId, digest, NONCE, expiresAt);
+    const runDir = layoutRun({
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+      approval: signed,
+    });
+    const issuedName = replayFileName(actionId, NONCE);
+    if (!issuedName) throw new Error('issued file name is not an S2 replay name');
+    const gateSeconds = (expiresAt - 60_000) / 1000;
+    utimesSync(path.join(runDir, 'issued', issuedName), gateSeconds, gateSeconds);
+    try {
+      const imported = await importS2RunDirectory(db.prisma, {
+        organizationId: 'org-gate-time',
+        runDir,
+        enrolledSignerSpki: signed.signerSpki,
+      });
+      expect(imported.verification.ok).toBe(true);
     } finally {
       await db.close();
     }

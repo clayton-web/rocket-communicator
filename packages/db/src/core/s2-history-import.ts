@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
-import { isP256PublicKey, replayFileName } from '@aicaa/s2-action/owner';
+import { ACTION_TTL_MS, isP256PublicKey, replayFileName } from '@aicaa/s2-action/owner';
 
 import type { DbClient } from '../client/create-prisma-client.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
@@ -29,6 +29,7 @@ interface IssuedRecord {
   id: string;
   digest: string;
   nonce: string;
+  mtimeMs: number;
 }
 
 interface GateLine {
@@ -59,6 +60,8 @@ interface VerifiedApproval {
   signerSpki: string;
   nonce: string;
   digest: string;
+  /** Issued-file mtime. Expiry is judged at that gate time, not at import time. */
+  approvalTime: number;
 }
 
 function sha256Buffer(value: Buffer): string {
@@ -104,6 +107,21 @@ function readJsonLines<T>(full: string): T[] {
     }
   }
   return rows;
+}
+
+function fileMtimeMs(full: string): number | null {
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(full).isFile()) return null;
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    return stat.mtimeMs;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 function names(dir: string): string[] {
@@ -215,7 +233,9 @@ function readIssued(runDir: string): IssuedRecord[] {
     const parsed = readJson<{ id?: string; digest?: string }>(path.join(runDir, 'issued', name));
     if (!parsed?.id || parsed.id !== id || !parsed.digest || !HEX64.test(parsed.digest)) continue;
     if (readExpectedDigest(runDir, id) !== parsed.digest) continue;
-    issued.push({ id, digest: parsed.digest, nonce });
+    const mtimeMs = fileMtimeMs(path.join(runDir, 'issued', name));
+    if (mtimeMs === null) continue;
+    issued.push({ id, digest: parsed.digest, nonce, mtimeMs });
   }
   return issued;
 }
@@ -224,10 +244,19 @@ function readIssued(runDir: string): IssuedRecord[] {
  * Read the approval and check its P-256 signature before any history row is written.
  * A file that does not verify fails closed. A missing file is a refused run, not an error.
  */
+function gateApprovalTime(
+  issued: readonly IssuedRecord[],
+  actionId: string,
+  nonce: string,
+): number {
+  return issued.find((row) => row.id === actionId && row.nonce === nonce)?.mtimeMs ?? Date.now();
+}
+
 function readVerifiedApproval(
   runDir: string,
   actionId: string,
   enrolledSignerSpki: string | null,
+  issued: readonly IssuedRecord[],
 ): VerifiedApproval | null {
   const approval = readJson<{ payload?: string; signature?: string }>(
     path.join(runDir, 'approvals', `${actionId}.json`),
@@ -239,9 +268,6 @@ function readVerifiedApproval(
   const spki = publicKey && !publicKey.includes('PRIVATE KEY') ? spkiFromPem(publicKey) : null;
   if (!enrolledSignerSpki || !spki || spki.signerSpki !== enrolledSignerSpki) {
     throw persistenceValidation('S2 approval signer is not the enrolled owner key.');
-  }
-  if (claims && claims.expiresAt <= Date.now()) {
-    throw persistenceValidation('S2 approval has expired.');
   }
   if (!claims || claims.id !== actionId || !signature) {
     throw persistenceValidation('S2 approval signature did not verify.');
@@ -257,6 +283,13 @@ function readVerifiedApproval(
   ) {
     throw persistenceValidation('S2 approval signature did not verify.');
   }
+  const approvalTime = gateApprovalTime(issued, actionId, claims.nonce);
+  if (claims.expiresAt > approvalTime + ACTION_TTL_MS) {
+    throw persistenceValidation('S2 approval expiry exceeds the action TTL.');
+  }
+  if (approvalTime > claims.expiresAt) {
+    throw persistenceValidation('S2 approval has expired.');
+  }
   return {
     payload: approval.payload ?? '',
     signature,
@@ -264,6 +297,7 @@ function readVerifiedApproval(
     signerSpki: spki.signerSpki,
     nonce: claims.nonce,
     digest: claims.digest,
+    approvalTime,
   };
 }
 
@@ -290,7 +324,8 @@ function judgeDecision(
  * Append one finished run directory into Core history.
  * The STOP file is read first. Forwards are judged unfiltered, with the effect path,
  * against every digest the authorizer issued. Refused and empty runs are recorded.
- * A present approval whose signature does not verify is not imported.
+ * A present approval whose signature, expiry, or TTL cap does not verify is not imported.
+ * A security stop is still recorded when that approval is invalid.
  */
 export async function importS2RunDirectory(
   db: DbClient,
@@ -299,7 +334,35 @@ export async function importS2RunDirectory(
   const stopReason = readStop(input.runDir);
   const issuedAll = readIssued(input.runDir);
   const actionId = discoverActionId(input.runDir, issuedAll);
-  const approval = readVerifiedApproval(input.runDir, actionId, input.enrolledSignerSpki ?? null);
+  let approval: VerifiedApproval | null = null;
+  try {
+    approval = readVerifiedApproval(
+      input.runDir,
+      actionId,
+      input.enrolledSignerSpki ?? null,
+      issuedAll,
+    );
+  } catch (error) {
+    if (!stopReason) throw error;
+    const base = { organizationId: input.organizationId, actionId };
+    await recordS2Events(db, [
+      {
+        ...base,
+        nonce: `stop:${stopReason}`,
+        kind: 'security_stop',
+        actorRole: 'verifier',
+        decision: stopReason,
+      },
+      {
+        ...base,
+        nonce: `verify:${actionId}`,
+        kind: 'verification',
+        actorRole: 'verifier',
+        decision: stopReason,
+      },
+    ]);
+    return { actionId, verification: { ok: false, reason: 'failed' } };
+  }
   const issued = approval
     ? issuedAll.filter((row) => row.id === actionId && row.nonce === approval.nonce)
     : issuedAll;
@@ -334,6 +397,7 @@ export async function importS2RunDirectory(
       signature: approval.signature,
       approvalPayload: approval.payload,
       enrolledSignerSpki: approval.signerSpki,
+      approvalTime: approval.approvalTime,
       decision: 'approved',
     });
   }

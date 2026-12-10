@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, randomBytes } from 'node:crypto';
 
 import {
+  ACTION_TTL_MS,
   APPROVAL_NONCE_PATTERN,
   isActionId,
   isLowS,
@@ -86,6 +87,11 @@ export interface RecordS2EventInput {
   signature?: string | null;
   approvalPayload?: string | null;
   decision?: string | null;
+  /**
+   * Clock for expiry and the TTL cap. The importer passes the issued file mtime.
+   * A direct record uses the time of the call.
+   */
+  approvalTime?: number | null;
 }
 
 interface NormalizedS2Event {
@@ -331,7 +337,14 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
   if (kind === 'approval') {
     const claims = approvalPayload ? parseS2ApprovalPayload(approvalPayload) : null;
     const enrolledSignerSpki = optionalText(input.enrolledSignerSpki);
-    if (claims && claims.expiresAt <= Date.now()) {
+    const approvalTime =
+      typeof input.approvalTime === 'number' && Number.isFinite(input.approvalTime)
+        ? input.approvalTime
+        : Date.now();
+    if (claims && claims.expiresAt > approvalTime + ACTION_TTL_MS) {
+      throw persistenceValidation('S2 approval expiry exceeds the action TTL.');
+    }
+    if (claims && approvalTime > claims.expiresAt) {
       throw persistenceValidation('S2 approval has expired.');
     }
     if (
