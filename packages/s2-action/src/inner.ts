@@ -4,14 +4,19 @@ import { randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -109,6 +114,18 @@ function command(bin: string, args: string[]): void {
   }
 }
 
+const CHILD_ENV_ALLOW = new Set(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TEMP', 'TMP']);
+
+/** Executor and role children do not inherit job secrets or database URLs. */
+function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of CHILD_ENV_ALLOW) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
 function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
   const result = spawnSync(
     'nsenter',
@@ -131,12 +148,11 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
     ],
     {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         S2_PLAYWRIGHT_ENTRY: playwrightEntry,
         S2_CHROME_EXECUTABLE: chromeExecutable,
         PLAYWRIGHT_BROWSERS_PATH: path.dirname(chromeDir),
-      },
+      }),
     },
   );
   const line = result.stdout
@@ -171,12 +187,11 @@ function role(name: string, uid: number, id = ''): RoleResult {
     ],
     {
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         S2_TASK_USD: taskUsd,
         S2_ORG_USD: '0',
         S2_GLOBAL_USD: '0',
-      },
+      }),
     },
   );
   const line = result.stdout
@@ -508,19 +523,19 @@ function setup(): void {
   chown(path.join(runDir, 'inbox'), 1, OWNER_UID);
   chmodSync(path.join(runDir, 'executor'), 0o711);
   chown(path.join(runDir, 'executor'), 1, 1);
-  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const keyPath = path.join(runDir, 'owner', 'key.pem');
-  ownerKeyText = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-  writeFileSync(keyPath, ownerKeyText, { mode: 0o400 });
+  const pubPath = path.join(runDir, 'owner', 'pub.pem');
+  if (!existsSync(keyPath) || !existsSync(pubPath)) {
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    ownerKeyText = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    writeFileSync(keyPath, ownerKeyText, { mode: 0o400 });
+    writeFileSync(pubPath, publicKey.export({ type: 'spki', format: 'pem' }), { mode: 0o644 });
+  } else {
+    ownerKeyText = readFileSync(keyPath, 'utf8');
+  }
   chmodSync(keyPath, 0o400);
   chown(keyPath, 3, 3);
-  writeFileSync(
-    path.join(runDir, 'owner', 'pub.pem'),
-    publicKey.export({ type: 'spki', format: 'pem' }),
-    {
-      mode: 0o644,
-    },
-  );
+  chmodSync(pubPath, 0o644);
   writeFileSync(path.join(runDir, 'fixture.log'), '', { mode: 0o644 });
   writeFileSync(path.join(runDir, 'gate.log'), '', { mode: 0o644 });
   for (const name of ['ca.pem', 'fixture.pem', 'gate.pem']) {
@@ -790,6 +805,9 @@ function runScenario(): Finished {
       ok: sent.reason === 'no-ticket' && sent.effects === 0 && gate.includes('bad-uid'),
     };
   }
+  if (scenario === 'adapter') {
+    return runAdapter();
+  }
   const prepared = driver('prepare');
   reasons.push(prepared.reason);
   details.effectsAfterPrepare = prepared.effects;
@@ -999,6 +1017,137 @@ function runScenario(): Finished {
     claim: effects[0]?.bodySha256 ?? null,
     ok: sent.reason === 'sent' && prepared.effects === 0 && effects.length === 1,
   };
+}
+
+function runAdapter(): Finished {
+  const reasons: string[] = [];
+  const details: Record<string, string | number | boolean> = {
+    ipForward: readFileSync('/proc/sys/net/ipv4/ip_forward', 'utf8').trim(),
+  };
+  const prepared = driver('prepare');
+  reasons.push(prepared.reason);
+  details.effectsAfterPrepare = prepared.effects;
+  details.abortedCapture =
+    prepared.probes?.abortedCapture === '1' &&
+    !readFileSync(path.join(runDir, 'gate.log'), 'utf8').includes('/submit');
+  if (prepared.reason !== 'prepared' || !prepared.id) {
+    return { reasons, details, sent: false, claim: null, ok: false };
+  }
+  const visible = path.join(runDir, 'executor', 'prepared-public.json');
+  const publishedText = readOwnedFile(visible, 1);
+  if (!publishedText) {
+    return { reasons, details, sent: false, claim: null, ok: false };
+  }
+  const published = path.join(runDir, 'verdict', 'prepared.json');
+  writeFileSync(published, publishedText, { mode: 0o644 });
+  let sent = false;
+  let claim: string | null = null;
+  let issued = false;
+  let blocked = false;
+  let denial = 'denied';
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const cmd = readRootCommand(path.join(runDir, 'verdict', 'adapter-cmd.json'));
+    if (!cmd) {
+      sleepMs(20);
+      continue;
+    }
+    const ack: Record<string, string | number> = { seq: cmd.seq ?? 0, op: cmd.op ?? '' };
+    if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
+      writeFileSync(
+        path.join(runDir, 'staged-approval.json'),
+        JSON.stringify({ payload: cmd.payload, signature: cmd.signature }),
+        { mode: 0o644 },
+      );
+      chmodSync(path.join(runDir, 'staged-approval.json'), 0o644);
+      const installed = role('install-approval', OWNER_UID, prepared.id);
+      reasons.push(installed.decision);
+      const auth = authorize(prepared.id);
+      reasons.push(auth.reason ?? auth.decision);
+      ack.decision = auth.decision;
+      ack.reason = auth.reason ?? '';
+      if (auth.decision === 'issued') {
+        issued = true;
+        ack.issued = '1';
+      } else {
+        blocked = true;
+        denial = auth.reason && /^[a-z0-9-]{1,64}$/.test(auth.reason) ? auth.reason : 'denied';
+        ack.issued = '0';
+      }
+    } else if (cmd.op === 'execute') {
+      if (!issued || blocked) {
+        ack.reason = 'refused';
+        ack.effects = 0;
+      } else {
+        const dispatched = driver('dispatch', 'normal');
+        reasons.push(dispatched.reason);
+        const effects = lines<EffectRecord>(path.join(runDir, 'fixture.log'));
+        sent = dispatched.reason === 'sent';
+        claim = effects[0]?.bodySha256 ?? null;
+        ack.reason = dispatched.reason;
+        ack.effects = effects.length;
+      }
+    } else if (cmd.op === 'plant-executor-cmd') {
+      const planted = driver('plant-adapter-cmd');
+      ack.reason = planted.reason;
+      ack.ignored = '1';
+    } else if (cmd.op === 'finish') {
+      if (blocked) writeStop(path.join(runDir, 'verdict'), denial);
+      ack.ok = '1';
+      writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
+      break;
+    } else {
+      ack.reason = 'unknown';
+    }
+    writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
+  }
+  return {
+    reasons,
+    details,
+    sent,
+    claim,
+    ok: sent && !blocked && cleanEffects() === false,
+  };
+}
+
+/**
+ * Read a regular file with O_NOFOLLOW. `ownerUid` is the namespace uid that
+ * must own it: 0 for a host command in verdict/, 1 for the executor's prepared
+ * hashes. A symlink or any other owner is ignored.
+ */
+function readOwnedFile(file: string, ownerUid: number): string | null {
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(file).isFile()) return null;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== ownerUid) return null;
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+function readRootCommand(file: string): {
+  seq?: number;
+  op?: string;
+  payload?: string;
+  signature?: string;
+} | null {
+  const text = readOwnedFile(file, 0);
+  if (text === null) return null;
+  try {
+    unlinkSync(file);
+  } catch {
+    return null;
+  }
+  try {
+    return JSON.parse(text) as { seq?: number; op?: string; payload?: string; signature?: string };
+  } catch {
+    return null;
+  }
 }
 
 function cleanEffects(): boolean {

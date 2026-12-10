@@ -131,6 +131,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: prisma
+          POSTGRES_PASSWORD: prisma
+          POSTGRES_DB: prisma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prisma -d prisma"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      AICAA_LOCAL_DATABASE_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public
+      S2_CYCLE_DATABASE_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma?schema=public
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -210,19 +227,26 @@ jobs:
             exit 1
           fi
           pnpm build:domain
+          pnpm --filter @aicaa/ai build
+          pnpm --filter @aicaa/operator build
           pnpm --filter @aicaa/db generate
+          pnpm db:migrate:local
           pnpm --filter @aicaa/db exec vitest run --config vitest.harness.config.ts --reporter=verbose | tee /tmp/s2-history-import.txt
           sed -E 's/\x1b\[[0-9;]*m//g' /tmp/s2-history-import.txt > /tmp/s2-history-import-plain.txt
           if ! grep -q "imports an authorized harness run" /tmp/s2-history-import-plain.txt; then
             echo "S2 history import of a harness run did not run"
             exit 1
           fi
-          if ! grep -q "Tests  1 passed (1)" /tmp/s2-history-import-plain.txt; then
-            echo "S2 history import did not pass exactly one test"
+          if ! grep -q "drives the S2 cycle through the scripted adapter" /tmp/s2-history-import-plain.txt; then
+            echo "S2 cycle integration did not run"
             exit 1
           fi
-          if grep -E "skipped|todo" /tmp/s2-history-import-plain.txt; then
-            echo "S2 history import was skipped"
+          if ! grep -q "Tests  8 passed (8)" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import did not pass exactly 8 tests"
+            exit 1
+          fi
+          if grep -E "[1-9][0-9]* skipped|[1-9][0-9]* todo" /tmp/s2-history-import-plain.txt; then
+            echo "S2 history import was skipped or left as todo"
             exit 1
           fi
 
