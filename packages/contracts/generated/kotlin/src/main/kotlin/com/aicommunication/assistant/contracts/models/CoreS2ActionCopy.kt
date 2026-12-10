@@ -33,6 +33,7 @@ import java.io.Serializable
  * @param cost 
  * @param digest 
  * @param expiresAtEpochMs 
+ * @param nonce Approval nonce the phone must sign. The history key is the sha256 of this nonce.
  */
 
 
@@ -66,7 +67,11 @@ data class CoreS2ActionCopy (
     val digest: kotlin.String,
 
     @Json(name = "expiresAtEpochMs")
-    val expiresAtEpochMs: kotlin.Long
+    val expiresAtEpochMs: kotlin.Long,
+
+    /* Approval nonce the phone must sign. The history key is the sha256 of this nonce. */
+    @Json(name = "nonce")
+    val nonce: kotlin.String
 
 ) : Serializable {
     companion object {

@@ -22,7 +22,8 @@ data class S2PendingAction(
     val cookieSha256: String? = null,
     val cost: String? = null,
     val digest: String? = null,
-    val expiresAtEpochMs: Long? = null
+    val expiresAtEpochMs: Long? = null,
+    val nonce: String? = null
 )
 
 data class CorePendingApproval(
@@ -60,6 +61,8 @@ fun boundActionOf(
     val cost = pending.cost ?: return null
     val digest = pending.digest ?: return null
     val expiresAtEpochMs = pending.expiresAtEpochMs ?: return null
+    val nonce = pending.nonce ?: return null
+    if (!nonce.matches(Regex("^[0-9a-f]{32,128}$"))) return null
     if (expiresAtEpochMs < nowEpochMs) return null
     if (expiresAtEpochMs > nowEpochMs + S2ActionDigest.TTL_MS) return null
     val derivedHost = S2ActionDigest.hostFromUrl(url) ?: return null
@@ -81,7 +84,8 @@ fun boundActionOf(
         contentType = contentType,
         cost = cost,
         digest = digest,
-        expiresAtEpochMs = expiresAtEpochMs
+        expiresAtEpochMs = expiresAtEpochMs,
+        nonce = nonce
     )
     if (actionPresentation(fields) == null) return null
     return fields
@@ -144,14 +148,6 @@ class CoreOwnerRepository(
         CoreTurnPayload::class.java,
         CoreTurnBodies.runObjective(idempotencyKey, targetUrl, capabilityId, objective)
     )
-
-    suspend fun confirm(approvalId: String, actionHash: String): OwnerApiResult<CoreTurnPayload> =
-        send(
-            OwnerApiRequest.Method.POST,
-            "/api/v1/core/confirm",
-            CoreTurnPayload::class.java,
-            CoreTurnBodies.confirm(approvalId, actionHash)
-        )
 
     suspend fun confirmSigned(
         approvalId: String,

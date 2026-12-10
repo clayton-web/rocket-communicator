@@ -78,6 +78,7 @@ docs/NotificationProcessResponse.md
 docs/OwnerAuditContext.md
 docs/Recipient.md
 docs/RecipientReminderPreferences.md
+docs/RejectCoreTurnRequest.md
 docs/ReminderMetadata.md
 docs/ReminderProcessResponse.md
 docs/RequestCapabilityClarificationRequest.md
@@ -202,6 +203,7 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/NotificationProce
 src/main/kotlin/com/aicommunication/assistant/contracts/models/OwnerAuditContext.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/Recipient.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/RecipientReminderPreferences.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/RejectCoreTurnRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ReminderMetadata.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ReminderProcessResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/RequestCapabilityClarificationRequest.kt

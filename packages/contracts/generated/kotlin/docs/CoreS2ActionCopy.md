@@ -14,6 +14,7 @@
 | **cost** | **kotlin.String** |  |  |
 | **digest** | **kotlin.String** |  |  |
 | **expiresAtEpochMs** | **kotlin.Long** |  |  |
+| **nonce** | **kotlin.String** | Approval nonce the phone must sign. The history key is the sha256 of this nonce. |  |
 
 
 

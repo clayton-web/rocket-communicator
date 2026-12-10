@@ -89,9 +89,11 @@ export interface RecordS2EventInput {
   decision?: string | null;
   /**
    * Clock for expiry and the TTL cap. The importer passes the issued file mtime.
-   * A direct record uses the time of the call.
+   * A direct record uses the time of the call. This is not the prepared row's recorded_at.
    */
   approvalTime?: number | null;
+  /** Event time. Defaults to the database clock. Tests use it to age a prepared row. */
+  recordedAt?: Date | null;
 }
 
 interface NormalizedS2Event {
@@ -578,6 +580,7 @@ async function ensureS2Request(db: CoreDb, input: NormalizedS2Event) {
 async function writeS2Event(
   db: CoreDb,
   input: NormalizedS2Event,
+  recordedAt?: Date | null,
 ): Promise<{ record: S2ChainRow & { id: string; requestId: string }; created: boolean }> {
   const request = await ensureS2Request(db, input);
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${input.actionId}))`;
@@ -654,6 +657,7 @@ async function writeS2Event(
       signature: input.signature,
       approvalPayload: input.approvalPayload,
       decision: input.decision,
+      ...(recordedAt ? { recordedAt } : {}),
     },
   });
   const stored = await tx.coreActionEvent.findFirst({ where: { id: inserted.id } });
@@ -667,7 +671,7 @@ async function writeS2Event(
 /** Append one S2 history event. The same action, nonce, and kind returns the existing row. */
 export async function recordS2Event(db: DbClient, input: RecordS2EventInput) {
   const normalized = normalize(input);
-  const write = () => db.$transaction((tx) => writeS2Event(tx, normalized));
+  const write = () => db.$transaction((tx) => writeS2Event(tx, normalized, input.recordedAt));
   try {
     return await write();
   } catch (error) {

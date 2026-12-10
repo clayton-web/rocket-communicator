@@ -25,6 +25,7 @@ async function coreRuntime() {
 }
 
 import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
@@ -184,6 +185,7 @@ async function present(
   const spend = execution
     ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
     : null;
+  const prepared = pending ? await loadPreparedOwnerCopy(db, organizationId, requestId) : null;
   return {
     ...base,
     ...(pending
@@ -193,6 +195,23 @@ async function present(
             summary: pending.summary,
             expiresAt: pending.expiresAt.toISOString(),
             actionHash: pending.actionHash,
+            ...(prepared
+              ? {
+                  s2: {
+                    actionId: prepared.actionId,
+                    method: prepared.method,
+                    url: prepared.url,
+                    host: prepared.host,
+                    bodySha256: prepared.bodySha256,
+                    contentType: prepared.contentType,
+                    cookieSha256: prepared.cookieSha256,
+                    cost: prepared.cost,
+                    digest: prepared.digest,
+                    expiresAtEpochMs: prepared.expiresAtEpochMs,
+                    nonce: prepared.nonce,
+                  },
+                }
+              : {}),
           },
         }
       : {}),
