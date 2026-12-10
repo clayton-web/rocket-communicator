@@ -195,12 +195,24 @@ describe('WP-AGENT-1 spend and approval', () => {
         { state: null, amount: 9 },
       ]),
     ).toBeCloseTo(0.6);
+    const open = { taskLimitUsd: null, monthLimitUsd: null };
+    const configured = { taskLimitUsd: 0.5, monthLimitUsd: 50 };
     expect(
       withinSpendLimits({
         taskUsd: 0.4,
         organizationMonthUsd: 0,
         globalMonthUsd: 0,
         reservationUsd: 0.2,
+        limits: open,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      withinSpendLimits({
+        taskUsd: 0.4,
+        organizationMonthUsd: 0,
+        globalMonthUsd: 0,
+        reservationUsd: 0.2,
+        limits: configured,
       }).ok,
     ).toBe(false);
     expect(
@@ -209,6 +221,7 @@ describe('WP-AGENT-1 spend and approval', () => {
         organizationMonthUsd: 49.9,
         globalMonthUsd: 0,
         reservationUsd: 0.2,
+        limits: configured,
       }),
     ).toEqual({ ok: false, reason: 'organization_month' });
     expect(
@@ -217,6 +230,7 @@ describe('WP-AGENT-1 spend and approval', () => {
         organizationMonthUsd: 0,
         globalMonthUsd: 49.9,
         reservationUsd: 0.2,
+        limits: configured,
       }),
     ).toEqual({ ok: false, reason: 'global_month' });
   });

@@ -524,9 +524,11 @@ export {
   releaseCoreSpend,
   reserveCoreSpend,
   settleCoreSpend,
+  SPEND_LIMITS_OFF,
   summarizeCoreSpend,
   type ConsumeCoreApprovalInput,
   type CreateCoreApprovalInput,
+  type CoreSpendLimits,
   type ReserveCoreSpendInput,
   type ReserveCoreSpendResult,
   type SettleCoreSpendInput,
@@ -559,3 +561,12 @@ export {
   type S2VerifyResult,
 } from './core/s2-history.js';
 export { importS2RunDirectory } from './core/s2-history-import.js';
+
+export {
+  getExecutionLiveness,
+  getExecutionTaskRun,
+  upsertExecutionLiveness,
+  upsertExecutionTaskRun,
+  type ExecutionLivenessInput,
+  type ExecutionTaskRunInput,
+} from './core/execution-liveness.js';

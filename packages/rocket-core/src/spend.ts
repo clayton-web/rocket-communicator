@@ -1,7 +1,46 @@
-/** OD-3 ceilings. These are limits, not targets. */
-export const TASK_LIMIT_USD = 0.5;
-export const MONTH_LIMIT_USD = 50;
-export const MAX_AI_STEPS = 25;
+/**
+ * Spend limits are optional configuration (OD-3 amended).
+ * Both are unset. Nothing in the default path enforces a dollar cap.
+ * Set them through `limits` on `withinSpendLimits` or `parseSpendLimits`.
+ */
+export const TASK_LIMIT_USD: number | null = null;
+export const MONTH_LIMIT_USD: number | null = null;
+
+/** The action backstop replaced the fixed 25-step quota. */
+export const MAX_AI_STEPS = 150;
+
+export interface SpendLimitConfig {
+  readonly taskLimitUsd: number | null;
+  readonly monthLimitUsd: number | null;
+}
+
+export const SPEND_LIMITS_OFF: SpendLimitConfig = {
+  taskLimitUsd: null,
+  monthLimitUsd: null,
+};
+
+function parseLimit(value: string | null | undefined, reason: 'task_limit' | 'month_limit') {
+  if (value === undefined || value === null || value.trim() === '')
+    return { ok: true as const, limit: null };
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return { ok: false as const, reason };
+  return { ok: true as const, limit: parsed };
+}
+
+/** Blank or omitted values stay off. A non-numeric value is refused rather than ignored. */
+export function parseSpendLimits(values: {
+  readonly taskLimitUsd?: string | null;
+  readonly monthLimitUsd?: string | null;
+}): { ok: true; limits: SpendLimitConfig } | { ok: false; reason: 'task_limit' | 'month_limit' } {
+  const task = parseLimit(values.taskLimitUsd, 'task_limit');
+  if (!task.ok) return task;
+  const month = parseLimit(values.monthLimitUsd, 'month_limit');
+  if (!month.ok) return month;
+  return {
+    ok: true,
+    limits: { taskLimitUsd: task.limit, monthLimitUsd: month.limit },
+  };
+}
 
 export const COMMITMENT_STATES = ['outstanding', 'settled', 'released', 'uncertain'] as const;
 export type CommitmentState = (typeof COMMITMENT_STATES)[number];
@@ -81,14 +120,18 @@ export function withinSpendLimits(input: {
   readonly organizationMonthUsd: number;
   readonly globalMonthUsd: number;
   readonly reservationUsd: number;
+  readonly limits?: SpendLimitConfig;
 }): { ok: true } | { ok: false; reason: LimitRefusal } {
-  if (input.taskUsd + input.reservationUsd > TASK_LIMIT_USD) {
+  const limits = input.limits ?? { taskLimitUsd: TASK_LIMIT_USD, monthLimitUsd: MONTH_LIMIT_USD };
+  const taskLimit = limits.taskLimitUsd;
+  const monthLimit = limits.monthLimitUsd;
+  if (taskLimit !== null && input.taskUsd + input.reservationUsd > taskLimit) {
     return { ok: false, reason: 'task' };
   }
-  if (input.organizationMonthUsd + input.reservationUsd > MONTH_LIMIT_USD) {
+  if (monthLimit !== null && input.organizationMonthUsd + input.reservationUsd > monthLimit) {
     return { ok: false, reason: 'organization_month' };
   }
-  if (input.globalMonthUsd + input.reservationUsd > MONTH_LIMIT_USD) {
+  if (monthLimit !== null && input.globalMonthUsd + input.reservationUsd > monthLimit) {
     return { ok: false, reason: 'global_month' };
   }
   return { ok: true };
