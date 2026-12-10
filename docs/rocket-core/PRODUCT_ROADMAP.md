@@ -42,7 +42,7 @@
   - **Proportionate reliability and fault tolerance (owner direction, 2026-12-10; EDD-56).** Prefer useful capability over comprehensive fault tolerance at launch.
     - The owner accepts occasional recoverable failures, interrupted tasks, lost task progress, expired sessions and manual restarts where the consequences are minor.
     - Prevent unauthorized consequential actions, unintended duplicate actions and material data loss.
-    - Prefer safe failure plus a manual restart over complex automated recovery.
+    - Prefer safe failure and simple manual restart over complex automated recovery where appropriate. This principle applies to current and future Rocket Core development decisions.
     - Do not overengineer persistence, redundancy, session recovery or infrastructure resilience without demonstrated operational value.
     - Evaluate an improvement by failure frequency, consequences, recovery effort, development cost and benefit. Add sophistication progressively from operational experience.
     - Existing security boundaries, expenditure controls and mandatory acceptance criteria stay as they are.
