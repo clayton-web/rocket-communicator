@@ -6,8 +6,10 @@ import path from 'node:path';
 import { createServer as createTlsServer } from 'node:tls';
 import { describe, expect, it } from 'vitest';
 import {
+  bridgeBinding,
   clearProhibitedAddresses,
   forwardExact,
+  issueBridgeTicketFile,
   loadProhibitedAddresses,
   noteBridgeStop,
   sendToBridge,
@@ -309,12 +311,20 @@ describe('review regressions', () => {
     const bytes = Buffer.from(
       'POST /submit HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody',
     );
+    const uncertainUrl = `https://pinned.example:${server.port}/submit`;
+    const uncertainDir = mkdtempSync(path.join(tmpdir(), 's2-ticket-'));
     const uncertain = await forwardExact({
       bytes,
       method: 'POST',
       initiator: 'navigation',
-      url: `https://pinned.example:${server.port}/submit`,
+      url: uncertainUrl,
       approved: true,
+      stopFile: path.join(uncertainDir, 'bridge-stop'),
+      ticketDir: uncertainDir,
+      ticketId: issueBridgeTicketFile(
+        uncertainDir,
+        bridgeBinding({ method: 'POST', url: uncertainUrl, bytes }),
+      ),
       systemCa: server.ca,
       resolve: async () => '203.0.113.10',
       proxyEnv: {},
@@ -334,6 +344,7 @@ describe('review regressions', () => {
     });
     expect(refused.decision).toBe('refused');
     server.close();
+    rmSync(uncertainDir, { recursive: true, force: true });
   });
 
   it('L1 rejects a malformed bridge frame without reading an unbounded body', async () => {
@@ -406,14 +417,19 @@ describe('review regressions', () => {
     const bytes = Buffer.from(
       'POST /submit HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody',
     );
+    const ticketDir = mkdtempSync(path.join(tmpdir(), 's2-r4-'));
     for (const mode of ['destroy', 'empty', 'invalid'] as const) {
       const server = await hangOrReply(mode);
+      const url = `https://pinned.example:${server.port}/submit`;
       const outcome = await forwardExact({
         bytes,
         method: 'POST',
         initiator: 'navigation',
-        url: `https://pinned.example:${server.port}/submit`,
+        url,
         approved: true,
+        stopFile: path.join(ticketDir, 'bridge-stop'),
+        ticketDir,
+        ticketId: issueBridgeTicketFile(ticketDir, bridgeBinding({ method: 'POST', url, bytes })),
         systemCa: server.ca,
         resolve: async () => '203.0.113.10',
         proxyEnv: {},
@@ -423,6 +439,7 @@ describe('review regressions', () => {
       expect(outcome.reason, mode).toBe('outcome-uncertain');
       server.close();
     }
+    rmSync(ticketDir, { recursive: true, force: true });
   });
 
   it('keeps a bare query flag so the effect still matches', () => {
@@ -543,6 +560,155 @@ describe('review regressions', () => {
         url,
       ),
     ).toBe(false);
+  });
+
+  it('M5 rejects a forged approval frame and a replayed ticket', async () => {
+    const server = await hangOrReply(
+      'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok',
+    );
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-forged-'));
+    const ticketDir = path.join(dir, 'tickets');
+    const stopFile = path.join(dir, 'bridge-stop');
+    const sock = path.join(dir, 'bridge.sock');
+    const bridge = await startBridgeServer(sock, {
+      stopFile,
+      ticketDir,
+      systemCa: server.ca,
+      resolve: async () => '203.0.113.10',
+      proxyEnv: {},
+    });
+    const bytes = Buffer.from(
+      'POST /submit HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody',
+    );
+    const url = `https://pinned.example:${server.port}/submit`;
+    const forged = await sendToBridge(sock, {
+      bytes,
+      method: 'POST',
+      url,
+      approved: true,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+    });
+    expect(forged).toMatchObject({ decision: 'refused', reason: 'forged-approval' });
+    const ticketId = issueBridgeTicketFile(
+      ticketDir,
+      bridgeBinding({ method: 'POST', url, bytes }),
+    );
+    const first = await sendToBridge(sock, {
+      bytes,
+      method: 'POST',
+      url,
+      approved: true,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      ticketId,
+    });
+    expect(first.decision).toBe('forwarded');
+    const replay = await sendToBridge(sock, {
+      bytes,
+      method: 'POST',
+      url,
+      approved: true,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      ticketId,
+    });
+    expect(replay).toMatchObject({ decision: 'refused', reason: 'replayed-ticket' });
+    const wrongSock = path.join(dir, 'wrong.sock');
+    const wrong = await startBridgeServer(wrongSock, {
+      stopFile,
+      ticketDir,
+      gateUid: 0,
+      readPeerUid: () => 1,
+      systemCa: server.ca,
+      resolve: async () => '203.0.113.10',
+      proxyEnv: {},
+    });
+    const mismatched = await sendToBridge(wrongSock, {
+      bytes,
+      method: 'POST',
+      url,
+      approved: true,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      ticketId: issueBridgeTicketFile(ticketDir, bridgeBinding({ method: 'POST', url, bytes })),
+    });
+    expect(mismatched).toMatchObject({ decision: 'refused', reason: 'peer' });
+    await bridge.close();
+    await wrong.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('M2-a keeps one run stop from stopping another run', async () => {
+    const hits = { n: 0 };
+    const server = await hangOrReply('count-captcha', () => {
+      hits.n += 1;
+    });
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-runs-'));
+    const sock = path.join(dir, 'bridge.sock');
+    const bridge = await startBridgeServer(sock, {
+      runs: {
+        alpha: { stopFile: path.join(dir, 'alpha-stop') },
+        beta: { stopFile: path.join(dir, 'beta-stop'), ticketDir: path.join(dir, 'beta-tickets') },
+      },
+      systemCa: server.ca,
+      resolve: async () => '203.0.113.10',
+      proxyEnv: {},
+    });
+    const stopped = await sendToBridge(sock, {
+      bytes: Buffer.from('GET / HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      runId: 'alpha',
+    });
+    expect(stopped.decision).toBe('stop');
+    const again = await sendToBridge(sock, {
+      bytes: Buffer.from('GET /more HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/more`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      runId: 'alpha',
+    });
+    expect(again.reason).toBe('stopped');
+    expect(hits.n).toBe(1);
+    const other = await sendToBridge(sock, {
+      bytes: Buffer.from('GET /news HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/news`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      runId: 'beta',
+    });
+    expect(other.decision).toBe('stop');
+    expect(hits.n).toBe(2);
+    const bytes = Buffer.from(
+      'POST /submit HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody',
+    );
+    const url = `https://pinned.example:${server.port}/submit`;
+    const unwired = await sendToBridge(sock, {
+      bytes,
+      method: 'POST',
+      url,
+      approved: true,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+      runId: 'gamma',
+      ticketId: issueBridgeTicketFile(
+        path.join(dir, 'beta-tickets'),
+        bridgeBinding({ method: 'POST', url, bytes }),
+      ),
+    });
+    expect(unwired).toMatchObject({ decision: 'refused', reason: 'stop-unwired' });
+    await bridge.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it('L2 does not treat a query containing :// as a live absolute URL', () => {

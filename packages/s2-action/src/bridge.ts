@@ -1,4 +1,7 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { connect as connectTls } from 'node:tls';
@@ -57,6 +60,10 @@ export interface BridgeForwardInput {
   readonly approved?: boolean;
   readonly initiator?: RequestInitiator;
   readonly fromServiceWorker?: boolean;
+  /** Run whose stop file and ticket directory this request belongs to. */
+  readonly runId?: string;
+  readonly ticketId?: string;
+  readonly ticketDir?: string;
   readonly systemCa?: Buffer;
   readonly resolve?: (host: string) => Promise<string>;
   readonly policy?: AddressPolicy;
@@ -123,14 +130,35 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
     return { decision: 'refused', reason: 'proxy', effect: 'refused' };
   }
   const policy = mergedPolicy(input);
-  const classified = classifyRequest({
+  const preview = {
     method: input.method,
     url: input.url,
     initiator: input.initiator,
-    approved: input.approved,
     fromServiceWorker: input.fromServiceWorker,
     policy,
-  });
+  };
+  const denied = classifyRequest({ ...preview, approved: false });
+  const withBit = classifyRequest({ ...preview, approved: true });
+  let approved = false;
+  if (input.approved === true && !denied.forwardable && withBit.forwardable) {
+    if (!input.stopFile) {
+      return { decision: 'refused', reason: 'stop-unwired', effect: 'refused' };
+    }
+    const ticket = consumeBridgeTicketFile(
+      input.ticketDir,
+      input.ticketId,
+      bridgeBinding({ method: input.method, url: input.url, bytes: input.bytes }),
+    );
+    if (ticket !== 'ok') {
+      return {
+        decision: 'refused',
+        reason: ticket === 'replay' ? 'replayed-ticket' : 'forged-approval',
+        effect: 'refused',
+      };
+    }
+    approved = true;
+  }
+  const classified = classifyRequest({ ...preview, approved });
   if (!classified.forwardable) {
     return {
       decision: 'refused',
@@ -166,7 +194,7 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       method: input.method,
       url: input.url,
       initiator: input.initiator,
-      approved: input.approved,
+      approved,
       fromServiceWorker: input.fromServiceWorker,
       resolvedIp: address,
       policy,
@@ -198,7 +226,7 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
   } catch (error) {
     const sent = Boolean((error as { sent?: boolean }).sent);
     const code = (error as NodeJS.ErrnoException).code ?? '';
-    if (sent && input.approved) {
+    if (sent && approved) {
       return {
         decision: 'uncertain',
         reason: 'outcome-uncertain',
@@ -215,7 +243,7 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
   }
   const status = responseStatus(response);
   if (status === 0) {
-    return sentOutcome(input.approved, 'no-status', pinned);
+    return sentOutcome(approved, 'no-status', pinned);
   }
   const headerEnd = response.indexOf('\r\n\r\n');
   const disposition = inspectResponse({
@@ -236,12 +264,12 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
   const location = responseHeader(response, 'location');
   if (status >= 300 && status < 400) {
     if (!location) {
-      return sentOutcome(input.approved, 'malformed-location', pinned);
+      return sentOutcome(approved, 'malformed-location', pinned);
     }
     try {
       new URL(location, input.url);
     } catch {
-      return sentOutcome(input.approved, 'malformed-location', pinned);
+      return sentOutcome(approved, 'malformed-location', pinned);
     }
   }
   const redirect =
@@ -262,26 +290,80 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
   };
 }
 
+export interface BridgeRun {
+  readonly stopFile: string;
+  readonly ticketDir?: string;
+}
+
+export interface BridgeServerOptions extends Omit<
+  BridgeForwardInput,
+  'bytes' | 'method' | 'url' | 'runId' | 'ticketId' | 'ticketDir' | 'stopFile' | 'approved'
+> {
+  readonly stopFile?: string;
+  readonly ticketDir?: string;
+  /** Uid of the gate process, as SO_PEERCRED reports it to this bridge. */
+  readonly gateUid?: number;
+  readonly readPeerUid?: (socket: Socket) => number | null;
+  /** Stop latch and tickets for each run. One run's stop does not stop another. */
+  readonly runs?: Readonly<Record<string, BridgeRun>>;
+}
+
 export interface BridgeServer {
   readonly socketPath: string;
   close: () => Promise<void>;
 }
 
+function runBinding(
+  options: BridgeServerOptions,
+  runId: string,
+): { stopFile?: string; ticketDir?: string } {
+  const named = options.runs?.[runId];
+  if (named) return { stopFile: named.stopFile, ticketDir: named.ticketDir };
+  if (runId === '') return { stopFile: options.stopFile, ticketDir: options.ticketDir };
+  return {};
+}
+
 /** Host-side listener. The gate submits the destination out of band and the exact HTTP bytes after it. */
 export function startBridgeServer(
   socketPath: string,
-  options: Omit<BridgeForwardInput, 'bytes' | 'method' | 'url'> = {},
+  options: BridgeServerOptions = {},
 ): Promise<BridgeServer> {
-  let stopped = false;
+  const stoppedRuns = new Set<string>();
+  const gateUid =
+    options.gateUid ?? (typeof process.getuid === 'function' ? process.getuid() : null);
+  const readPeer = options.readPeerUid ?? readSocketPeerUid;
   const server = createServer((socket) => {
     void readFrame(socket)
       .then(async (frame) => {
-        if (stopped || (options.stopFile !== undefined && existsSync(options.stopFile))) {
+        const peer = readPeer(socket);
+        if (gateUid === null || peer === null || peer !== gateUid) {
+          writeFrame(socket, { decision: 'refused', reason: 'peer', effect: 'refused' });
+          return;
+        }
+        const runId = frame.runId ?? '';
+        const bound = runBinding(options, runId);
+        if (
+          stoppedRuns.has(runId) ||
+          (bound.stopFile !== undefined && existsSync(bound.stopFile))
+        ) {
           writeFrame(socket, { decision: 'refused', reason: 'stopped', effect: 'stop' });
           return;
         }
-        const outcome = await forwardExact({ ...options, ...frame });
-        if (outcome.decision === 'stop') stopped = true;
+        const { readPeerUid: _peer, runs: _runs, gateUid: _uid, ...forward } = options;
+        void _peer;
+        void _runs;
+        void _uid;
+        const outcome = await forwardExact({
+          ...forward,
+          ...frame,
+          stopFile: bound.stopFile,
+          ticketDir: bound.ticketDir,
+          runId,
+        });
+        if (outcome.decision === 'stop') {
+          stoppedRuns.add(runId);
+          if (bound.stopFile) noteBridgeStop(bound.stopFile, outcome.reason);
+        }
         writeFrame(socket, outcome);
       })
       .catch(() => {
@@ -315,6 +397,8 @@ export function sendToBridge(
     readonly approved: boolean;
     readonly initiator: RequestInitiator;
     readonly fromServiceWorker: boolean;
+    readonly runId?: string;
+    readonly ticketId?: string;
   },
 ): Promise<BridgeOutcome> {
   return new Promise((resolve, reject) => {
@@ -454,17 +538,34 @@ function encodeRequest(input: {
   approved: boolean;
   initiator: string;
   fromServiceWorker: boolean;
+  runId?: string;
+  ticketId?: string;
 }): Buffer {
   const method = Buffer.from(input.method);
   const url = Buffer.from(input.url);
   const initiator = Buffer.from(input.initiator);
+  const runId = Buffer.from(input.runId ?? '');
+  const ticketId = Buffer.from(input.ticketId ?? '');
   const header = Buffer.alloc(
-    4 + 1 + 1 + 1 + initiator.length + 2 + url.length + 1 + method.length + 4,
+    4 +
+      1 +
+      1 +
+      1 +
+      initiator.length +
+      2 +
+      url.length +
+      1 +
+      method.length +
+      1 +
+      runId.length +
+      1 +
+      ticketId.length +
+      4,
   );
   let offset = 0;
   header.write('S2BR', offset, 'latin1');
   offset += 4;
-  header.writeUInt8(1, offset);
+  header.writeUInt8(2, offset);
   offset += 1;
   header.writeUInt8((input.approved ? 1 : 0) | (input.fromServiceWorker ? 2 : 0), offset);
   offset += 1;
@@ -480,6 +581,14 @@ function encodeRequest(input: {
   offset += 1;
   method.copy(header, offset);
   offset += method.length;
+  header.writeUInt8(runId.length, offset);
+  offset += 1;
+  runId.copy(header, offset);
+  offset += runId.length;
+  header.writeUInt8(ticketId.length, offset);
+  offset += 1;
+  ticketId.copy(header, offset);
+  offset += ticketId.length;
   header.writeUInt32BE(input.bytes.length, offset);
   return Buffer.concat([header, input.bytes]);
 }
@@ -540,6 +649,8 @@ function tryDecodeRequest(buffer: Buffer): BridgeForwardInput | null {
   if (buffer.length > MAX_HTTP_BYTES + 4096) throw new Error('frame-too-large');
   if (buffer.length < 8) return null;
   if (buffer.subarray(0, 4).toString('latin1') !== 'S2BR') throw new Error('bad bridge frame');
+  const version = buffer.readUInt8(4);
+  if (version !== 1 && version !== 2) throw new Error('bad bridge frame');
   let offset = 5;
   const flags = buffer.readUInt8(offset);
   offset += 1;
@@ -555,9 +666,23 @@ function tryDecodeRequest(buffer: Buffer): BridgeForwardInput | null {
   offset += urlLength;
   const methodLength = buffer.readUInt8(offset);
   offset += 1;
-  if (buffer.length < offset + methodLength + 4) return null;
+  if (buffer.length < offset + methodLength + (version === 2 ? 2 : 0) + 4) return null;
   const method = buffer.subarray(offset, offset + methodLength).toString('utf8');
   offset += methodLength;
+  let runId = '';
+  let ticketId = '';
+  if (version === 2) {
+    const runLength = buffer.readUInt8(offset);
+    offset += 1;
+    if (buffer.length < offset + runLength + 1) return null;
+    runId = buffer.subarray(offset, offset + runLength).toString('utf8');
+    offset += runLength;
+    const ticketLength = buffer.readUInt8(offset);
+    offset += 1;
+    if (buffer.length < offset + ticketLength + 4) return null;
+    ticketId = buffer.subarray(offset, offset + ticketLength).toString('utf8');
+    offset += ticketLength;
+  }
   const size = buffer.readUInt32BE(offset);
   offset += 4;
   if (size > MAX_HTTP_BYTES) throw new Error('frame-too-large');
@@ -569,6 +694,8 @@ function tryDecodeRequest(buffer: Buffer): BridgeForwardInput | null {
     approved: (flags & 1) === 1,
     fromServiceWorker: (flags & 2) === 2,
     initiator: initiator as RequestInitiator,
+    runId,
+    ticketId,
   };
 }
 
@@ -595,4 +722,87 @@ function decodeOutcome(buffer: Buffer): BridgeOutcome {
     throw new Error('bad bridge decision');
   }
   return { decision, reason, effect: reason, ...(size > 0 ? { response } : {}) };
+}
+
+const TICKET_ID = /^[0-9a-f]{32}$/;
+
+/** sha256 of the exact method, url, and HTTP bytes. The approved bit is not an input. */
+export function bridgeBinding(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly bytes: Buffer;
+}): string {
+  return createHash('sha256')
+    .update(input.method, 'utf8')
+    .update('\n')
+    .update(input.url, 'utf8')
+    .update('\n')
+    .update(input.bytes)
+    .digest('hex');
+}
+
+/** One ticket file for one request. The gate writes it before the frame. */
+export function issueBridgeTicketFile(dir: string, binding: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o750 });
+  const id = randomBytes(16).toString('hex');
+  writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, binding }), {
+    flag: 'wx',
+    mode: 0o640,
+  });
+  return id;
+}
+
+export function consumeBridgeTicketFile(
+  dir: string | undefined,
+  id: string | undefined,
+  binding: string,
+): 'ok' | 'missing' | 'replay' | 'mismatch' | 'malformed' {
+  if (!dir || !id || !TICKET_ID.test(id)) return 'missing';
+  const file = path.join(dir, `${id}.json`);
+  const used = path.join(dir, `${id}.used`);
+  if (existsSync(used)) return 'replay';
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return 'missing';
+  }
+  let parsed: { id?: unknown; binding?: unknown };
+  try {
+    parsed = JSON.parse(text) as { id?: unknown; binding?: unknown };
+  } catch {
+    return 'malformed';
+  }
+  if (parsed.id !== id || parsed.binding !== binding) return 'mismatch';
+  try {
+    renameSync(file, used);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && existsSync(used)) return 'replay';
+    return 'replay';
+  }
+  return 'ok';
+}
+
+/**
+ * SO_PEERCRED of a connected unix socket. A failure refuses the frame.
+ * The helper reads a duplicated fd and does not close this process's socket.
+ */
+export function readSocketPeerUid(socket: Socket): number | null {
+  const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+  if (typeof fd !== 'number' || fd < 0) return null;
+  const script = [
+    'import socket, struct',
+    'peer = socket.fromfd(3, socket.AF_UNIX, socket.SOCK_STREAM)',
+    'cred = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)',
+    'print(struct.unpack("III", cred[:12])[1])',
+  ].join('\n');
+  const result = spawnSync('python3', ['-c', script], {
+    stdio: ['ignore', 'pipe', 'pipe', fd],
+    encoding: 'utf8',
+    timeout: 2_000,
+  });
+  if (result.status !== 0) return null;
+  const uid = Number(String(result.stdout).trim());
+  if (!Number.isInteger(uid) || uid < 0) return null;
+  return uid;
 }

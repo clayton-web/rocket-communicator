@@ -21,14 +21,23 @@ import {
   type ProgressStep,
 } from './progress.js';
 import {
-  executeSpendSql,
-  spendSql,
+  dispositionForOperation,
+  planPreserve,
+  type OperationEvidence,
+} from './consequential-ledger.js';
+import {
   conversationalSpend,
+  type DurableSpendTotals,
   type SpendAnswer,
   type SpendLedgerRow,
   type SpendQuestion,
 } from './spend-query.js';
-import { utcMonthWindow, withinSpendLimits, type SpendLimitConfig } from './spend.js';
+import {
+  SPEND_LIMITS_OFF,
+  utcMonthWindow,
+  withinSpendLimits,
+  type SpendLimitConfig,
+} from './spend.js';
 
 export const DEFAULT_EXECUTION_SLOTS = 2;
 export const LIVENESS_INTERVAL_MS = 30_000;
@@ -142,6 +151,15 @@ export interface ConsequentialOutcomePort {
     status: 'completed_verified' | 'outcome_uncertain',
   ): ConsequentialDisposition;
   recordUnconfirmed(operationKey: string): ConsequentialDisposition | null;
+  /**
+   * Cancel and emergency stop. A preserved dispatched, verified, or uncertain
+   * outcome stays. Gate or ticket evidence is recorded as outcome_uncertain,
+   * never as released.
+   */
+  preserve(
+    operationKey: string,
+    control: 'cancel' | 'emergency_stop',
+  ): ConsequentialDisposition | null;
 }
 
 export function createMemoryConsequentialPort(): ConsequentialOutcomePort & {
@@ -174,7 +192,100 @@ export function createMemoryConsequentialPort(): ConsequentialOutcomePort & {
       }
       return current ?? null;
     },
+    preserve(key) {
+      return statuses.get(key) ?? null;
+    },
     snapshot: () => new Map(statuses),
+  };
+}
+
+export interface PreserveCall {
+  readonly operationKey: string;
+  readonly control: 'cancel' | 'emergency_stop';
+  readonly outcome: 'outcome_uncertain' | 'released' | null;
+  readonly actionId: string | null;
+}
+
+/**
+ * Decisions over durable evidence. The lookup key is the operation key.
+ * A payload digest is not a key. preserve never writes released over gate
+ * or ticket evidence.
+ */
+export function createEvidenceConsequentialPort(
+  rows: readonly OperationEvidence[],
+  nowMs: number,
+): ConsequentialOutcomePort & {
+  evidence(): readonly OperationEvidence[];
+  pending(): readonly PreserveCall[];
+} {
+  const evidence = [...rows];
+  const calls: PreserveCall[] = [];
+  const lookup = (key: string) => dispositionForOperation(evidence, key, nowMs);
+  return {
+    lookup,
+    recordDispatch(key) {
+      const current = lookup(key);
+      if (current === 'outcome_uncertain') return { ok: false, reason: 'uncertain_open' };
+      if (current === 'dispatched' || current === 'completed_verified') {
+        return { ok: true, preserved: true };
+      }
+      evidence.push({
+        operationKey: key,
+        actionId: '',
+        kind: 'dispatched',
+        digest: null,
+        recordedAtMs: nowMs,
+      });
+      return { ok: true, preserved: false };
+    },
+    noteTerminal(key, status) {
+      const current = lookup(key);
+      if (current === 'completed_verified' || current === 'outcome_uncertain') return current;
+      evidence.push({
+        operationKey: key,
+        actionId: evidence.find((row) => row.operationKey === key)?.actionId ?? '',
+        kind: status,
+        digest: null,
+        recordedAtMs: nowMs,
+      });
+      return status;
+    },
+    recordUnconfirmed(key) {
+      const current = lookup(key);
+      if (current === 'completed_verified' || current === 'outcome_uncertain') return current;
+      if (current === 'dispatched') {
+        evidence.push({
+          operationKey: key,
+          actionId: evidence.find((row) => row.operationKey === key)?.actionId ?? '',
+          kind: 'outcome_uncertain',
+          digest: null,
+          recordedAtMs: nowMs,
+        });
+        return 'outcome_uncertain';
+      }
+      return current;
+    },
+    preserve(key, control) {
+      const planned = planPreserve(evidence, key);
+      calls.push({
+        operationKey: key,
+        control,
+        outcome: planned.outcome,
+        actionId: planned.actionId,
+      });
+      if (planned.outcome) {
+        evidence.push({
+          operationKey: key,
+          actionId: planned.actionId ?? '',
+          kind: planned.outcome,
+          digest: null,
+          recordedAtMs: nowMs,
+        });
+      }
+      return lookup(key);
+    },
+    evidence: () => evidence,
+    pending: () => calls,
   };
 }
 
@@ -264,6 +375,13 @@ export interface ExecutionCoordinatorOptions {
   readonly subuidCount?: number;
   readonly workerId?: string;
   readonly limits?: SpendLimitConfig;
+  /**
+   * Durable totals from core_usage_record. A missing object refuses the reservation.
+   * Omit this only for the fixture ledger, which still passes an explicit limits object.
+   */
+  readonly spendSource?: {
+    read(taskId: string, nowMs: number): DurableSpendTotals | null;
+  };
   readonly anomaly?: AnomalySettings;
   readonly consequential?: ConsequentialOutcomePort;
   readonly liveness?: (row: LivenessRecord) => void;
@@ -493,12 +611,25 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       (row) => row.recordedAtMs >= monthStart && row.recordedAtMs < monthEnd,
     );
     const taskSpent = countedNano((row) => row.taskId === task.id);
+    const durable = options.spendSource?.read(task.id, nowMs);
+    const totals =
+      options.spendSource !== undefined
+        ? durable
+        : {
+            taskUsd: nanoToUsd(taskSpent),
+            organizationMonthUsd: nanoToUsd(month),
+            globalMonthUsd: nanoToUsd(month),
+          };
+    if (!totals) {
+      finish(task, 'failed', 'malformed');
+      return 'refused';
+    }
     const decision = withinSpendLimits({
-      taskUsd: nanoToUsd(taskSpent),
-      organizationMonthUsd: nanoToUsd(month),
-      globalMonthUsd: nanoToUsd(month),
+      taskUsd: totals.taskUsd,
+      organizationMonthUsd: totals.organizationMonthUsd,
+      globalMonthUsd: totals.globalMonthUsd,
       reservationUsd: nanoToUsd(task.reservationNano),
-      limits,
+      limits: limits ?? SPEND_LIMITS_OFF,
     });
     if (!decision.ok) {
       finish(task, 'failed', decision.reason);
@@ -549,6 +680,10 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
     if (!held) return null;
     if (held.status !== 'running' && held.status !== 'awaiting_approval') return null;
     return owner;
+  }
+
+  function preserveHeld(task: TaskState, control: 'cancel' | 'emergency_stop'): void {
+    for (const key of task.heldKeys) port.preserve(key, control);
   }
 
   /** Drop in-memory holds. The durable status stays whatever the port already recorded. */
@@ -691,21 +826,51 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
     if (task.cursor >= task.turns.length) finish(task, 'completed', null);
   }
 
+  function blockBeforeSlot(
+    task: TaskState,
+  ): 'wait' | 'uncertain_open' | 'already_completed' | 'dispatched_unresolved' | null {
+    const key = task.turns[task.cursor]?.consequential?.key;
+    if (!key) return null;
+    const existing = port.lookup(key);
+    if (existing === 'outcome_uncertain') return 'uncertain_open';
+    if (existing === 'completed_verified') return 'already_completed';
+    if (existing === 'dispatched') {
+      const owner = liveHolder(key);
+      if (owner !== null && owner !== task.id) return 'wait';
+      return 'dispatched_unresolved';
+    }
+    return null;
+  }
+
   function assign(): void {
     if (stopped) return;
     for (const slot of slots) {
       if (slot.taskId) continue;
-      const nextId = queue.shift();
-      if (!nextId) return;
-      const task = tasks.get(nextId);
-      if (!task || task.status !== 'queued') continue;
-      const paths = slotWorkspacePaths(root, slot.index, task.id);
-      slot.taskId = task.id;
-      task.slotIndex = slot.index;
-      task.profileDir = paths.profileDir;
-      task.runDir = paths.runDir;
-      task.uid = slot.uid;
-      task.status = 'running';
+      while (!slot.taskId) {
+        const index = queue.findIndex((id) => {
+          const candidate = tasks.get(id);
+          return Boolean(
+            candidate && candidate.status === 'queued' && blockBeforeSlot(candidate) !== 'wait',
+          );
+        });
+        if (index < 0) break;
+        const nextId = queue.splice(index, 1)[0];
+        if (!nextId) break;
+        const task = tasks.get(nextId);
+        if (!task || task.status !== 'queued') continue;
+        const block = blockBeforeSlot(task);
+        if (block && block !== 'wait') {
+          finish(task, 'failed', block);
+          continue;
+        }
+        const paths = slotWorkspacePaths(root, slot.index, task.id);
+        slot.taskId = task.id;
+        task.slotIndex = slot.index;
+        task.profileDir = paths.profileDir;
+        task.runDir = paths.runDir;
+        task.uid = slot.uid;
+        task.status = 'running';
+      }
     }
   }
 
@@ -784,11 +949,13 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       if (task.status === 'queued') {
         const index = queue.indexOf(taskId);
         if (index >= 0) queue.splice(index, 1);
+        preserveHeld(task, 'cancel');
         releaseTaskCommitment(task);
         finish(task, 'cancelled', 'cancelled');
         return { ok: true, status: task.status };
       }
       if (task.status === 'running' || task.status === 'awaiting_approval') {
+        preserveHeld(task, 'cancel');
         releaseTaskCommitment(task);
         finish(task, 'cancelled', 'cancelled');
         return { ok: true, status: task.status };
@@ -807,6 +974,7 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
             const index = queue.indexOf(task.id);
             if (index >= 0) queue.splice(index, 1);
           }
+          preserveHeld(task, 'emergency_stop');
           releaseTaskCommitment(task);
           finish(task, 'cancelled', 'stop_everything');
           cancelled.push(task.id);
@@ -859,6 +1027,7 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       for (const task of tasks.values()) {
         if (task.status !== 'running' && task.status !== 'awaiting_approval') continue;
         for (const key of task.heldKeys) {
+          port.preserve(key, 'emergency_stop');
           port.recordUnconfirmed(key);
           holders.delete(key);
         }
@@ -954,9 +1123,6 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
     },
     answer(question: SpendQuestion, nowMs: number): SpendAnswer {
       return conversationalSpend(ledger.map(copyRow), question, nowMs);
-    },
-    sqlAnswer(question: SpendQuestion, nowMs: number): SpendAnswer {
-      return executeSpendSql(spendSql(question), ledger.map(copyRow), nowMs);
     },
     countedNano(): number {
       return countedNano(() => true);

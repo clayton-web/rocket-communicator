@@ -534,6 +534,8 @@ export {
   type SettleCoreSpendInput,
 } from './core/agent1-repository.js';
 
+export { loadOperationEvidence } from './core/consequential-ledger.js';
+
 export {
   consumeS2Ticket,
   listS2ActionHistory,

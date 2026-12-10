@@ -6,6 +6,7 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -13,7 +14,14 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { actionDigest } from './binding.js';
-import { bridgeHeaders, forwardExact, noteBridgeStop, sendToBridge } from './bridge.js';
+import {
+  bridgeBinding,
+  bridgeHeaders,
+  forwardExact,
+  issueBridgeTicketFile,
+  noteBridgeStop,
+  sendToBridge,
+} from './bridge.js';
 import { classifyRequest, redactDiagnostic, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
@@ -179,6 +187,21 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
   }
   const bytes = buildLivePayload(request, request.target);
   const bridgeSock = path.join(runDir, 'private', 'bridge.sock');
+  const ticketDir = path.join(runDir, 'bridge-tickets');
+  const runId = path.basename(runDir);
+  let ticketId: string | undefined;
+  if (approved) {
+    try {
+      mkdirSync(ticketDir, { recursive: true, mode: 0o750 });
+      ticketId = issueBridgeTicketFile(
+        ticketDir,
+        bridgeBinding({ method: request.method, url: request.target, bytes }),
+      );
+    } catch {
+      refuse(socket, 'ticket');
+      return;
+    }
+  }
   const pending = existsSync(bridgeSock)
     ? sendToBridge(bridgeSock, {
         bytes,
@@ -187,6 +210,8 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         approved,
         initiator: 'unknown',
         fromServiceWorker: wire.fromServiceWorker,
+        runId,
+        ticketId,
       })
     : forwardExact({
         bytes,
@@ -195,6 +220,9 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         approved,
         fromServiceWorker: wire.fromServiceWorker,
         stopFile: stopPath(),
+        ticketDir,
+        ticketId,
+        runId,
         timeoutMs: 2_000,
       });
   void pending.then(

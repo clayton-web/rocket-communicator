@@ -3,7 +3,13 @@ import { unusualSpendNotices, type AnomalySettings } from '../src/anomaly.js';
 import { ACTION_BACKSTOP, ACTIVE_EXECUTION_BACKSTOP_MS } from '../src/execution.js';
 import { NANO_PER_USD, priceGpt62Sol } from '../src/pricing.js';
 import type { ProgressSignals } from '../src/progress.js';
-import { parseSpendLimits, withinSpendLimits, MAX_AI_STEPS } from '../src/spend.js';
+import { parseDurableSpendRow } from '../src/spend-query.js';
+import {
+  parseSpendLimits,
+  SPEND_LIMITS_OFF,
+  withinSpendLimits,
+  MAX_AI_STEPS,
+} from '../src/spend.js';
 import {
   ACTIVE_BACKSTOP_MS,
   DEFAULT_EXECUTION_SLOTS,
@@ -15,6 +21,7 @@ import {
   PHONE_UNKNOWN,
   PROVIDER_BILLING_LIMIT,
   SLOT_UID_SPAN,
+  createEvidenceConsequentialPort,
   createExecutionCoordinator,
   createMemoryConsequentialPort,
   parseSlotCount,
@@ -621,6 +628,25 @@ describe('accounting', () => {
         globalMonthUsd: 400,
         reservationUsd: 20,
       }),
+    ).toEqual({ ok: false, reason: 'malformed' });
+    expect(withinSpendLimits(undefined)).toEqual({ ok: false, reason: 'malformed' });
+    expect(
+      withinSpendLimits({
+        taskUsd: Number.NaN,
+        organizationMonthUsd: 0,
+        globalMonthUsd: 0,
+        reservationUsd: 0,
+        limits: SPEND_LIMITS_OFF,
+      }),
+    ).toEqual({ ok: false, reason: 'malformed' });
+    expect(
+      withinSpendLimits({
+        taskUsd: 40,
+        organizationMonthUsd: 400,
+        globalMonthUsd: 400,
+        reservationUsd: 20,
+        limits: SPEND_LIMITS_OFF,
+      }),
     ).toEqual({ ok: true });
     const configured = parseSpendLimits({ taskLimitUsd: '1', monthLimitUsd: '50' });
     expect(configured.ok).toBe(true);
@@ -749,9 +775,6 @@ describe('accounting', () => {
       ],
     });
     worker.run(now);
-    for (const kind of ['month', 'by_model', 'by_capability', 'last_task'] as const) {
-      expect(worker.answer({ kind }, now)).toEqual(worker.sqlAnswer({ kind }, now));
-    }
     expect(worker.answer({ kind: 'month' }, now).totalNano).toBe(
       priceGpt62Sol({ inputTokens: 2_000_000, cachedInputTokens: 0, outputTokens: 0 }).nano +
         priceGpt62Sol({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 100_000 }).nano,
@@ -895,5 +918,123 @@ describe('accounting', () => {
       worker.ledger().find((row) => row.taskId === 'other')?.costNano,
     );
     expect(worker.task('other')?.status).toBe('completed');
+  });
+});
+
+describe('durable spend and operation ledger', () => {
+  it('refuses a missing durable spend object and a missing limits object', () => {
+    expect(parseDurableSpendRow(undefined)).toEqual({ ok: false, reason: 'malformed' });
+    expect(parseDurableSpendRow({ task_usd: 1 })).toEqual({ ok: false, reason: 'malformed' });
+    expect(
+      parseDurableSpendRow({
+        malformed_count: 1,
+        task_usd: 0,
+        organization_month_usd: 0,
+        global_month_usd: 0,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'malformed',
+    });
+    const worker = createExecutionCoordinator({
+      slots: 1,
+      spendSource: { read: () => null },
+    });
+    worker.submit({
+      id: 'missing-row',
+      capability: 'R1',
+      turns: [
+        turn(1, {
+          usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        }),
+      ],
+    });
+    worker.run(0);
+    expect(worker.task('missing-row')).toMatchObject({ status: 'failed', stopReason: 'malformed' });
+  });
+
+  it('blocks re-dispatch on the operation key, not the payload digest', () => {
+    const operationKey = 'a'.repeat(64);
+    const otherKey = 'b'.repeat(64);
+    const now = 1_000;
+    const port = createEvidenceConsequentialPort(
+      [
+        {
+          operationKey,
+          actionId: 'act-1',
+          kind: 'gate_dispatch',
+          digest: 'digest-a',
+          recordedAtMs: now,
+        },
+        {
+          operationKey,
+          actionId: 'act-1',
+          kind: 'prepared',
+          digest: 'digest-b',
+          recordedAtMs: now,
+        },
+        {
+          operationKey: otherKey,
+          actionId: 'act-2',
+          kind: 'prepared',
+          digest: 'digest-a',
+          recordedAtMs: now,
+        },
+      ],
+      now,
+    );
+    expect(port.lookup(operationKey)).toBe('dispatched');
+    expect(port.lookup('digest-a')).toBeNull();
+    const worker = createExecutionCoordinator({ slots: 1, consequential: port });
+    worker.submit({
+      id: 'again',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: operationKey } })],
+    });
+    worker.step(0);
+    expect(worker.task('again')).toMatchObject({
+      status: 'failed',
+      stopReason: 'dispatched_unresolved',
+    });
+    expect(port.preserve(operationKey, 'emergency_stop')).toBe('outcome_uncertain');
+    expect(
+      port.evidence().some((row) => row.operationKey === operationKey && row.kind === 'released'),
+    ).toBe(false);
+    expect(port.lookup(otherKey)).toBe('dispatched');
+    expect(port.pending()[0]).toMatchObject({
+      operationKey,
+      control: 'emergency_stop',
+      outcome: 'outcome_uncertain',
+      actionId: 'act-1',
+    });
+  });
+
+  it('calls preserve on cancel and emergency stop and does not release a stored dispatch', () => {
+    const port = createEvidenceConsequentialPort([], 0);
+    const worker = createExecutionCoordinator({ slots: 1, consequential: port });
+    worker.submit({
+      id: 'held',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: 'form' }, holdOutstanding: true }), turn(2)],
+    });
+    worker.step(0);
+    worker.stopEverything(10);
+    expect(port.lookup('form')).toBe('dispatched');
+    expect(port.pending()).toEqual([
+      expect.objectContaining({ operationKey: 'form', control: 'emergency_stop', outcome: null }),
+    ]);
+    const cancelled = createEvidenceConsequentialPort([], 0);
+    const other = createExecutionCoordinator({ slots: 1, consequential: cancelled });
+    other.submit({
+      id: 'live',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: 'mail' } }), turn(2)],
+    });
+    other.step(0);
+    other.cancel('live');
+    expect(cancelled.pending()).toEqual([
+      expect.objectContaining({ operationKey: 'mail', control: 'cancel', outcome: null }),
+    ]);
+    expect(cancelled.lookup('mail')).toBe('dispatched');
   });
 });

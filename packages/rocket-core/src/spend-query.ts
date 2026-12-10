@@ -132,66 +132,123 @@ export function conversationalSpend(
   return { ...answer, text: `Spend by capability: ${answer.text || 'none'}` };
 }
 
-const COUNTED_PREDICATE = "state IN ('outstanding', 'settled', 'uncertain')";
+const COUNTED_STATES = `commitment_state IN ('outstanding', 'settled', 'uncertain')`;
+const COUNTED_KIND = `kind = 'ai_cost_commitment' AND ${COUNTED_STATES}`;
 
-export function spendSql(question: SpendQuestion): string {
-  if (question.kind === 'month') {
-    return `SELECT COALESCE(SUM(cost_nano), 0) AS total FROM ledger WHERE ${COUNTED_PREDICATE} AND recorded_at_ms >= $start AND recorded_at_ms < $end`;
-  }
-  if (question.kind === 'by_model') {
-    return `SELECT model, COALESCE(SUM(cost_nano), 0) AS total FROM ledger WHERE ${COUNTED_PREDICATE} AND recorded_at_ms >= $start AND recorded_at_ms < $end GROUP BY model ORDER BY model`;
-  }
-  if (question.kind === 'by_capability') {
-    return `SELECT capability, COALESCE(SUM(cost_nano), 0) AS total FROM ledger WHERE ${COUNTED_PREDICATE} AND recorded_at_ms >= $start AND recorded_at_ms < $end GROUP BY capability ORDER BY capability`;
-  }
-  return `SELECT task_id, COALESCE(SUM(cost_nano), 0) AS total FROM ledger WHERE ${COUNTED_PREDICATE} AND task_id = (SELECT task_id FROM ledger WHERE ${COUNTED_PREDICATE} ORDER BY recorded_at_ms DESC, task_id DESC LIMIT 1) GROUP BY task_id`;
+/**
+ * One row of task, organization-month, and global-month totals from core_usage_record.
+ * $1 is a JSON array of execution ids. $2 is the organization id.
+ * $3 and $4 are the UTC month bounds. A missing or non-numeric column is not zero.
+ */
+export function durableSpendSql(): string {
+  return `
+    SELECT
+      COUNT(*) FILTER (
+        WHERE ${COUNTED_KIND}
+          AND (
+            cost_amount IS NULL
+            OR cost_amount < 0
+            OR cost_amount <> cost_amount
+          )
+          AND (
+            execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
+            OR (
+              organization_id = $2
+              AND recorded_at >= $3::timestamptz
+              AND recorded_at < $4::timestamptz
+            )
+            OR (recorded_at >= $3::timestamptz AND recorded_at < $4::timestamptz)
+          )
+      )::int AS malformed_count,
+      COALESCE(SUM(cost_amount) FILTER (
+        WHERE ${COUNTED_KIND}
+          AND execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
+      ), 0)::float8 AS task_usd,
+      COALESCE(SUM(cost_amount) FILTER (
+        WHERE ${COUNTED_KIND}
+          AND organization_id = $2
+          AND recorded_at >= $3::timestamptz
+          AND recorded_at < $4::timestamptz
+      ), 0)::float8 AS organization_month_usd,
+      COALESCE(SUM(cost_amount) FILTER (
+        WHERE ${COUNTED_KIND}
+          AND recorded_at >= $3::timestamptz
+          AND recorded_at < $4::timestamptz
+      ), 0)::float8 AS global_month_usd
+    FROM core_usage_record
+  `;
 }
 
-function monthRowsFromSql(rows: readonly SpendLedgerRow[], nowMs: number): SpendLedgerRow[] {
-  const bounds = monthBounds(nowMs);
-  return rows.filter(
-    (row) => counted(row) && row.recordedAtMs >= bounds.start && row.recordedAtMs < bounds.end,
-  );
+/** Provider and model are separate columns. The same model at two providers does not collapse. */
+export function durableSpendByModelSql(): string {
+  return `
+    SELECT e.model_provider AS provider, e.model_id AS model,
+           COALESCE(SUM(u.cost_amount), 0)::float8 AS total
+    FROM core_usage_record AS u
+    JOIN core_execution AS e ON e.id = u.execution_id
+    WHERE u.kind = 'ai_cost_commitment'
+      AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+      AND u.recorded_at >= $1::timestamptz
+      AND u.recorded_at < $2::timestamptz
+    GROUP BY e.model_provider, e.model_id
+    ORDER BY e.model_provider, e.model_id
+  `;
+}
+
+export function durableSpendByCapabilitySql(): string {
+  return `
+    SELECT r.workflow_id AS capability,
+           COALESCE(SUM(u.cost_amount), 0)::float8 AS total
+    FROM core_usage_record AS u
+    JOIN core_execution AS e ON e.id = u.execution_id
+    JOIN core_request AS r ON r.id = e.request_id
+    WHERE u.kind = 'ai_cost_commitment'
+      AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+      AND u.recorded_at >= $1::timestamptz
+      AND u.recorded_at < $2::timestamptz
+    GROUP BY r.workflow_id
+    ORDER BY r.workflow_id
+  `;
+}
+
+export interface DurableSpendTotals {
+  readonly taskUsd: number;
+  readonly organizationMonthUsd: number;
+  readonly globalMonthUsd: number;
+}
+
+function readAmount(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === 'bigint' && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  if (typeof value === 'string' && /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
 }
 
 /**
- * Executes the SQL strings from `spendSql` against in-memory rows.
- * It parses those statements; it does not call `conversationalSpend`.
+ * The SQL result object. A missing row, a missing column, or a non-numeric
+ * total is malformed. It is never treated as zero.
  */
-export function executeSpendSql(
-  sql: string,
-  rows: readonly SpendLedgerRow[],
-  nowMs: number,
-): SpendAnswer {
-  const countedRows = rows.filter(counted);
-  if (sql.startsWith('SELECT COALESCE(SUM(cost_nano), 0) AS total FROM ledger WHERE')) {
-    const totalNano = sum(monthRowsFromSql(rows, nowMs));
-    return {
-      text: `Spend this month: ${formatUsd(totalNano)}`,
-      totalNano,
-      byKey: { month: totalNano },
-    };
+export function parseDurableSpendRow(
+  row: unknown,
+): { ok: true; totals: DurableSpendTotals } | { ok: false; reason: 'malformed' } {
+  if (row === null || row === undefined || typeof row !== 'object') {
+    return { ok: false, reason: 'malformed' };
   }
-  if (sql.includes('GROUP BY model')) {
-    const answer = grouped(monthRowsFromSql(rows, nowMs), (row) => `${row.provider}/${row.model}`);
-    return { ...answer, text: `Spend by model: ${answer.text || 'none'}` };
+  const record = row as Record<string, unknown>;
+  const malformed = readAmount(record.malformed_count);
+  if (malformed === null || !Number.isInteger(malformed) || malformed > 0) {
+    return { ok: false, reason: 'malformed' };
   }
-  if (sql.includes('GROUP BY capability')) {
-    const answer = grouped(monthRowsFromSql(rows, nowMs), (row) => row.capability);
-    return { ...answer, text: `Spend by capability: ${answer.text || 'none'}` };
+  const taskUsd = readAmount(record.task_usd);
+  const organizationMonthUsd = readAmount(record.organization_month_usd);
+  const globalMonthUsd = readAmount(record.global_month_usd);
+  if (taskUsd === null || organizationMonthUsd === null || globalMonthUsd === null) {
+    return { ok: false, reason: 'malformed' };
   }
-  if (sql.includes('GROUP BY task_id')) {
-    const latest = [...countedRows].sort((left, right) => {
-      if (left.recordedAtMs !== right.recordedAtMs) return right.recordedAtMs - left.recordedAtMs;
-      return left.taskId < right.taskId ? 1 : left.taskId > right.taskId ? -1 : 0;
-    })[0];
-    if (!latest) return { text: 'Last task: none', totalNano: 0, byKey: {} };
-    const totalNano = sum(countedRows.filter((row) => row.taskId === latest.taskId));
-    return {
-      text: `Last task ${latest.taskId}: ${formatUsd(totalNano)}`,
-      totalNano,
-      byKey: { [latest.taskId]: totalNano },
-    };
-  }
-  throw new Error('spend sql');
+  return { ok: true, totals: { taskUsd, organizationMonthUsd, globalMonthUsd } };
 }

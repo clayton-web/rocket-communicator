@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
+import { durableSpendSql, parseDurableSpendRow, withinSpendLimits } from '@aicaa/rocket-core';
+
 import type { DbClient } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
@@ -22,25 +24,10 @@ function utcMonthWindow(now: Date): { start: Date; end: Date } {
   return { start, end };
 }
 
-function countedUsdOf(
-  rows: readonly { commitmentState: string | null; costAmount: number | null }[],
-): number {
-  let total = 0;
-  for (const row of rows) {
-    if (
-      row.commitmentState === 'outstanding' ||
-      row.commitmentState === 'settled' ||
-      row.commitmentState === 'uncertain'
-    ) {
-      total += row.costAmount ?? 0;
-    }
-  }
-  return total;
-}
-
 /**
  * Spend and approval persistence. Lock order is always global, then organization, then task.
  * Released rows are omitted from the counted sum. Outstanding, settled, and uncertain count once.
+ * A missing or malformed total refuses. It is not treated as zero.
  */
 
 const LOCK_GLOBAL = 4101;
@@ -65,23 +52,6 @@ async function lockSpendScope(
   await db.$executeRaw`SELECT pg_advisory_xact_lock(CAST(${LOCK_TASK} AS int), CAST(${lockKey(requestId)} AS int))`;
 }
 
-const COUNTED = ['outstanding', 'settled', 'uncertain'] as const;
-
-async function countedUsd(
-  db: CoreDb,
-  where: {
-    organizationId?: string;
-    executionId?: { in: string[] };
-    recordedAt?: { gte: Date; lt: Date };
-  },
-): Promise<number> {
-  const rows = await db.coreUsageRecord.findMany({
-    where: { ...where, commitmentState: { in: [...COUNTED] } },
-    select: { commitmentState: true, costAmount: true },
-  });
-  return countedUsdOf(rows);
-}
-
 export interface ReserveCoreSpendInput {
   organizationId: string;
   requestId: string;
@@ -100,7 +70,7 @@ export type ReserveCoreSpendResult =
   | { outcome: 'existing'; id: string; state: string | null; amount: number | null }
   | {
       outcome: 'refused';
-      reason: 'unknown_price' | 'task' | 'organization_month' | 'global_month';
+      reason: 'unknown_price' | 'task' | 'organization_month' | 'global_month' | 'malformed';
     };
 
 export async function reserveCoreSpend(
@@ -130,27 +100,24 @@ export async function reserveCoreSpend(
     const executionIds = [...new Set([...executions.map((row) => row.id), input.executionId])];
     const now = input.now ?? new Date();
     const month = utcMonthWindow(now);
-    const [taskUsd, organizationMonthUsd, globalMonthUsd] = await Promise.all([
-      countedUsd(tx, { executionId: { in: executionIds } }),
-      countedUsd(tx, {
-        organizationId: input.organizationId,
-        recordedAt: { gte: month.start, lt: month.end },
-      }),
-      countedUsd(tx, { recordedAt: { gte: month.start, lt: month.end } }),
-    ]);
-    const reservationUsd = input.reservationUsd;
-    const limits = input.limits ?? SPEND_LIMITS_OFF;
-    const reason =
-      limits.taskLimitUsd !== null && taskUsd + reservationUsd > limits.taskLimitUsd
-        ? 'task'
-        : limits.monthLimitUsd !== null &&
-            organizationMonthUsd + reservationUsd > limits.monthLimitUsd
-          ? 'organization_month'
-          : limits.monthLimitUsd !== null && globalMonthUsd + reservationUsd > limits.monthLimitUsd
-            ? 'global_month'
-            : null;
-    if (reason) {
-      return { outcome: 'refused' as const, reason };
+    const rows = await tx.$queryRawUnsafe<Array<Record<string, unknown>>>(
+      durableSpendSql(),
+      JSON.stringify(executionIds),
+      input.organizationId,
+      month.start,
+      month.end,
+    );
+    const parsed = parseDurableSpendRow(rows[0]);
+    if (!parsed.ok) return { outcome: 'refused' as const, reason: 'malformed' as const };
+    const decision = withinSpendLimits({
+      taskUsd: parsed.totals.taskUsd,
+      organizationMonthUsd: parsed.totals.organizationMonthUsd,
+      globalMonthUsd: parsed.totals.globalMonthUsd,
+      reservationUsd: input.reservationUsd,
+      limits: input.limits,
+    });
+    if (!decision.ok) {
+      return { outcome: 'refused' as const, reason: decision.reason };
     }
     const created = await tx.coreUsageRecord.create({
       data: {

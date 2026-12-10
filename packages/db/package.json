@@ -34,6 +34,7 @@
   },
   "dependencies": {
     "@aicaa/domain": "workspace:*",
+    "@aicaa/rocket-core": "workspace:*",
     "@aicaa/s2-action": "workspace:*",
     "@electric-sql/pglite": "^0.3.4",
     "@prisma/client": "6.19.3",

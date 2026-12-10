@@ -1,6 +1,7 @@
 import {
   AI_BROWSER_BUDGET,
   budgetBreach,
+  SPEND_LIMITS_OFF,
   withinSpendLimits,
   type BudgetUsage,
   type ExecutionBudget,
@@ -55,7 +56,7 @@ export function assertS2Spend(input: SpendInput): { ok: true } | { ok: false; re
     organizationMonthUsd: input.organizationMonthUsd,
     globalMonthUsd: input.globalMonthUsd,
     reservationUsd: 0,
-    limits: input.limits,
+    limits: input.limits ?? SPEND_LIMITS_OFF,
   });
   if (!limits.ok) return { ok: false, reason: limits.reason };
   return { ok: true };
