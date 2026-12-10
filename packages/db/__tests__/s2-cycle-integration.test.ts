@@ -7,6 +7,7 @@
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { createOperator } from '../../operator/src/session.ts';
 import { ACTION_TTL_MS, actionDigest, approvalPayload } from '@aicaa/s2-action';
 import {
@@ -144,6 +145,7 @@ async function adapterPrepared(session: AdapterSession, keys: Keys): Promise<voi
       actorId: 'owner-1',
     },
     spend: { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 },
+    limits: SPEND_LIMITS_OFF,
     publicKeyPem: keys.publicKeyPem,
   });
   expect(started.ok).toBe(true);

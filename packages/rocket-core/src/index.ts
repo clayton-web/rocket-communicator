@@ -216,6 +216,7 @@ export {
   type ConsequentialOutcomePort,
   type PreserveCall,
   type DispatchNote,
+  type ExecutionCoordinator,
   type ExecutionCoordinatorOptions,
   type ExecutionTaskInput,
   type LivenessRecord,

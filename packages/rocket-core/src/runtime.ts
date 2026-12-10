@@ -358,6 +358,39 @@ export interface DispatchNote {
   readonly key: string;
 }
 
+export interface ExecutionCoordinator {
+  readonly workerId: string;
+  readonly slotCount: number;
+  permanentSubAgents(): readonly never[];
+  submit(
+    input: ExecutionTaskInput,
+  ): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
+  cancel(taskId: string): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
+  stopEverything(nowMs: number): { readonly cancelled: readonly string[] };
+  approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string };
+  restart(taskId: string): { ok: true; taskId: string } | { ok: false; reason: string };
+  kill(): void;
+  reconcile(
+    taskId: string,
+    callSequence: number,
+    usage: ScriptedUsage,
+  ): { ok: true } | { ok: false; reason: string };
+  step(nowMs: number): void;
+  run(startMs: number): number;
+  pulse(nowMs: number): boolean;
+  phone(nowMs: number): PhoneSurface;
+  tasks(): readonly TaskView[];
+  task(id: string): TaskView | null;
+  slots(): readonly SlotView[];
+  ledger(): readonly SpendLedgerRow[];
+  transitions(): readonly LedgerTransition[];
+  dispatches(): readonly DispatchNote[];
+  notices(): readonly SpendNotice[];
+  liveness(): readonly LivenessRecord[];
+  answer(question: SpendQuestion, nowMs: number): SpendAnswer;
+  countedNano(): number;
+}
+
 export interface ExecutionCoordinatorOptions {
   readonly slots?: 1 | 2 | 3;
   readonly root?: string;
@@ -452,7 +485,9 @@ function copyRow(row: MutableLedgerRow): SpendLedgerRow {
   return { ...row };
 }
 
-export function createExecutionCoordinator(options: ExecutionCoordinatorOptions = {}) {
+export function createExecutionCoordinator(
+  options: ExecutionCoordinatorOptions = {},
+): ExecutionCoordinator {
   const slotCount = options.slots ?? DEFAULT_EXECUTION_SLOTS;
   if (slotCount !== 1 && slotCount !== 2 && slotCount !== 3) {
     throw new Error('slot count must be 1, 2, or 3');

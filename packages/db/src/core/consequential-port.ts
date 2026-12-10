@@ -1,8 +1,10 @@
 import {
   createEvidenceConsequentialPort,
   createExecutionCoordinator,
+  type ExecutionCoordinator,
   type ExecutionCoordinatorOptions,
   type PreserveCall,
+  type RuntimeTaskStatus,
 } from '@aicaa/rocket-core';
 
 import type { DbClient } from '../client/create-prisma-client.js';
@@ -15,12 +17,23 @@ import { preserveConsequentialOutcome } from './s2-history.js';
  * action. The Step 5 host worker that would call this on each tick does not
  * exist yet; this factory is the wiring point.
  */
+export type DurableExecutionCoordinator = Omit<
+  ExecutionCoordinator,
+  'stopEverything' | 'cancel'
+> & {
+  readonly port: ReturnType<typeof createEvidenceConsequentialPort>;
+  stopEverything(atMs: number): Promise<{ readonly cancelled: readonly string[] }>;
+  cancel(
+    taskId: string,
+  ): Promise<{ ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string }>;
+};
+
 export async function createDurableExecutionCoordinator(
   db: DbClient,
   organizationId: string,
   options: Omit<ExecutionCoordinatorOptions, 'consequential'> = {},
   nowMs = Date.now(),
-) {
+): Promise<DurableExecutionCoordinator> {
   const evidence = await loadOperationEvidence(db, organizationId);
   const port = createEvidenceConsequentialPort(evidence, nowMs);
   const coordinator = createExecutionCoordinator({ ...options, consequential: port });
