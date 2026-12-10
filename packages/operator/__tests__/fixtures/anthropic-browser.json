@@ -1,0 +1,52 @@
+{
+  "id": "msg_anthropic_browser",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5",
+  "stop_reason": "tool_use",
+  "usage": { "input_tokens": 8, "output_tokens": 3 },
+  "content": [
+    {
+      "type": "tool_use",
+      "id": "toolu_nav",
+      "name": "navigate",
+      "toolset_name": "browser",
+      "input": { "url": "https://fixture.test/docs" }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_click",
+      "name": "left_click",
+      "toolset_name": "browser",
+      "input": { "target": { "type": "coordinate", "x": 10, "y": 40 } }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_type",
+      "name": "type",
+      "toolset_name": "computer",
+      "input": { "text": "penguin" }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_scroll",
+      "name": "scroll",
+      "toolset_name": "computer",
+      "input": { "coordinate": [10, 40], "scroll_direction": "down", "scroll_amount": 3 }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_key",
+      "name": "key",
+      "toolset_name": "computer",
+      "input": { "text": "Tab" }
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_shot",
+      "name": "screenshot",
+      "toolset_name": "computer",
+      "input": {}
+    }
+  ]
+}

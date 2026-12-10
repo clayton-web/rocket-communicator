@@ -115,3 +115,50 @@ export function decide(tickets: ReadonlyMap<string, Ticket>, request: WireReques
   if (matches.length > 0) return { allow: false, reason: 'not-armed', id: matches[0].id };
   return { allow: false, reason: 'no-ticket', id: null };
 }
+
+/** Issue, arm, consume, and cancel use the role uids. Callers do not choose them. */
+export function issueTicket(
+  tickets: Map<string, Ticket>,
+  input: { readonly id: string; readonly digest: string; readonly expiresAt: number },
+): void {
+  applyControls(tickets, [
+    {
+      kind: 'issue',
+      uid: AUTHORIZER_UID,
+      id: input.id,
+      digest: input.digest,
+      expiresAt: input.expiresAt,
+    },
+  ]);
+}
+
+export function armTicket(
+  tickets: Map<string, Ticket>,
+  input: { readonly id: string; readonly digest: string; readonly nonce: string },
+): void {
+  applyControls(tickets, [
+    {
+      kind: 'arm',
+      uid: EXECUTOR_UID,
+      id: input.id,
+      digest: input.digest,
+      nonce: input.nonce,
+    },
+  ]);
+}
+
+export function consumeTicket(
+  tickets: Map<string, Ticket>,
+  input: { readonly id: string; readonly nonce: string },
+): void {
+  applyControls(tickets, [{ kind: 'consumed', uid: GATE_UID, id: input.id, nonce: input.nonce }]);
+}
+
+export function cancelTicket(
+  tickets: Map<string, Ticket>,
+  input: { readonly id: string; readonly reason: string },
+): void {
+  applyControls(tickets, [
+    { kind: 'cancel', uid: AUTHORIZER_UID, id: input.id, reason: input.reason },
+  ]);
+}
