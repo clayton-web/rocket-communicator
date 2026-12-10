@@ -14,7 +14,7 @@
 | Frequent errors                        | Counts by `errorClass` and workflow                                                                                                                                                                                                                                                                                                     | Execution                                   |
 | Repeated clarification                 | Tasks entering `awaiting_clarification`, by workflow and question type                                                                                                                                                                                                                                                                  | Task state history                          |
 | Unnecessary AI calls                   | AI calls whose output was a constant or a deterministic function of their inputs (for example the same extraction result across runs), and AI steps on pages where a deterministic script also succeeded (from offline replay on recorded synthetic fixtures; live shadow runs count as row 17 executions and need workflow activation) | UsageRecord and traces                      |
-| Suited to deterministic software       | Workflows whose AI steps show stable outputs or traces at or above a threshold (for example ≥ 5 runs and ≥ 90% identical)                                                                                                                                                                                                               | Derived                                     |
+| Suited to deterministic software       | Workflows whose AI steps show stable outputs or traces. Stability is judged from the evidence in hand. A sample size is not a mandatory threshold (PRODUCT_ROADMAP launch baseline, EDD-55)                                                                                                                                             | Derived                                     |
 | Suited to direct API                   | Workflows touching a site in the API catalogue (Dropbox Sign, Drive, Touchbase ICS) via browser                                                                                                                                                                                                                                         | Workflow definition plus a static catalogue |
 | Suited to reusable browser automation  | Stable trace hashes on sites without a permitted API                                                                                                                                                                                                                                                                                    | Derived                                     |
 
@@ -55,7 +55,7 @@ Each candidate gets a scored card. Every input is labelled **observed** or **est
 
   Measurement-class mixes are shown. If the before and after classes differ, for example estimated before and reported after, the report says so.
 
-- Report `insufficient_data` below a minimum sample size, for example fewer than 10 runs per side.
+- Report `insufficient_data` when a before-and-after comparison lacks enough evidence to support the claimed delta, for example fewer than 10 runs per side. That label is a reporting example, not a wait before a recommendation (PRODUCT_ROADMAP launch baseline, EDD-55).
 
 ## 4. Observed versus estimated
 
@@ -86,7 +86,8 @@ Each such change follows the normal package, review, merge and release separatio
 ## 6. Timing
 
 - **First milestone**: record the fields only (traces, method, version, usage).
-- **H package**: compute signals and recommendations after about 4 weeks or about 50 executions of real owner-pilot data, whichever comes later. This is an estimate.
+- **Recommendations** start whenever evidence shows sufficient value (PRODUCT_ROADMAP launch baseline, EDD-55). They do not wait for a duration, a task count or a correction-cycle count. The former figure of about 4 weeks or about 50 executions, whichever comes later, is not a waiting period, a start gate or a STOP condition. Example sample sizes in §1 and §3 illustrate a draft card. They are not mandatory thresholds.
+- Expenditure limits, security boundaries, permissions, operational timeouts, independent verification and signed restrictions are unchanged (same roadmap paragraph).
 
 ## 7. Learning Decision Engine (strategic direction)
 
