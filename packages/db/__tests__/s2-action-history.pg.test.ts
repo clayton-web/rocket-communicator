@@ -179,4 +179,104 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
       db.$executeRaw`UPDATE core_action_event SET decision = 'tampered' WHERE action_id = ${actionId}`,
     ).rejects.toThrow(/append-only/);
   });
+
+  it('grants rocket_runner a prepared insert and denies approval, mutation, other tables, and a client clock', async () => {
+    const db = client();
+    const stamp = randomBytes(8).toString('hex');
+    const organizationId = `run${stamp}`;
+    const actionId = `act${stamp}`;
+    const requestId = `req${stamp}`;
+    const digest = sha(`runner-${stamp}`);
+    const past = new Date('2000-01-01T00:00:00.000Z');
+
+    await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+      await tx.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, body_sha256, cookie_sha256, content_type,
+          method, decision, recorded_at
+        ) VALUES (
+          ${`s2e_run_${stamp}`}, ${organizationId}, ${requestId}, ${actionId},
+          ${sha(`nonce-${stamp}`)}, 'action_prepared', 'executor',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, ${sha('body')}, ${sha('cookie')},
+          'application/json', 'POST', ${requestId}, ${past}
+        )
+      `;
+    });
+    const stored = await db.coreActionEvent.findFirst({
+      where: { organizationId, actionId, kind: 'action_prepared' },
+    });
+    if (!stored) throw new Error('runner prepared row was not inserted');
+    expect(Date.now() - stored.recordedAt.getTime()).toBeLessThan(15_000);
+    expect(stored.recordedAt.getUTCFullYear()).toBeGreaterThan(2000);
+
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+        await tx.$executeRaw`
+          INSERT INTO core_action_event (
+            id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+            seq, prev_hash, row_hash, digest, signer_key_id, signer_spki, signature,
+            approval_payload, decision
+          ) VALUES (
+            ${`s2e_run_appr_${stamp}`}, ${organizationId}, ${requestId}, ${actionId},
+            ${sha(`appr-${stamp}`)}, 'approval', 'authorizer',
+            0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, ${sha('key')},
+            ${Buffer.from(`spki-${stamp}`).toString('base64')},
+            ${Buffer.from(`sig-${stamp}-0123456789`).toString('base64')},
+            ${'payload'}, 'approved'
+          )
+        `;
+      }),
+    ).rejects.toThrow(/row-level security|permission denied/i);
+
+    await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+      await tx.$executeRaw`
+        INSERT INTO core_action_event (
+          id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+          seq, prev_hash, row_hash, digest, decision
+        ) VALUES (
+          ${`s2e_run_out_${stamp}`}, ${organizationId}, ${requestId}, ${actionId},
+          ${sha(`out-${stamp}`)}, 'consequential_outcome', 'executor',
+          0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'dispatched'
+        )
+      `;
+    });
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+        await tx.$executeRaw`
+          INSERT INTO core_action_event (
+            id, organization_id, request_id, action_id, nonce_sha256, kind, actor_role,
+            seq, prev_hash, row_hash, digest, decision
+          ) VALUES (
+            ${`s2e_run_rel_${stamp}`}, ${organizationId}, ${requestId}, ${actionId},
+            ${sha(`rel-${stamp}`)}, 'consequential_outcome', 'executor',
+            0, ${'0'.repeat(64)}, ${'0'.repeat(64)}, ${digest}, 'released'
+          )
+        `;
+      }),
+    ).rejects.toThrow(/cannot change/);
+
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+        await tx.$executeRaw`UPDATE core_action_event SET decision = 'tampered' WHERE action_id = ${actionId}`;
+      }),
+    ).rejects.toThrow(/permission denied|append-only/i);
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+        await tx.$executeRaw`DELETE FROM core_action_event WHERE action_id = ${actionId}`;
+      }),
+    ).rejects.toThrow(/permission denied|append-only/i);
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
+        await tx.$executeRaw`SELECT id FROM core_request LIMIT 1`;
+      }),
+    ).rejects.toThrow(/permission denied/i);
+  });
 });
