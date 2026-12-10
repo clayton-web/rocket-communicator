@@ -15,8 +15,10 @@ import {
   classifyRequest,
   initiatorFromHeaders,
   isCredentialParam,
+  redactDiagnostic,
   redactedUrl,
 } from '../src/classify-request.js';
+import { writeStop, stopFile } from '../src/stop.js';
 import { addressProblem, isPrivateAddress, loadNetworkDeny } from '../src/destinations.js';
 import { requestBytesMatch } from '../src/http-message.js';
 import { isLiveHttpTarget } from '../src/live-gate.js';
@@ -152,16 +154,55 @@ describe('review regressions', () => {
     expect(resolved).toBe(0);
   });
 
-  it('H6 redacts credential values out of logged URLs', () => {
-    const secret = 's2-token-secret';
-    const fields = redactedUrl(
+  it('H6 keeps credential values out of logs, errors, and stop files', () => {
+    const secret = 's2-fixture-token-value';
+    const raw = [
       `https://example.com/cb?access_token=${secret}#access_token=${secret}`,
-    );
-    const logged = JSON.stringify(fields);
-    expect(logged).not.toContain(secret);
-    expect(logged).not.toContain('access_token');
-    expect(fields.host).toBe('example.com');
-    expect(fields.urlSha256).toMatch(/^[0-9a-f]{64}$/);
+      `Authorization: Bearer ${secret}`,
+      `Cookie: sid=${secret}`,
+      `sig=${secret}`,
+    ].join('\n');
+    const scrubbed = redactDiagnostic(raw);
+    expect(scrubbed).not.toContain(secret);
+    expect(redactDiagnostic('zip_code=94107')).toContain('94107');
+    const fields = redactedUrl(`https://example.com/cb?access_token=${secret}`);
+    expect(JSON.stringify(fields)).not.toContain(secret);
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-redact-'));
+    writeStop(dir, raw);
+    const thrown = new Error(redactDiagnostic(raw));
+    expect(readFileSync(stopFile(dir), 'utf8')).not.toContain(secret);
+    expect(thrown.message).not.toContain(secret);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('refuses unsubscribe, confirmation, and token links before any connection', async () => {
+    const cases = [
+      ['https://example.com/unsubscribe', '/unsubscribe', 'unsubscribe'],
+      ['https://example.com/confirm-email', '/confirm-email', 'confirm'],
+      [
+        'https://example.com/cb?access_token=s2-fixture-token-value',
+        '/cb?access_token=s2-fixture-token-value',
+        'token-url',
+      ],
+    ] as const;
+    for (const [url, target, reason] of cases) {
+      let dialed = 0;
+      const outcome = await forwardExact({
+        bytes: Buffer.from(`GET ${target} HTTP/1.1\r\nhost: example.com\r\n\r\n`),
+        method: 'GET',
+        initiator: 'navigation',
+        url,
+        proxyEnv: {},
+        resolve: async () => {
+          dialed += 1;
+          return '203.0.113.10';
+        },
+      });
+      expect(outcome.decision, url).toBe('refused');
+      expect(outcome.reason, url).toBe(reason);
+      expect(dialed, url).toBe(0);
+      expect(JSON.stringify(outcome)).not.toContain('s2-fixture-token-value');
+    }
   });
 
   it('M1 applies the guest deny file and remembered prohibited addresses', async () => {

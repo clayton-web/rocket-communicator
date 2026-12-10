@@ -154,6 +154,52 @@ export function redactedUrl(url: string): { host: string; urlSha256: string } {
   return { host, urlSha256: createHash('sha256').update(url).digest('hex') };
 }
 
+const REDACTED = '[redacted]';
+
+/**
+ * One scrubber for logs, errors, stop files, and other diagnostic text.
+ * Credential names come from isCredentialParam. Authorization, Cookie, and
+ * signature values are removed.
+ */
+export function redactDiagnostic(text: string): string {
+  const withoutHeaders = text
+    .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
+    .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`);
+  const withoutUrls = withoutHeaders.replace(/https?:\/\/[^\s'")]+/gi, (url) => redactUrlText(url));
+  return withoutUrls.replace(
+    /(^|[&;?#\s])([^=&\s;#]+)=([^&\s#]+)/g,
+    (full, prefix: string, name: string, value: string) =>
+      isCredentialParam(name) ? `${prefix}${name}=${REDACTED}` : full,
+  );
+}
+
+function redactUrlText(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const search = scrubPairList(url.search);
+    const hash = scrubPairList(url.hash);
+    url.search = search.startsWith('?') || search === '' ? search : `?${search}`;
+    url.hash = hash.startsWith('#') || hash === '' ? hash : `#${hash}`;
+    return url.toString();
+  } catch {
+    return REDACTED;
+  }
+}
+
+function scrubPairList(raw: string): string {
+  if (raw === '' || raw === '?' || raw === '#') return raw;
+  const prefix = raw.startsWith('#') ? '#' : raw.startsWith('?') ? '?' : '';
+  const separator = raw.includes(';') && !raw.includes('&') ? ';' : '&';
+  return (
+    prefix +
+    rawPairs(raw)
+      .map((pair) =>
+        isCredentialParam(pair.name) ? `${pair.name}=${REDACTED}` : `${pair.name}=${pair.value}`,
+      )
+      .join(separator)
+  );
+}
+
 export function serviceWorkerRequest(headers: { get(name: string): string | undefined }): boolean {
   return headers.get('service-worker') !== undefined;
 }

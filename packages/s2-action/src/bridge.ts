@@ -6,6 +6,7 @@ import { createServer, connect as connectNet, type Socket } from 'node:net';
 import {
   classifyRequest,
   methodAfterRedirect,
+  redactDiagnostic,
   serviceWorkerRequest,
   type RequestInitiator,
 } from './classify-request.js';
@@ -342,7 +343,7 @@ function mergedPolicy(input: BridgeForwardInput): AddressPolicy {
 
 function recordStop(file: string | undefined, reason: string): void {
   if (!file) return;
-  writeFileSync(file, `${reason}\n`, { flag: 'a', mode: 0o644 });
+  writeFileSync(file, `${redactDiagnostic(reason)}\n`, { flag: 'a', mode: 0o644 });
 }
 
 function sentOutcome(

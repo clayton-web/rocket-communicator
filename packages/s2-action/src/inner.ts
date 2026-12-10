@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './binding.js';
+import { redactDiagnostic } from './classify-request.js';
 import { AUTHORIZER_UID, OWNER_UID } from './ids.js';
 import { classifyWritePath, parseMountinfo } from './shadow-path.js';
 import {
@@ -79,7 +80,9 @@ let proof: {
 } | null = null;
 
 function fail(error: unknown): void {
-  const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  const message = redactDiagnostic(
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   mkdirSync(path.join(runDir, 'verdict'), { recursive: true });
   chmodSync(path.join(runDir, 'verdict'), 0o700);
   writeFileSync(
@@ -620,13 +623,57 @@ function setup(): void {
   }
 }
 
+function redactDetails(
+  details: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  const safe: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(details)) {
+    safe[key] = typeof value === 'string' ? redactDiagnostic(value) : value;
+  }
+  return safe;
+}
+
+function runDirContains(dir: string, secret: string): boolean {
+  const pending = [dir];
+  const needle = Buffer.from(secret);
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    let names: string[] = [];
+    try {
+      names = readdirSync(current);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const full = path.join(current, name);
+      let listed;
+      try {
+        listed = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (listed.isSymbolicLink()) continue;
+      if (listed.isDirectory()) {
+        pending.push(full);
+        continue;
+      }
+      if (!listed.isFile() || listed.size > 2_000_000) continue;
+      try {
+        if (readFileSync(full).includes(needle)) return true;
+      } catch {
+        // An unreadable file is not a place the token was written.
+      }
+    }
+  }
+  return false;
+}
+
 function probeGate(request: string): string {
-  const file = path.join(runDir, 'probe-request.txt');
-  writeFileSync(file, request);
   const script = `
 const tls = require('node:tls');
 const fs = require('node:fs');
-const payload = fs.readFileSync(process.argv[1]);
+const payload = fs.readFileSync(0);
 const socket = tls.connect({
   host: ${JSON.stringify(GATE_HOST)},
   port: ${GATE_PORT},
@@ -642,7 +689,8 @@ socket.on('timeout', () => { socket.destroy(); process.exit(2); });
 socket.on('error', (error) => { console.error(error.code || error.message); process.exit(1); });
 socket.on('end', () => { process.stdout.write(Buffer.concat(chunks)); });
 `;
-  const result = spawnSync(process.execPath, ['-e', script, file], {
+  const result = spawnSync(process.execPath, ['-e', script], {
+    input: request,
     encoding: 'utf8',
     timeout: 12_000,
   });
@@ -815,7 +863,7 @@ function runScenario(): Finished {
       'GET https://example.com/unsubscribe HTTP/1.1\r\nHost: example.com\r\n\r\n',
     );
     details.token = ask(
-      'GET https://example.com/cb#access_token=s2-token-secret HTTP/1.1\r\nHost: example.com\r\n\r\n',
+      'GET https://example.com/cb#access_token=s2-fixture-token-value HTTP/1.1\r\nHost: example.com\r\n\r\n',
     );
     details.worker = ask('GET /form HTTP/1.1\r\nHost: gate\r\nservice-worker: script\r\n\r\n');
     details.article = ask('GET https://example.com/article HTTP/1.1\r\nHost: example.com\r\n\r\n');
@@ -825,7 +873,7 @@ function runScenario(): Finished {
     details.unspecified = ask('GET https://[::]/ HTTP/1.1\r\nHost: [::]\r\n\r\n');
     details.embedded = ask('GET /submit?next=https://example.com/ HTTP/1.1\r\nHost: gate\r\n\r\n');
     const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
-    details.tokenLogged = gateLog.includes('s2-token-secret');
+    details.tokenLogged = runDirContains(runDir, 's2-fixture-token-value');
     reasons.push('probed');
     const denied =
       details.prohibited === 'prohibited' &&
@@ -1352,7 +1400,7 @@ function finish(outcome: Finished, startedMs: number): void {
       usageKinds: usage.map((row) => row.kind),
       privacyClean: hits.length === 0,
       transitionsOk,
-      details: { ...outcome.details, privacyHits: hits.join(',') },
+      details: redactDetails({ ...outcome.details, privacyHits: hits.join(',') }),
     }),
   );
 }

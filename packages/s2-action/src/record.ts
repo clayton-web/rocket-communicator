@@ -11,6 +11,7 @@ import {
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { WORKFLOW_ID } from './ids.js';
+import { redactDiagnostic } from './classify-request.js';
 
 export interface HistoryItem {
   id: string;
@@ -108,7 +109,7 @@ export function writeTelemetry(input: {
       {
         status: input.status,
         outcomeKind: input.outcomeKind,
-        errorClass: input.errorClass,
+        errorClass: input.errorClass === null ? null : redactDiagnostic(input.errorClass),
         durationMs: input.durationMs,
       },
     ],

@@ -14,7 +14,7 @@ import {
 import path from 'node:path';
 import { actionDigest } from './binding.js';
 import { bridgeHeaders, forwardExact, sendToBridge } from './bridge.js';
-import { classifyRequest, redactedUrl } from './classify-request.js';
+import { classifyRequest, redactDiagnostic, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
 import {
@@ -35,7 +35,9 @@ const sock = path.join(runDir, 'private', 'fixture.sock');
 const logPath = path.join(runDir, 'gate.log');
 
 function log(record: Record<string, string>): void {
-  appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+  const safe: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record)) safe[key] = redactDiagnostic(value);
+  appendFileSync(logPath, `${JSON.stringify(safe)}\n`);
 }
 
 function readControlFile(full: string): { uid: number; text: string } | null {
