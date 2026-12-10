@@ -10,7 +10,7 @@ First-principles questions and the anti-clutter test: DECISION_REGISTER §2d (st
 WP: <id> — <objective, one line>
 Base SHA (BASE): <40-hex main>      Repo: <owner/repo>
 File scope (exact paths or globs): <…>      Row 5 items in scope: <none | list>
-Limits: branches <1> · pushes <n> · time budget <WP expiry; standing Level 1 authority has no expiry> · resource budget <$0 beyond existing plans; OD-3: 25 steps, US$0.50 per task, US$50 per month> · unchanged-head reruns <documented transient infrastructure failure only> · escalate after two consecutive correction cycles with no measurable progress
+Limits: branches <1> · pushes <n> · time budget <WP expiry; standing Level 1 authority has no expiry> · resource budget <$0 beyond existing plans; OD-3 as amended Dec 10, 2026, DECISION_REGISTER §2c: no US$0.50 per-task limit, no US$50 monthly AI limit, no fixed 25-step limit, and no replacement AI spending cap; 150-action and 30-minute active-execution backstops> · unchanged-head reruns <documented transient infrastructure failure only> · escalate after two consecutive correction cycles with no measurable progress
 Expected side effects: Preview deployments <≤n, share production credentials (PREVIEW); OD-5 accepted | Preview disabled by row 8 change <ref>> · CI runs <n>
 Excluded (own authorization): GOVERNANCE row 4 exclusions
 Other rows needed: <7/10/11/13 … with their own authorizations>
