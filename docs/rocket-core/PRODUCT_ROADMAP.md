@@ -48,12 +48,12 @@
     - Existing security boundaries, expenditure controls and mandatory acceptance criteria stay as they are, except the later same-day OD-3 amendment (DECISION_REGISTER §2c), which removes the US$0.50 per-task limit, the US$50 monthly AI limit and the fixed 25-step limit and puts no other AI spending cap in their place. This bullet does not restore those removed limits.
 - **Current sequence (same direction).** Distinct from the development-sequence table and from the transition sequence above. Local and $0. Steps 1–4 are authorized. Steps 5–7 are authorized by the owner signature of the Steps 5–7 Final Authorization Package §1 (Clayton Beckler, Thursday Dec 10, 2026, 9:00 AM PT; Director ruling t88u, Dec 10, 2026, 1:20 AM PT, accepted the package), on that package's terms (DECISION_REGISTER §2c). §1.10 items remain separately authorized. This file does not grant anything beyond that signature. Current status also: PROJECT_STATE.
 
-| #   | Step                                                 | Authorization                |
-| --- | ---------------------------------------------------- | ---------------------------- |
-| 1   | Real Chrome in the S2 sandbox (`packages/s2-action`) | Authorized. Local. $0        |
-| 2   | Computer-use model adapter                           | Authorized. Local. $0        |
-| 3   | Android owner authorization                          | Authorized. Local. $0        |
-| 4   | Postgres action history                              | Authorized. Local. $0        |
+| #   | Step                                                 | Authorization                                                                                   |
+| --- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 1   | Real Chrome in the S2 sandbox (`packages/s2-action`) | Authorized. Local. $0                                                                           |
+| 2   | Computer-use model adapter                           | Authorized. Local. $0                                                                           |
+| 3   | Android owner authorization                          | Authorized. Local. $0                                                                           |
+| 4   | Postgres action history                              | Authorized. Local. $0                                                                           |
 | 5   | Hosted runner                                        | Owner-signed Dec 10, 2026 (§1; DECISION_REGISTER §2c). §1.10 items remain separately authorized |
 | 6   | Read-only live AI                                    | Owner-signed Dec 10, 2026 (§1; DECISION_REGISTER §2c). §1.10 items remain separately authorized |
 | 7   | First consequential action                           | Owner-signed Dec 10, 2026 (§1; DECISION_REGISTER §2c). §1.10 items remain separately authorized |
