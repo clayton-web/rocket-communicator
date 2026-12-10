@@ -90,7 +90,7 @@ Provenance: they belong to the Phase 0 package, approved "with modifications, Ph
 - **Reporting.** Deterministic database queries and aggregation; AI only to phrase the answer; never whole histories to a model; no dashboard dependency. Owner time-saving baselines are labelled estimates (OTD-14).
 - **Approvals (EDD-09–EDD-11).** Generalize the existing approval policy (RCA#127 §2; D-C). Runtime approval binding, pre-submit verification and independent verification as in BROWSER_CONTROLS §0 row 17. Where a property is the subject, ADR-014's check applies; unrelated workflows carry no artificial property id (AM-7).
 - **Recovery and budgets (EDD-18, EDD-19).** BX-14 retries; per-execution budgets and global limits (`reference/BROWSER_CONTROLS.md`).
-- **Optimization.** Evidence-based recommendations from metadata only; never self-modifying (BX-9).
+- **Optimization.** Evidence-based recommendations from metadata only; never self-modifying (BX-9). When recommendations start, and the launch baseline: PRODUCT_ROADMAP (EDD-55). No task-count or duration gate.
 - **Memory categories** (t3u §12) each with their own retention, access, redaction and deletion; hybrid memory (ADR-007) retained; no credentials, tokens, unnecessary raw client data or full recordings.
 - **Retained unchanged.** The property-linked task architecture (W1–W5, ADR-002, ADR-014) and all class A items.
 - **Minimum viable shape.** Android (A9.0, A9.1) → Core routes (within the four U-1 routes for milestone A; K2 "no fifth coordinator route" binds; PSS-16, AM-8) → code-defined workflow registry → executor router (t3u §5 order) → one engine → hosted or self-hosted browser. Detail: `strategy/MINIMUM_VIABLE_ARCHITECTURE.md` (where it differs from a recorded decision, the decision governs).
