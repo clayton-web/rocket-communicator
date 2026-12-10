@@ -1,0 +1,19 @@
+{
+  "id": "resp_openai_readonly",
+  "output": [
+    {
+      "type": "computer_call",
+      "call_id": "call_002",
+      "status": "completed",
+      "pending_safety_checks": [],
+      "actions": [
+        { "type": "click", "button": "left", "x": 10, "y": 15 },
+        { "type": "type", "text": "penguin" },
+        { "type": "scroll", "x": 10, "y": 15, "scroll_x": 0, "scroll_y": -120 },
+        { "type": "keypress", "keys": ["Tab"] },
+        { "type": "screenshot" }
+      ]
+    }
+  ],
+  "usage": { "input_tokens": 11, "output_tokens": 4, "total_tokens": 15 }
+}

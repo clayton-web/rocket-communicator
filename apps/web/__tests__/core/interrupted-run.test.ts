@@ -39,7 +39,7 @@ function matchedRead(digest = 'abc') {
   };
 }
 
-function runCommand(idempotencyKey: string, targetUrl = 'http://127.0.0.1:9/ok') {
+function runCommand(idempotencyKey: string, targetUrl = 'http://127.0.0.1/ok') {
   return {
     organizationId: owner.organizationId,
     actorId: owner.actorId,

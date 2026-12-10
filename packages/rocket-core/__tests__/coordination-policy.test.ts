@@ -23,11 +23,17 @@ const projected = {
 describe('coordination policy', () => {
   it('allows a loopback origin from the capability allowlist and refuses anything else', () => {
     expect(
+      originAllowed('http://127.0.0.1/unused', SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins),
+    ).toBe(true);
+    expect(
       originAllowed('http://127.0.0.1:9/unused', SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins),
+    ).toBe(false);
+    expect(
+      originAllowed('http://localhost/page', SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins),
     ).toBe(true);
     expect(
       originAllowed('http://localhost:3000/page', SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       originAllowed('https://example.com/page', SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins),
     ).toBe(false);
@@ -113,7 +119,7 @@ describe('coordination policy', () => {
     expect(
       checkDelegationPolicy({
         capability: SYNTHETIC_PAGE_READ_CAPABILITY,
-        targetUrl: 'http://127.0.0.1:9/unused',
+        targetUrl: 'http://127.0.0.1/unused',
         projected,
         coreEnabled: true,
       }),

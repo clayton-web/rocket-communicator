@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+import { normalizeLowS } from './owner-signature.js';
 
 export interface ApprovalClaims {
   readonly id: string;
@@ -37,7 +38,9 @@ export function parseApprovalPayload(payload: string): ApprovalClaims | null {
 }
 
 export function signApproval(privateKeyPem: string, payload: string): Buffer {
-  return sign(null, Buffer.from(payload), createPrivateKey(privateKeyPem));
+  const key = createPrivateKey(privateKeyPem);
+  const raw = sign(null, Buffer.from(payload), key);
+  return key.asymmetricKeyType === 'ec' ? normalizeLowS(raw) : raw;
 }
 
 export function verifyApproval(publicKeyPem: string, payload: string, signature: Buffer): boolean {

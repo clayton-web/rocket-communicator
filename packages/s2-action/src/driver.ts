@@ -297,6 +297,9 @@ async function prepare(): Promise<PhaseResult> {
       { mode: 0o644 },
     );
     chmodSync(requestFile, 0o644);
+    const preparedFile = path.join(runDir, 'executor', `expect-${id}`);
+    writeFileSync(preparedFile, JSON.stringify({ id, digest: action.digest }), { mode: 0o644 });
+    chmodSync(preparedFile, 0o644);
     const idFile = path.join(runDir, 'executor', 'current-id');
     writeFileSync(idFile, id, { mode: 0o644 });
     chmodSync(idFile, 0o644);

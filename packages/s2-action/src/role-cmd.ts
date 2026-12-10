@@ -10,14 +10,10 @@ import {
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { sha256 } from './binding.js';
 import { ACTION_TTL_MS, isActionId, OWNER_UID } from './ids.js';
-import {
-  approvalPayload,
-  parseApprovalPayload,
-  signApproval,
-  verifyApproval,
-} from './owner-crypto.js';
+import { evaluateOwnerApproval } from './owner-approval.js';
+import { replayFileName } from './owner-signature.js';
+import { approvalPayload, signApproval } from './owner-crypto.js';
 import { assertS2Budget, assertS2Spend } from './spend-guard.js';
 
 interface SignRequest {
@@ -34,6 +30,18 @@ if (!role || !runDir) throw new Error('role and run directory are required');
 
 function emit(value: Record<string, string>): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+function readPrepared(dir: string, id: string): { digest: string } | null {
+  const opened = readOwnerFile(path.join(dir, 'executor', `expect-${id}`));
+  if (!opened) return null;
+  try {
+    const parsed = JSON.parse(opened.text) as { id?: string; digest?: string };
+    if (parsed.id !== id || !parsed.digest) return null;
+    return { digest: parsed.digest };
+  } catch {
+    return null;
+  }
 }
 
 function readOwnerFile(full: string): { uid: number; text: string } | null {
@@ -110,15 +118,22 @@ if (role === 'owner') {
     }
     const payload = body.payload ?? '';
     const signature = Buffer.from(body.signature ?? '', 'base64');
-    const claims = parseApprovalPayload(payload);
     const publicKey = readFileSync(path.join(runDir, 'owner', 'pub.pem'), 'utf8');
-    if (!claims || claims.id !== actionId || !verifyApproval(publicKey, payload, signature)) {
-      deny('bad-signature');
-    } else if (claims.expiresAt > Date.now() + ACTION_TTL_MS) {
-      deny('ttl-exceeds-cap');
-    } else if (Date.now() > claims.expiresAt) {
-      deny('expired');
+    const prepared = readPrepared(runDir, actionId);
+    const decision = evaluateOwnerApproval({
+      publicKeyPem: publicKey,
+      payload,
+      signature,
+      actionId,
+      expectedDigest: prepared?.digest ?? '',
+      now: Date.now(),
+      ttlMs: ACTION_TTL_MS,
+      usedReplayKeys: new Set(),
+    });
+    if (!decision.ok) {
+      deny(decision.reason);
     } else {
+      const claims = decision.claims;
       const spend = assertS2Spend({
         cost: claims.cost,
         taskUsd: Number(process.env.S2_TASK_USD ?? '0'),
@@ -137,38 +152,46 @@ if (role === 'owner') {
       } else if (!budget.ok) {
         deny(budget.reason);
       } else {
-        const signatureHash = sha256(signature);
-        try {
-          const issuedPath = path.join(runDir, 'issued', signatureHash);
-          writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
-            flag: 'wx',
-            mode: 0o644,
-          });
-          chmodSync(issuedPath, 0o644);
-        } catch (error) {
-          deny(
-            (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'already-issued' : 'issue-failed',
-          );
-          process.exit(0);
+        const issuedName = replayFileName(claims.id, claims.approvalNonce);
+        if (!issuedName) {
+          deny('bad-signature');
+        } else {
+          try {
+            const issuedPath = path.join(runDir, 'issued', issuedName);
+            writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
+              flag: 'wx',
+              mode: 0o644,
+            });
+            chmodSync(issuedPath, 0o644);
+          } catch (error) {
+            deny(
+              (error as NodeJS.ErrnoException).code === 'EEXIST'
+                ? 'already-issued'
+                : 'issue-failed',
+            );
+            process.exit(0);
+          }
+          try {
+            writeFileSync(
+              path.join(runDir, 'control', `issue-${claims.id}`),
+              JSON.stringify({
+                id: claims.id,
+                digest: claims.digest,
+                expiresAt: claims.expiresAt,
+                cost: claims.cost,
+              }),
+              { flag: 'wx', mode: 0o660 },
+            );
+          } catch (error) {
+            deny(
+              (error as NodeJS.ErrnoException).code === 'EEXIST'
+                ? 'already-issued'
+                : 'issue-failed',
+            );
+            process.exit(0);
+          }
+          emit({ decision: 'issued', reason: 'ok', id: claims.id, digest: claims.digest });
         }
-        try {
-          writeFileSync(
-            path.join(runDir, 'control', `issue-${claims.id}`),
-            JSON.stringify({
-              id: claims.id,
-              digest: claims.digest,
-              expiresAt: claims.expiresAt,
-              cost: claims.cost,
-            }),
-            { flag: 'wx', mode: 0o660 },
-          );
-        } catch (error) {
-          deny(
-            (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'already-issued' : 'issue-failed',
-          );
-          process.exit(0);
-        }
-        emit({ decision: 'issued', reason: 'ok', id: claims.id, digest: claims.digest });
       }
     }
   }

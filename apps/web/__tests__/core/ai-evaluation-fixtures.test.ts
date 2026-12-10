@@ -17,7 +17,7 @@ import { AI_BROWSER_BUDGET, buildEvaluationScorecard } from '@/lib/core/rules';
 
 const owner = { organizationId: 'org_eval', actorId: 'owner-1' };
 const prices = { 'mock-planner': { inputUsdPerToken: 1e-8, outputUsdPerToken: 1e-8 } };
-const origin = 'http://127.0.0.1:9';
+const origin = 'http://127.0.0.1';
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
