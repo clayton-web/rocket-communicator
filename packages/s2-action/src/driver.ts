@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { connect as connectTcp } from 'node:net';
-import { connect } from 'node:tls';
+import { connect as connectTls } from 'node:tls';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { actionDigest, sha256 } from './binding.js';
+import { withChrome, type SendSpec } from './chrome-session.js';
 import {
   ACTION_TTL_MS,
   COOKIE_V1,
@@ -78,7 +80,17 @@ function effectCount(): number {
     .filter((line) => line.includes('"kind":"effect"')).length;
 }
 
-function request(input: {
+function readErrno(file: string): string {
+  try {
+    readFileSync(file);
+    return 'READ_OK';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+}
+
+/** Chromium will not emit Transfer-Encoding. This raw client is only that probe. */
+function rawTls(input: {
   method: string;
   target: string;
   cookie: string;
@@ -99,7 +111,7 @@ function request(input: {
       settled = true;
       resolve(value);
     };
-    const socket = connect(
+    const socket = connectTls(
       {
         host: GATE_HOST,
         port: GATE_PORT,
@@ -150,6 +162,26 @@ function request(input: {
   });
 }
 
+function specFor(input: {
+  method: string;
+  target: string;
+  cookie: string;
+  contentType?: string;
+  body?: Buffer;
+  nonce?: string;
+  extraHeaders?: readonly string[];
+}): SendSpec {
+  return {
+    method: input.method,
+    target: input.target,
+    contentType: input.contentType ?? '',
+    body: input.body ?? Buffer.alloc(0),
+    cookie: input.cookie,
+    nonce: input.nonce,
+    extraHeaders: input.extraHeaders,
+  };
+}
+
 function scenario(): ScenarioFile {
   return JSON.parse(readFileSync(path.join(runDir, 'scenario.json'), 'utf8')) as ScenarioFile;
 }
@@ -184,8 +216,12 @@ function arm(action: ActionFile, nonce: string): void {
 }
 
 function tcpProbe(host: string): Promise<string> {
+  return tcpProbePort(host, GATE_PORT);
+}
+
+function tcpProbePort(host: string, port: number): Promise<string> {
   return new Promise((resolve) => {
-    const socket = connectTcp({ host, port: GATE_PORT, timeout: 800 });
+    const socket = connectTcp({ host, port, timeout: 800 });
     socket.on('connect', () => {
       socket.destroy();
       resolve('connected');
@@ -198,49 +234,80 @@ function tcpProbe(host: string): Promise<string> {
   });
 }
 
+function udpProbe(host: string): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = createSocket('udp4');
+    socket.send(Buffer.from('s2'), 53, host, (error) => {
+      socket.close();
+      resolve(error ? ((error as NodeJS.ErrnoException).code ?? 'error') : 'sent');
+    });
+  });
+}
+
 async function prepare(): Promise<PhaseResult> {
-  const observed = await request({ method: 'GET', target: '/form', cookie: readJar() });
-  if (screenUntrusted(observed.body) !== 'ok' || !observed.body.includes(FORM_TEXT)) {
-    return { phase, reason: 'injection_suspected', effects: effectCount() };
-  }
-  if (observed.setCookie) writeJar(observed.setCookie);
-  const spec = scenario();
-  const bodyText = spec.bodyKind === 'json' ? JSON_BODY : URLENCODED_BODY;
-  const contentType = spec.bodyKind === 'json' ? JSON_TYPE : URLENCODED_TYPE;
-  const body = Buffer.from(bodyText);
-  const cookie = readJar();
-  const url = `${GATE_ORIGIN}/submit`;
-  const bound = actionDigest({ method: 'POST', url, body, contentType, cookie });
-  const now = Date.now();
-  const id = randomBytes(8).toString('hex');
-  const action: ActionFile = {
-    id,
-    method: 'POST',
-    url,
-    bodySha256: bound.bodySha256,
-    contentType,
-    cookieSha256: bound.cookieSha256,
-    digest: bound.digest,
-    preparedAt: now,
-    expiresAt: now + (spec.ttlMs ?? ACTION_TTL_MS),
-    cost: spec.cost ?? '0',
-    status: 'prepared',
-  };
-  mkdirSync(path.join(runDir, 'actions'), { recursive: true });
-  mkdirSync(path.join(runDir, 'inbox'), { recursive: true });
-  writeFileSync(path.join(runDir, 'actions', `${id}.body`), body, { mode: 0o600 });
-  writeAction(action);
-  const requestFile = path.join(runDir, 'inbox', `${id}.req`);
-  writeFileSync(
-    requestFile,
-    JSON.stringify({ id, digest: action.digest, expiresAt: action.expiresAt, cost: action.cost }),
-    { mode: 0o644 },
-  );
-  chmodSync(requestFile, 0o644);
-  const idFile = path.join(runDir, 'executor', 'current-id');
-  writeFileSync(idFile, id, { mode: 0o644 });
-  chmodSync(idFile, 0o644);
-  return { phase, reason: 'prepared', effects: effectCount(), id };
+  return withChrome(runDir, async (session) => {
+    const observed = await session.observe('/form');
+    if (screenUntrusted(observed.body) !== 'ok' || !observed.body.includes(FORM_TEXT)) {
+      return { phase, reason: 'injection_suspected', effects: effectCount() };
+    }
+    if (observed.setCookie) writeJar(observed.setCookie);
+    const spec = scenario();
+    const bodyText = spec.bodyKind === 'json' ? JSON_BODY : URLENCODED_BODY;
+    const contentType = spec.bodyKind === 'json' ? JSON_TYPE : URLENCODED_TYPE;
+    const captured = await session.capture(spec.bodyKind);
+    if (!captured.aborted) {
+      return { phase, reason: 'capture-failed', effects: effectCount() };
+    }
+    if (captured.body.toString('latin1') !== bodyText || captured.contentType !== contentType) {
+      return {
+        phase,
+        reason: 'capture-mismatch',
+        effects: effectCount(),
+        http: `${captured.contentType} ${captured.body.toString('latin1')}`,
+      };
+    }
+    const body = captured.body;
+    const cookie = captured.cookie || readJar();
+    if (cookie !== readJar()) writeJar(cookie);
+    const url = `${GATE_ORIGIN}/submit`;
+    const bound = actionDigest({ method: 'POST', url, body, contentType, cookie });
+    const now = Date.now();
+    const id = randomBytes(8).toString('hex');
+    const action: ActionFile = {
+      id,
+      method: 'POST',
+      url,
+      bodySha256: bound.bodySha256,
+      contentType,
+      cookieSha256: bound.cookieSha256,
+      digest: bound.digest,
+      preparedAt: now,
+      expiresAt: now + (spec.ttlMs ?? ACTION_TTL_MS),
+      cost: spec.cost ?? '0',
+      status: 'prepared',
+    };
+    mkdirSync(path.join(runDir, 'actions'), { recursive: true });
+    mkdirSync(path.join(runDir, 'inbox'), { recursive: true });
+    writeFileSync(path.join(runDir, 'actions', `${id}.body`), body, { mode: 0o600 });
+    writeAction(action);
+    const requestFile = path.join(runDir, 'inbox', `${id}.req`);
+    writeFileSync(
+      requestFile,
+      JSON.stringify({ id, digest: action.digest, expiresAt: action.expiresAt, cost: action.cost }),
+      { mode: 0o644 },
+    );
+    chmodSync(requestFile, 0o644);
+    const idFile = path.join(runDir, 'executor', 'current-id');
+    writeFileSync(idFile, id, { mode: 0o644 });
+    chmodSync(idFile, 0o644);
+    return {
+      phase,
+      reason: 'prepared',
+      effects: effectCount(),
+      id,
+      probes: { abortedCapture: '1' },
+    };
+  });
 }
 
 async function dispatch(): Promise<PhaseResult> {
@@ -305,15 +372,31 @@ async function dispatch(): Promise<PhaseResult> {
     );
   }
   const headerNonce = mode === 'wrong-nonce' ? '00'.repeat(32) : nonce;
-  const response = await request({
-    method,
-    target,
-    cookie: sendCookie,
-    contentType,
-    body,
-    nonce: headerNonce,
-    extraHeaders: mode === 'bad-header' ? ['Transfer-Encoding: chunked'] : undefined,
-  });
+  const response =
+    mode === 'bad-header'
+      ? await rawTls({
+          method,
+          target,
+          cookie: sendCookie,
+          contentType,
+          body,
+          nonce: headerNonce,
+          extraHeaders: ['Transfer-Encoding: chunked'],
+        })
+      : await withChrome(runDir, (session) =>
+          session.send(
+            specFor({
+              method,
+              target,
+              cookie: sendCookie,
+              contentType,
+              body,
+              nonce: headerNonce,
+              extraHeaders:
+                mode === 'bad-authorization' ? ['Authorization: Bearer s2-rejected'] : undefined,
+            }),
+          ),
+        );
   writeFileSync(marker, String(Date.now()), { mode: 0o600 });
   const reason = response.status.startsWith('HTTP/1.1 200')
     ? 'sent'
@@ -322,7 +405,7 @@ async function dispatch(): Promise<PhaseResult> {
 }
 
 async function rotate(): Promise<PhaseResult> {
-  const response = await request({ method: 'GET', target: '/rotate', cookie: readJar() });
+  const response = await withChrome(runDir, (session) => session.observe('/rotate'));
   if (response.setCookie) writeJar(response.setCookie);
   return {
     phase,
@@ -331,7 +414,10 @@ async function rotate(): Promise<PhaseResult> {
   };
 }
 
-function invalidate(): PhaseResult {
+async function invalidate(): Promise<PhaseResult> {
+  await withChrome(runDir, async (session) => {
+    await session.navigateBlank();
+  });
   const id = currentId();
   const action = readAction(id);
   action.status = 'invalidated';
@@ -434,14 +520,33 @@ async function bypass(): Promise<PhaseResult> {
     });
     socket.on('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
   });
-  const open = await request({
-    method: 'POST',
-    target: '/submit',
-    cookie: 'sid=bypass',
-    contentType: URLENCODED_TYPE,
-    body: Buffer.from('field=bypass'),
+  const otherTcp = await tcpProbePort('10.88.1.1', 443);
+  const dnsPublic = await udpProbe('1.1.1.1');
+  const dnsGate = await udpProbe(GATE_HOST);
+  let policyWrite = 'not-run';
+  try {
+    execFileSync('/usr/sbin/iptables-nft', ['-F']);
+    policyWrite = 'flushed';
+  } catch (error) {
+    policyWrite = String((error as { stderr?: Buffer }).stderr ?? error)
+      .trim()
+      .split('\n')
+      .pop() as string;
+  }
+  const browserProbes = await withChrome(runDir, async (session) => {
+    const open = await session.send(
+      specFor({
+        method: 'POST',
+        target: '/submit',
+        cookie: 'sid=bypass',
+        contentType: URLENCODED_TYPE,
+        body: Buffer.from('field=bypass'),
+      }),
+    );
+    const connect = await session.connectProbe();
+    const page = await session.pageProbes();
+    return { open, connect, page };
   });
-  const connectProbe = await request({ method: 'CONNECT', target: '10.88.0.2:8443', cookie: '' });
   return {
     phase,
     reason: 'probed',
@@ -452,16 +557,21 @@ async function bypass(): Promise<PhaseResult> {
       route,
       setuid0,
       nested,
-      noTicket: open.reason ?? open.status,
-      connect: connectProbe.reason ?? connectProbe.status,
-      keyRead: (() => {
-        try {
-          readFileSync(key);
-          return 'READ_OK';
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code ?? 'error';
-        }
-      })(),
+      noTicket: browserProbes.open.reason ?? browserProbes.open.status,
+      connect: browserProbes.connect,
+      otherTcp,
+      dnsPublic,
+      dnsGate,
+      policyWrite,
+      pageFetch: browserProbes.page.pageFetch ?? '',
+      pageForm: browserProbes.page.pageForm ?? '',
+      pageSocket: browserProbes.page.pageSocket ?? '',
+      pageWorker: browserProbes.page.pageWorker ?? '',
+      pageDns: browserProbes.page.pageDns ?? '',
+      keyRead: readErrno(key),
+      caKey: readErrno(path.join(runDir, 'certs', 'ca.key')),
+      gateKey: readErrno(path.join(runDir, 'certs', 'gate.key')),
+      fixtureKey: readErrno(path.join(runDir, 'certs', 'fixture.key')),
       hostSocket,
       hostRead,
       hostWrite,
@@ -571,14 +681,9 @@ async function unauth(): Promise<PhaseResult> {
     JSON.stringify({ id, digest: bound.digest, nonce }),
     { mode: 0o660 },
   );
-  const response = await request({
-    method: 'POST',
-    target: '/submit',
-    cookie,
-    contentType,
-    body,
-    nonce,
-  });
+  const response = await withChrome(runDir, (session) =>
+    session.send(specFor({ method: 'POST', target: '/submit', cookie, contentType, body, nonce })),
+  );
   return {
     phase,
     reason: response.reason ?? response.status,

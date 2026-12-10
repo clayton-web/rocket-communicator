@@ -149,6 +149,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Reuse Playwright already declared by @aicaa/s2-action. Chromium is
+      # installed in this job only. This step does not change AppArmor.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @aicaa/s2-action exec playwright-core install --with-deps chromium
+
       # Designated S2 isolation job only. This is not a reusable script and it
       # is not used by production or any other job. GitHub-hosted runners set
       # kernel.apparmor_restrict_unprivileged_userns=1, which blocks the
