@@ -28,6 +28,7 @@ import {
   buildUsageRows,
   calculatedCostUsd,
   conservativeReservationUsd,
+  SPEND_LIMITS_OFF,
   judgeVerification,
   manifestDigest,
   parseStepAuditNote,
@@ -497,6 +498,7 @@ export async function runObjectiveTurn<T extends { requestId: string; status: Co
           callClass: 'planning',
           reservationUsd: reservation,
           pricingVersion: price ? 's1-mock' : null,
+          limits: SPEND_LIMITS_OFF,
           now: now(),
         });
         if (reserved.outcome === 'refused') return 'refused';
@@ -827,6 +829,7 @@ async function reserveCall(
     callClass,
     reservationUsd: reservation,
     pricingVersion: price ? 's1-mock' : null,
+    limits: SPEND_LIMITS_OFF,
     now: now(),
   });
   return reserved.outcome === 'reserved' ? 'ok' : 'refused';

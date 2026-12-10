@@ -11,6 +11,7 @@ import {
   createCoreApproval,
   reserveCoreSpend,
   settleCoreSpend,
+  SPEND_LIMITS_OFF,
 } from '../src/core/agent1-repository.js';
 
 const RAW_URL = process.env.AICAA_PG_CONCURRENCY_URL;
@@ -302,6 +303,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
       callClass: 'planning',
       reservationUsd: 0.1,
       pricingVersion: 's1-mock',
+      limits: SPEND_LIMITS_OFF,
     });
     const usage = {
       inputTokens: 3,

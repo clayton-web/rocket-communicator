@@ -12,6 +12,7 @@ import {
   issueTicket,
   type Ticket,
 } from '@aicaa/s2-action';
+import type { SpendLimitConfig } from '@aicaa/rocket-core';
 import type { HttpEffect } from './action.js';
 
 export interface PreparedAction {
@@ -154,6 +155,7 @@ export function createMemoryS2Gate(input: {
   readonly publicKeyPem: string;
   readonly dispatch: (effect: HttpEffect) => Promise<void>;
   readonly spend: SpendSnapshot;
+  readonly limits?: SpendLimitConfig | null;
 }): S2ActionPort {
   const tickets = new Map<string, Ticket>();
   const stored = new Map<string, Stored>();
@@ -161,7 +163,7 @@ export function createMemoryS2Gate(input: {
 
   return {
     prepare(effect, now) {
-      const spend = assertS2Spend({ cost: '0', ...input.spend });
+      const spend = assertS2Spend({ cost: '0', ...input.spend, limits: input.limits });
       if (!spend.ok) return fail(spend.reason);
       if (!clock(now)) return fail('clock');
       const frozen = copyEffect(effect);

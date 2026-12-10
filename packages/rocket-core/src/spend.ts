@@ -1,7 +1,7 @@
 /**
  * Spend limits are optional configuration (OD-3 amended).
- * Both are unset. Nothing in the default path enforces a dollar cap.
- * Set them through `limits` on `withinSpendLimits` or `parseSpendLimits`.
+ * An explicit null ceiling means that cap is off.
+ * A missing limits object, or any malformed amount, is refused.
  */
 export const TASK_LIMIT_USD: number | null = null;
 export const MONTH_LIMIT_USD: number | null = null;
@@ -14,10 +14,11 @@ export interface SpendLimitConfig {
   readonly monthLimitUsd: number | null;
 }
 
-export const SPEND_LIMITS_OFF: SpendLimitConfig = {
+/** Explicit ceilings-off. Callers that intend no cap pass this object. Missing limits refuse. */
+export const SPEND_LIMITS_OFF: SpendLimitConfig = Object.freeze({
   taskLimitUsd: null,
   monthLimitUsd: null,
-};
+});
 
 function parseLimit(value: string | null | undefined, reason: 'task_limit' | 'month_limit') {
   if (value === undefined || value === null || value.trim() === '')
@@ -113,18 +114,50 @@ export function countedCommitmentUsd(rows: readonly CommitmentAmount[]): number 
   return total;
 }
 
-export type LimitRefusal = 'task' | 'organization_month' | 'global_month';
+export type LimitRefusal = 'task' | 'organization_month' | 'global_month' | 'malformed';
 
-export function withinSpendLimits(input: {
-  readonly taskUsd: number;
-  readonly organizationMonthUsd: number;
-  readonly globalMonthUsd: number;
-  readonly reservationUsd: number;
-  readonly limits?: SpendLimitConfig;
-}): { ok: true } | { ok: false; reason: LimitRefusal } {
-  const limits = input.limits ?? { taskLimitUsd: TASK_LIMIT_USD, monthLimitUsd: MONTH_LIMIT_USD };
-  const taskLimit = limits.taskLimitUsd;
-  const monthLimit = limits.monthLimitUsd;
+function isAmount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Null is an explicit ceiling-off. Anything else that is not a finite non-negative number is malformed. */
+function ceiling(value: unknown): number | null | 'bad' {
+  if (value === null) return null;
+  if (isAmount(value)) return value;
+  return 'bad';
+}
+
+/**
+ * Refuse when the spend object or the limits object is missing or malformed.
+ * An explicit null ceiling stays off. A missing limits object never allows.
+ */
+export function withinSpendLimits(
+  input:
+    | {
+        readonly taskUsd: unknown;
+        readonly organizationMonthUsd: unknown;
+        readonly globalMonthUsd: unknown;
+        readonly reservationUsd: unknown;
+        readonly limits?: SpendLimitConfig | null;
+      }
+    | null
+    | undefined,
+): { ok: true } | { ok: false; reason: LimitRefusal } {
+  if (input === null || input === undefined) return { ok: false, reason: 'malformed' };
+  if (
+    !isAmount(input.taskUsd) ||
+    !isAmount(input.organizationMonthUsd) ||
+    !isAmount(input.globalMonthUsd) ||
+    !isAmount(input.reservationUsd)
+  ) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (input.limits === undefined || input.limits === null) {
+    return { ok: false, reason: 'malformed' };
+  }
+  const taskLimit = ceiling(input.limits.taskLimitUsd);
+  const monthLimit = ceiling(input.limits.monthLimitUsd);
+  if (taskLimit === 'bad' || monthLimit === 'bad') return { ok: false, reason: 'malformed' };
   if (taskLimit !== null && input.taskUsd + input.reservationUsd > taskLimit) {
     return { ok: false, reason: 'task' };
   }

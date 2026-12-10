@@ -169,12 +169,26 @@ export {
 
 export {
   conversationalSpend,
-  executeSpendSql,
-  spendSql,
+  durableSpendByCapabilitySql,
+  durableSpendByModelSql,
+  durableSpendSql,
+  parseDurableSpendRow,
+  type DurableSpendTotals,
   type SpendAnswer,
   type SpendLedgerRow,
   type SpendQuestion,
 } from './spend-query.js';
+
+export {
+  EVIDENCE_KINDS,
+  OPERATION_BLOCK_MS,
+  dispositionForOperation,
+  planPreserve,
+  type EvidenceKind,
+  type OperationDisposition,
+  type OperationEvidence,
+  type PlannedPreserve,
+} from './consequential-ledger.js';
 
 export {
   ACTION_LIMIT,
@@ -190,6 +204,7 @@ export {
   PHONE_UNKNOWN,
   PROVIDER_BILLING_LIMIT,
   SLOT_UID_SPAN,
+  createEvidenceConsequentialPort,
   createExecutionCoordinator,
   createMemoryConsequentialPort,
   parseSlotCount,
@@ -199,7 +214,9 @@ export {
   waitingPhone,
   type ConsequentialDisposition,
   type ConsequentialOutcomePort,
+  type PreserveCall,
   type DispatchNote,
+  type ExecutionCoordinator,
   type ExecutionCoordinatorOptions,
   type ExecutionTaskInput,
   type LivenessRecord,

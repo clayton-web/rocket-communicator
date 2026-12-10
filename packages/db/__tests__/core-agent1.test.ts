@@ -9,6 +9,7 @@ import {
   rejectCoreApproval,
   reserveCoreSpend,
   settleCoreSpend,
+  SPEND_LIMITS_OFF,
 } from '../src/core/agent1-repository.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import { createTestDatabase } from '../src/testing.js';
@@ -203,6 +204,7 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
         callClass: 'planning',
         reservationUsd: 0.2,
         pricingVersion: 's1-mock',
+        limits: SPEND_LIMITS_OFF,
       });
       expect(reserved.outcome).toBe('reserved');
       const missing = await settleCoreSpend(db.prisma, {
@@ -272,8 +274,19 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
         callClass: 'planning',
         reservationUsd: 40,
         pricingVersion: 's1-mock',
+        limits: SPEND_LIMITS_OFF,
       });
       expect(open.outcome).toBe('reserved');
+      const missingLimits = await reserveCoreSpend(db.prisma, {
+        organizationId: 'org-limits',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 4,
+        callClass: 'planning',
+        reservationUsd: 0.1,
+        pricingVersion: 's1-mock',
+      });
+      expect(missingLimits).toEqual({ outcome: 'refused', reason: 'malformed' });
       const capped = await reserveCoreSpend(db.prisma, {
         organizationId: 'org-limits',
         requestId: request.record.id,
@@ -293,7 +306,7 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
         callClass: 'replan',
         reservationUsd: 0.2,
         pricingVersion: 's1-mock',
-        limits: { taskLimitUsd: null, monthLimitUsd: null },
+        limits: SPEND_LIMITS_OFF,
       });
       expect(unset.outcome).toBe('reserved');
     } finally {

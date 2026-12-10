@@ -8,7 +8,14 @@ import { describe, expect, it } from 'vitest';
 import { buildLivePayload } from '../src/live-gate.js';
 import { classifyRequest, methodAfterRedirect, TOKEN_QUERY_KEYS } from '../src/classify-request.js';
 import { addressProblem, isPrivateAddress, parseNetworkDeny } from '../src/destinations.js';
-import { forwardExact, sendToBridge, startBridgeServer, systemRootBundle } from '../src/bridge.js';
+import {
+  bridgeBinding,
+  forwardExact,
+  issueBridgeTicketFile,
+  sendToBridge,
+  startBridgeServer,
+  systemRootBundle,
+} from '../src/bridge.js';
 
 const rootBundle = readFileSync('/etc/ssl/certs/ca-certificates.crt');
 
@@ -188,6 +195,10 @@ describe('egress bridge', () => {
     const ip = '203.0.113.10';
     addAddress(ip);
     try {
+      const ticketDir = path.join(dir, 'tickets');
+      const stopFile = path.join(dir, 'bridge-stop');
+      const ticketFor = (method: string, url: string, bytes: Buffer) =>
+        issueBridgeTicketFile(ticketDir, bridgeBinding({ method, url, bytes }));
       const ca = mintCa(dir);
       const good = mintLeaf(dir, ca, 'good', 'DNS:pinned.example');
       const expired = mintExpired(dir, ca, 'DNS:pinned.example');
@@ -203,12 +214,16 @@ describe('egress bridge', () => {
       const goodServer = await listenTls(good, ip);
       const decoy = await listenTls(good, '127.0.0.1', goodServer.port);
       let lookups = 0;
+      const forwardedUrl = `https://pinned.example:${goodServer.port}/submit?x=1`;
       const forwarded = await forwardExact({
         bytes: expected,
         method: 'POST',
         initiator: 'navigation',
-        url: `https://pinned.example:${goodServer.port}/submit?x=1`,
+        url: forwardedUrl,
         approved: true,
+        stopFile,
+        ticketDir,
+        ticketId: ticketFor('POST', forwardedUrl, expected),
         systemCa: ca.cert,
         resolve: async () => {
           lookups += 1;
@@ -239,8 +254,11 @@ describe('egress bridge', () => {
         bytes: gatePayload,
         method: 'POST',
         initiator: 'navigation',
-        url: `https://pinned.example:${goodServer.port}/submit?x=1`,
+        url: forwardedUrl,
         approved: true,
+        stopFile,
+        ticketDir,
+        ticketId: ticketFor('POST', forwardedUrl, gatePayload),
         systemCa: ca.cert,
         resolve: async () => ip,
         proxyEnv: {},
@@ -315,14 +333,19 @@ describe('egress bridge', () => {
       await expectRefusal(selfSigned, 'tls-untrusted', undefined, ip);
 
       const redirectServer = await listenRedirect(good, ip);
+      const redirectBytes = Buffer.from(
+        `POST /start HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody`,
+      );
+      const redirectUrl = `https://pinned.example:${redirectServer.port}/start`;
       const redirect = await forwardExact({
-        bytes: Buffer.from(
-          `POST /start HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody`,
-        ),
+        bytes: redirectBytes,
         method: 'POST',
         initiator: 'navigation',
-        url: `https://pinned.example:${redirectServer.port}/start`,
+        url: redirectUrl,
         approved: true,
+        stopFile,
+        ticketDir,
+        ticketId: ticketFor('POST', redirectUrl, redirectBytes),
         systemCa: ca.cert,
         resolve: async () => ip,
         proxyEnv: {},
@@ -420,14 +443,17 @@ describe('egress bridge', () => {
         systemCa: ca.cert,
         resolve: async () => ip,
         proxyEnv: {},
+        runs: { host: { stopFile, ticketDir } },
       });
       const handed = await sendToBridge(sock, {
         bytes: expected,
         method: 'POST',
         initiator: 'navigation',
-        url: `https://pinned.example:${goodServer.port}/submit?x=1`,
+        url: forwardedUrl,
         approved: true,
         fromServiceWorker: false,
+        runId: 'host',
+        ticketId: ticketFor('POST', forwardedUrl, expected),
       });
       expect(handed.decision).toBe('forwarded');
       expect(goodServer.received.at(-1)?.equals(expected)).toBe(true);
