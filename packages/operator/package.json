@@ -1,0 +1,32 @@
+{
+  "name": "@aicaa/operator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "pretest": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/ai build && pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/s2-action exec tsc -p tsconfig.build.json",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aicaa/ai": "workspace:*",
+    "@aicaa/rocket-core": "workspace:*",
+    "@aicaa/s2-action": "workspace:*"
+  },
+  "devDependencies": {
+    "@aicaa/eslint-config": "workspace:*",
+    "@aicaa/typescript-config": "workspace:*",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

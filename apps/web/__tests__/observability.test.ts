@@ -52,17 +52,22 @@ describe('P1.1 observability — AsyncLocalStorage isolation', () => {
     const a = createRequestId();
     const b = createRequestId();
     const seen: string[] = [];
+    let releaseA: () => void = () => {};
+    const aEntered = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
 
     await Promise.all([
       runWithRequestContext({ requestId: a }, async () => {
-        await new Promise((r) => setTimeout(r, 15));
+        await aEntered;
         seen.push(`a:${getRequestId()}`);
         expect(getRequestId()).toBe(a);
       }),
       runWithRequestContext({ requestId: b }, async () => {
-        await new Promise((r) => setTimeout(r, 5));
+        await Promise.resolve();
         seen.push(`b:${getRequestId()}`);
         expect(getRequestId()).toBe(b);
+        releaseA();
       }),
     ]);
 

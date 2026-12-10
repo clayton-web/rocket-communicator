@@ -115,7 +115,7 @@ describe('Core routes', () => {
       actorId: owner.ownerId,
       idempotencyKey: 'run-once-0001',
       kind: 'run' as const,
-      targetUrl: 'http://127.0.0.1:9/unused',
+      targetUrl: 'http://127.0.0.1/unused',
     };
     const result = await performTurn(command, {
       db: db.prisma,
@@ -157,7 +157,7 @@ describe('Core routes', () => {
         actorId: owner.ownerId,
         idempotencyKey: 'run-once-0001',
         kind: 'run',
-        targetUrl: 'http://127.0.0.1:9/unused',
+        targetUrl: 'http://127.0.0.1/unused',
       },
       {
         db: db.prisma,

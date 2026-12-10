@@ -10,8 +10,9 @@ export type PolicyCheck =
   | { readonly outcome: 'refused'; readonly failure: PolicyRefusal; readonly detail: string };
 
 /**
- * Origin allowlist drawn from the capability entry. The loopback rule is the same
- * comparison the adapter enforces: http, no credentials, hostname equal to an entry.
+ * Origin allowlist drawn from the capability entry.
+ * Protocol, hostname, and port must all match. An entry without a port is the
+ * default port for that protocol, not every port on the host.
  */
 export function originAllowed(targetUrl: string, permittedOrigins: readonly string[]): boolean {
   let url: URL;
@@ -30,7 +31,11 @@ export function originAllowed(targetUrl: string, permittedOrigins: readonly stri
     } catch {
       return false;
     }
-    return url.protocol === allowed.protocol && url.hostname === allowed.hostname;
+    return (
+      url.protocol === allowed.protocol &&
+      url.hostname === allowed.hostname &&
+      url.port === allowed.port
+    );
   });
 }
 
