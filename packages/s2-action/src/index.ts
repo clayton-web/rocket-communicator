@@ -21,6 +21,7 @@ export {
   classifyRequest,
   isCredentialParam,
   methodAfterRedirect,
+  redactedUrl,
   TOKEN_QUERY_KEYS,
   type Classification,
   type RequestEffect,

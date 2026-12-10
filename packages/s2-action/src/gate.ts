@@ -14,7 +14,7 @@ import {
 import path from 'node:path';
 import { actionDigest } from './binding.js';
 import { bridgeHeaders, forwardExact, sendToBridge } from './bridge.js';
-import { classifyRequest } from './classify-request.js';
+import { classifyRequest, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
 import {
@@ -23,7 +23,7 @@ import {
   tryParseRequest,
   type ParsedRequest,
 } from './http-message.js';
-import { buildLivePayload } from './live-gate.js';
+import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
 
 const runDir = process.argv[2];
@@ -107,16 +107,20 @@ function forwardedHeaders(headers: Map<string, string>, url: string): Array<[str
 }
 
 function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest): void {
+  if (runIsStopped()) {
+    logLive('refuse', 'stopped', request.target);
+    refuse(socket, 'stopped');
+    return;
+  }
   const wire = bridgeHeaders(request.headers);
   const classified = classifyRequest({
     method: request.method,
     url: request.target,
-    initiator: wire.initiator,
     fromServiceWorker: wire.fromServiceWorker,
     approved: false,
   });
   if (classified.effect !== 'read_only' && classified.effect !== 'consequential') {
-    log({ decision: 'refuse', reason: classified.reason, url: request.target });
+    logLive('refuse', classified.reason, request.target);
     refuse(socket, classified.reason);
     return;
   }
@@ -147,13 +151,13 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     });
     if (!decision.allow || !decision.id) {
       const reason = decision.reason === 'no-ticket' ? 'needs-approval' : decision.reason;
-      log({ decision: 'refuse', reason, url: request.target });
+      logLive('refuse', reason, request.target);
       refuse(socket, reason);
       return;
     }
     const ticket = tickets.get(decision.id);
     if (!ticket) {
-      log({ decision: 'refuse', reason: 'needs-approval', url: request.target });
+      logLive('refuse', 'needs-approval', request.target);
       refuse(socket, 'needs-approval');
       return;
     }
@@ -179,7 +183,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         method: request.method,
         url: request.target,
         approved,
-        initiator: wire.initiator,
+        initiator: 'unknown',
         fromServiceWorker: wire.fromServiceWorker,
       })
     : forwardExact({
@@ -187,37 +191,47 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         method: request.method,
         url: request.target,
         approved,
-        initiator: wire.initiator,
         fromServiceWorker: wire.fromServiceWorker,
+        stopFile: stopPath(),
         timeoutMs: 2_000,
       });
   void pending.then(
     (result) => {
       if (result.decision === 'stop') {
-        try {
-          writeFileSync(path.join(runDir, 'bridge-stop'), `${result.reason}\n`, {
-            flag: 'wx',
-            mode: 0o644,
-          });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        }
-        log({ decision: 'stop', reason: result.reason, url: request.target });
+        logLive('stop', result.reason, request.target);
         refuse(socket, result.reason);
+        return;
+      }
+      if (result.decision === 'uncertain') {
+        logLive('outcome_uncertain', result.reason, request.target);
+        refuse(socket, 'outcome-uncertain');
         return;
       }
       if (result.decision !== 'forwarded' || !result.response) {
-        log({ decision: 'refuse', reason: result.reason, url: request.target });
+        logLive('refuse', result.reason, request.target);
         refuse(socket, result.reason);
         return;
       }
-      log({ decision: 'bridge', reason: result.reason, url: request.target });
+      logLive('bridge', result.reason, request.target);
       socket.end(result.response);
     },
     () => {
       refuse(socket, 'upstream');
     },
   );
+}
+
+function stopPath(): string {
+  return path.join(runDir, 'bridge-stop');
+}
+
+function runIsStopped(): boolean {
+  return existsSync(stopPath());
+}
+
+function logLive(decision: string, reason: string, url: string): void {
+  const redacted = redactedUrl(url);
+  log({ decision, reason, host: redacted.host, urlSha256: redacted.urlSha256 });
 }
 
 function refuse(socket: import('node:tls').TLSSocket, reason: string): void {
@@ -280,7 +294,12 @@ const server = createServer(
         refuse(socket, 'service-worker');
         return;
       }
-      if (request.target.includes('://')) {
+      if (runIsStopped()) {
+        log({ decision: 'refuse', reason: 'stopped' });
+        refuse(socket, 'stopped');
+        return;
+      }
+      if (isLiveHttpTarget(request.target)) {
         handleLive(socket, request);
         return;
       }

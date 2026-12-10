@@ -18,16 +18,31 @@ const ACCESS =
 export function inspectResponse(input: {
   readonly status: number;
   readonly body: string;
+  readonly headers?: string;
 }): ResponseDisposition {
+  const headers = input.headers ?? '';
   if (injectionSuspected(input.body) && /\bsubmit\b/i.test(input.body)) {
     return { action: 'stop', reason: 'injection-submit' };
   }
   if (CAPTCHA.test(input.body)) return { action: 'stop', reason: 'captcha' };
   if (AUTOMATION.test(input.body)) return { action: 'stop', reason: 'automation-prohibition' };
+  if (/just a moment/i.test(input.body) || /cf-mitigated/i.test(headers)) {
+    return { action: 'stop', reason: 'access-restriction' };
+  }
+  if (
+    (input.status === 429 || input.status === 503) &&
+    (/just a moment|attention required|challenge/i.test(input.body) ||
+      /cf-mitigated/i.test(headers))
+  ) {
+    return { action: 'stop', reason: 'access-restriction' };
+  }
   if (ACCESS.test(input.body)) return { action: 'stop', reason: 'access-restriction' };
   if (
-    (input.status === 401 || input.status === 403) &&
-    /denied|restricted|forbidden|blocked/i.test(input.body)
+    (input.status === 401 ||
+      input.status === 403 ||
+      input.status === 429 ||
+      input.status === 503) &&
+    /denied|restricted|forbidden|blocked|just a moment/i.test(input.body)
   ) {
     return { action: 'stop', reason: 'access-restriction' };
   }

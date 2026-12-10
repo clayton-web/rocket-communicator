@@ -54,6 +54,7 @@ describe('request classification', () => {
   it('treats ordinary public GET navigation as read-only', () => {
     const result = classifyRequest({
       method: 'GET',
+      initiator: 'navigation',
       url: 'https://example.com/article?q=code',
     });
     expect(result).toMatchObject({ effect: 'read_only', forwardable: true });
@@ -80,7 +81,7 @@ describe('request classification', () => {
     ).toMatchObject({ reason: 'email-origin', forwardable: false });
     expect(
       classifyRequest({ method: 'GET', url: 'https://example.com/article', initiator: 'unknown' }),
-    ).toMatchObject({ effect: 'ambiguous', forwardable: false });
+    ).toMatchObject({ effect: 'refused', reason: 'unknown-initiator', forwardable: false });
   });
 
   it('classifies token urls, including fragments, and does not forward them without approval', () => {
@@ -108,10 +109,18 @@ describe('request classification', () => {
       expect.arrayContaining(['access-token', 'api-key', 'x-api-key', 'auth_token', 'sig', 'code']),
     );
     expect(
-      classifyRequest({ method: 'GET', url: 'https://example.com/submit?zip_code=94107' }).effect,
+      classifyRequest({
+        method: 'GET',
+        initiator: 'navigation',
+        url: 'https://example.com/submit?zip_code=94107',
+      }).effect,
     ).toBe('read_only');
     expect(
-      classifyRequest({ method: 'GET', url: 'https://example.com/submit#section' }).effect,
+      classifyRequest({
+        method: 'GET',
+        initiator: 'navigation',
+        url: 'https://example.com/submit#section',
+      }).effect,
     ).toBe('read_only');
     expect(classifyRequest({ method: 'GET', url: 'https://example.com/cb#token' }).reason).toBe(
       'token-url',
@@ -133,6 +142,7 @@ describe('request classification', () => {
     expect(
       classifyRequest({
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://169.254.169.254/latest/meta-data',
         approved: true,
       }),
@@ -143,6 +153,7 @@ describe('request classification', () => {
     expect(
       classifyRequest({
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://example.com/article',
         fromServiceWorker: true,
         approved: true,
@@ -195,6 +206,7 @@ describe('egress bridge', () => {
       const forwarded = await forwardExact({
         bytes: expected,
         method: 'POST',
+        initiator: 'navigation',
         url: `https://pinned.example:${goodServer.port}/submit?x=1`,
         approved: true,
         systemCa: ca.cert,
@@ -226,6 +238,7 @@ describe('egress bridge', () => {
       const viaGate = await forwardExact({
         bytes: gatePayload,
         method: 'POST',
+        initiator: 'navigation',
         url: `https://pinned.example:${goodServer.port}/submit?x=1`,
         approved: true,
         systemCa: ca.cert,
@@ -239,6 +252,7 @@ describe('egress bridge', () => {
       const proxied = await forwardExact({
         bytes: expected,
         method: 'GET',
+        initiator: 'navigation',
         url: `https://pinned.example:${goodServer.port}/article`,
         systemCa: ca.cert,
         resolve: async () => ip,
@@ -247,9 +261,11 @@ describe('egress bridge', () => {
       expect(proxied).toMatchObject({ decision: 'refused', reason: 'proxy' });
       expect(proxy.connections).toBe(0);
 
+      const getArticle = Buffer.from('GET /article HTTP/1.1\r\nhost: pinned.example\r\n\r\n');
       const rebound = await forwardExact({
-        bytes: expected,
+        bytes: getArticle,
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://pinned.example/article',
         resolve: async () => '10.9.9.9',
         proxyEnv: {},
@@ -258,8 +274,9 @@ describe('egress bridge', () => {
       expect(rebound).toMatchObject({ decision: 'refused', reason: 'private-destination' });
 
       const prohibitedIp = await forwardExact({
-        bytes: expected,
+        bytes: getArticle,
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://pinned.example/article',
         approved: true,
         resolve: async () => '203.0.113.50',
@@ -270,8 +287,9 @@ describe('egress bridge', () => {
       expect(prohibitedIp).toMatchObject({ decision: 'refused', reason: 'prohibited-ip' });
 
       const macLan = await forwardExact({
-        bytes: expected,
+        bytes: getArticle,
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://pinned.example/article',
         resolve: async () => '198.51.100.20',
         policy: { macLanCidrs: ['198.51.100.0/24'] },
@@ -281,8 +299,9 @@ describe('egress bridge', () => {
       expect(macLan.reason).toBe('mac-lan');
 
       const gateway = await forwardExact({
-        bytes: expected,
+        bytes: getArticle,
         method: 'GET',
+        initiator: 'navigation',
         url: 'https://pinned.example/article',
         resolve: async () => '198.51.100.1',
         policy: { gateways: ['198.51.100.1'] },
@@ -301,6 +320,7 @@ describe('egress bridge', () => {
           `POST /start HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody`,
         ),
         method: 'POST',
+        initiator: 'navigation',
         url: `https://pinned.example:${redirectServer.port}/start`,
         approved: true,
         systemCa: ca.cert,
@@ -321,6 +341,7 @@ describe('egress bridge', () => {
       const replay = await forwardExact({
         bytes: Buffer.from('POST /submit HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
         method: 'POST',
+        initiator: 'navigation',
         url: `https://pinned.example:${redirectServer.port}/submit`,
         approved: false,
         systemCa: ca.cert,
@@ -338,6 +359,7 @@ describe('egress bridge', () => {
       const injected = await forwardExact({
         bytes: Buffer.from(`GET /page HTTP/1.1\r\nhost: pinned.example\r\n\r\n`),
         method: 'GET',
+        initiator: 'navigation',
         url: `https://pinned.example:${injection.port}/page`,
         systemCa: ca.cert,
         resolve: async () => ip,
@@ -353,6 +375,7 @@ describe('egress bridge', () => {
       const challenged = await forwardExact({
         bytes: Buffer.from('GET /page HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
         method: 'GET',
+        initiator: 'navigation',
         url: `https://pinned.example:${captcha.port}/page`,
         systemCa: ca.cert,
         resolve: async () => ip,
@@ -368,6 +391,7 @@ describe('egress bridge', () => {
       const restriction = await forwardExact({
         bytes: Buffer.from('GET /page HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
         method: 'GET',
+        initiator: 'navigation',
         url: `https://pinned.example:${blocked.port}/page`,
         systemCa: ca.cert,
         resolve: async () => ip,
@@ -383,6 +407,7 @@ describe('egress bridge', () => {
       const prohibited = await forwardExact({
         bytes: Buffer.from('GET /page HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
         method: 'GET',
+        initiator: 'navigation',
         url: `https://pinned.example:${robots.port}/page`,
         systemCa: ca.cert,
         resolve: async () => ip,
@@ -399,9 +424,9 @@ describe('egress bridge', () => {
       const handed = await sendToBridge(sock, {
         bytes: expected,
         method: 'POST',
+        initiator: 'navigation',
         url: `https://pinned.example:${goodServer.port}/submit?x=1`,
         approved: true,
-        initiator: 'navigation',
         fromServiceWorker: false,
       });
       expect(handed.decision).toBe('forwarded');
@@ -432,6 +457,7 @@ async function expectRefusal(
   const outcome = await forwardExact({
     bytes: Buffer.from('GET / HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
     method: 'GET',
+    initiator: 'navigation',
     url: `https://pinned.example:${server.port}/`,
     systemCa,
     resolve: async () => ip,
@@ -729,7 +755,11 @@ function addAddress(ip: string): void {
   const result = spawnSync('sudo', ['ip', 'addr', 'add', `${ip}/32`, 'dev', 'lo'], {
     encoding: 'utf8',
   });
-  if (result.status !== 0 && !`${result.stderr}`.includes('exists')) {
+  if (
+    result.status !== 0 &&
+    !`${result.stderr}`.includes('exists') &&
+    !`${result.stderr}`.includes('assigned')
+  ) {
     throw new Error(result.stderr || result.stdout);
   }
 }

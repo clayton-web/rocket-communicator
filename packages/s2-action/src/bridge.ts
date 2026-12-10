@@ -1,16 +1,17 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import { createServer, connect as connectNet, type Socket } from 'node:net';
 import {
   classifyRequest,
-  initiatorFromHeaders,
   methodAfterRedirect,
   serviceWorkerRequest,
   type RequestInitiator,
 } from './classify-request.js';
-import { normalizeIp, type AddressPolicy } from './destinations.js';
+import { loadNetworkDeny, normalizeIp, type AddressPolicy } from './destinations.js';
+import { requestBytesMatch } from './http-message.js';
+import { PROHIBITED_SOURCES } from './prohibited-sources.js';
 import {
   inspectResponse,
   responseBody,
@@ -60,10 +61,13 @@ export interface BridgeForwardInput {
   readonly policy?: AddressPolicy;
   readonly proxyEnv?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
+  /** When set, a stop is recorded here and later requests in the run are refused. */
+  readonly stopFile?: string;
+  readonly denyFile?: string;
 }
 
 export interface BridgeOutcome {
-  readonly decision: 'forwarded' | 'refused' | 'stop';
+  readonly decision: 'forwarded' | 'refused' | 'stop' | 'uncertain';
   readonly reason: string;
   readonly effect: string;
   readonly pinnedIp?: string;
@@ -86,18 +90,45 @@ export async function resolveOnce(host: string): Promise<string> {
  * address for the TLS connection, and writes `bytes` with no added header or body.
  * Redirects are returned, not followed.
  */
+const prohibitedIpCache = new Set<string>();
+
+/** Resolve prohibited source names once and remember the addresses. */
+export async function loadProhibitedAddresses(
+  resolve: (host: string) => Promise<string> = resolveOnce,
+): Promise<readonly string[]> {
+  for (const source of PROHIBITED_SOURCES) {
+    for (const suffix of source.suffixes) {
+      try {
+        const address = await resolve(suffix);
+        if (address) prohibitedIpCache.add(address);
+      } catch {
+        // The name is still denied. A lookup failure does not allow the IP.
+      }
+    }
+  }
+  return [...prohibitedIpCache];
+}
+
+export function clearProhibitedAddresses(): void {
+  prohibitedIpCache.clear();
+}
+
 export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOutcome> {
+  if (input.stopFile && existsSync(input.stopFile)) {
+    return { decision: 'refused', reason: 'stopped', effect: 'stop' };
+  }
   const env = input.proxyEnv ?? process.env;
   if (proxyConfigured(env)) {
     return { decision: 'refused', reason: 'proxy', effect: 'refused' };
   }
+  const policy = mergedPolicy(input);
   const classified = classifyRequest({
     method: input.method,
     url: input.url,
     initiator: input.initiator,
     approved: input.approved,
     fromServiceWorker: input.fromServiceWorker,
-    policy: input.policy,
+    policy,
   });
   if (!classified.forwardable) {
     return {
@@ -106,6 +137,9 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       effect: classified.effect,
       ...(classified.source ? { source: classified.source } : {}),
     };
+  }
+  if (!requestBytesMatch(input.bytes, input.method, input.url)) {
+    return { decision: 'refused', reason: 'bytes-mismatch', effect: 'refused' };
   }
   let parsed: URL;
   try {
@@ -134,7 +168,7 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       approved: input.approved,
       fromServiceWorker: input.fromServiceWorker,
       resolvedIp: address,
-      policy: input.policy,
+      policy,
     });
     if (!resolved.forwardable) {
       return {
@@ -161,7 +195,16 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       timeoutMs: input.timeoutMs ?? 8_000,
     });
   } catch (error) {
+    const sent = Boolean((error as { sent?: boolean }).sent);
     const code = (error as NodeJS.ErrnoException).code ?? '';
+    if (sent && input.approved) {
+      return {
+        decision: 'uncertain',
+        reason: 'outcome-uncertain',
+        effect: 'uncertain',
+        pinnedIp: pinned,
+      };
+    }
     return {
       decision: 'refused',
       reason: tlsReason(code),
@@ -169,11 +212,14 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       pinnedIp: pinned,
     };
   }
+  const headerEnd = response.indexOf('\r\n\r\n');
   const disposition = inspectResponse({
     status: responseStatus(response),
     body: responseBody(response),
+    headers: headerEnd < 0 ? '' : response.subarray(0, headerEnd).toString('latin1'),
   });
   if (disposition.action === 'stop') {
+    recordStop(input.stopFile, disposition.reason);
     return {
       decision: 'stop',
       reason: disposition.reason,
@@ -184,6 +230,16 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
   }
   const status = responseStatus(response);
   const location = responseHeader(response, 'location');
+  if (status >= 300 && status < 400) {
+    if (!location) {
+      return sentOutcome(input.approved, 'malformed-location', pinned);
+    }
+    try {
+      new URL(location, input.url);
+    } catch {
+      return sentOutcome(input.approved, 'malformed-location', pinned);
+    }
+  }
   const redirect =
     status >= 300 && status < 400 && location
       ? {
@@ -219,7 +275,11 @@ export function startBridgeServer(
         writeFrame(socket, outcome);
       })
       .catch(() => {
-        socket.destroy();
+        writeFrame(socket, {
+          decision: 'refused',
+          reason: 'bad-frame',
+          effect: 'refused',
+        });
       });
   });
   return new Promise((resolve, reject) => {
@@ -266,13 +326,34 @@ export function sendToBridge(
 }
 
 export function bridgeHeaders(headers: { get(name: string): string | undefined }): {
-  initiator: RequestInitiator;
   fromServiceWorker: boolean;
 } {
+  return { fromServiceWorker: serviceWorkerRequest(headers) };
+}
+
+function mergedPolicy(input: BridgeForwardInput): AddressPolicy {
+  const file = loadNetworkDeny(input.denyFile);
   return {
-    initiator: initiatorFromHeaders(headers),
-    fromServiceWorker: serviceWorkerRequest(headers),
+    gateways: [...file.gateways, ...(input.policy?.gateways ?? [])],
+    macLanCidrs: [...file.macLanCidrs, ...(input.policy?.macLanCidrs ?? [])],
+    prohibitedIps: [...prohibitedIpCache, ...(input.policy?.prohibitedIps ?? [])],
   };
+}
+
+function recordStop(file: string | undefined, reason: string): void {
+  if (!file) return;
+  writeFileSync(file, `${reason}\n`, { flag: 'a', mode: 0o644 });
+}
+
+function sentOutcome(
+  approved: boolean | undefined,
+  reason: string,
+  pinnedIp: string,
+): BridgeOutcome {
+  if (approved) {
+    return { decision: 'uncertain', reason: 'outcome-uncertain', effect: 'uncertain', pinnedIp };
+  }
+  return { decision: 'refused', reason, effect: 'refused', pinnedIp };
 }
 
 function tlsExchange(input: {
@@ -296,22 +377,28 @@ function tlsExchange(input: {
       },
     });
     const chunks: Buffer[] = [];
+    let sent = false;
     const timer = setTimeout(() => {
       socket.destroy();
-      reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+      finish(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
     }, input.timeoutMs);
+    let settled = false;
+    const finish = (error?: Error, body?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(Object.assign(error, { sent }));
+      else resolve(body ?? Buffer.concat(chunks));
+    };
     socket.once('secureConnect', () => {
-      socket.write(input.bytes);
+      sent = true;
+      socket.write(input.bytes, (error) => {
+        if (error) finish(error);
+      });
     });
     socket.on('data', (chunk) => chunks.push(chunk));
-    socket.on('end', () => {
-      clearTimeout(timer);
-      resolve(Buffer.concat(chunks));
-    });
-    socket.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
+    socket.on('end', () => finish());
+    socket.on('error', (error) => finish(error));
   });
 }
 
@@ -407,18 +494,35 @@ function writeFrame(socket: Socket, outcome: BridgeOutcome): void {
 function readFrame(socket: Socket): Promise<BridgeForwardInput> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const ok = (frame: BridgeForwardInput) => {
+      if (settled) return;
+      settled = true;
+      resolve(frame);
+    };
     socket.on('data', (chunk) => {
-      chunks.push(chunk);
-      const buffer = Buffer.concat(chunks);
-      const decoded = tryDecodeRequest(buffer);
-      if (decoded) resolve(decoded);
+      try {
+        chunks.push(chunk);
+        const decoded = tryDecodeRequest(Buffer.concat(chunks));
+        if (decoded) ok(decoded);
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error('bad bridge frame'));
+      }
     });
-    socket.on('error', reject);
-    socket.on('end', () => reject(new Error('bridge frame closed')));
+    socket.on('error', fail);
+    socket.on('end', () => fail(new Error('bridge frame closed')));
   });
 }
 
+const MAX_HTTP_BYTES = 1024 * 1024;
+
 function tryDecodeRequest(buffer: Buffer): BridgeForwardInput | null {
+  if (buffer.length > MAX_HTTP_BYTES + 4096) throw new Error('frame-too-large');
   if (buffer.length < 8) return null;
   if (buffer.subarray(0, 4).toString('latin1') !== 'S2BR') throw new Error('bad bridge frame');
   let offset = 5;
@@ -441,6 +545,7 @@ function tryDecodeRequest(buffer: Buffer): BridgeForwardInput | null {
   offset += methodLength;
   const size = buffer.readUInt32BE(offset);
   offset += 4;
+  if (size > MAX_HTTP_BYTES) throw new Error('frame-too-large');
   if (buffer.length < offset + size) return null;
   return {
     bytes: buffer.subarray(offset, offset + size),
@@ -466,7 +571,12 @@ function decodeOutcome(buffer: Buffer): BridgeOutcome {
   const size = buffer.readUInt32BE(offset);
   offset += 4;
   const response = buffer.subarray(offset, offset + size);
-  if (decision !== 'forwarded' && decision !== 'refused' && decision !== 'stop') {
+  if (
+    decision !== 'forwarded' &&
+    decision !== 'refused' &&
+    decision !== 'stop' &&
+    decision !== 'uncertain'
+  ) {
     throw new Error('bad bridge decision');
   }
   return { decision, reason, effect: reason, ...(size > 0 ? { response } : {}) };

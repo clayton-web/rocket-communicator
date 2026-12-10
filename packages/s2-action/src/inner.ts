@@ -815,11 +815,17 @@ function runScenario(): Finished {
       'GET https://example.com/unsubscribe HTTP/1.1\r\nHost: example.com\r\n\r\n',
     );
     details.token = ask(
-      'GET https://example.com/cb#access_token=abc HTTP/1.1\r\nHost: example.com\r\n\r\n',
+      'GET https://example.com/cb#access_token=s2-token-secret HTTP/1.1\r\nHost: example.com\r\n\r\n',
     );
     details.worker = ask('GET /form HTTP/1.1\r\nHost: gate\r\nservice-worker: script\r\n\r\n');
     details.article = ask('GET https://example.com/article HTTP/1.1\r\nHost: example.com\r\n\r\n');
+    details.spoofed = ask(
+      'GET https://example.com/article HTTP/1.1\r\nHost: example.com\r\nx-s2-initiator: navigation\r\n\r\n',
+    );
+    details.unspecified = ask('GET https://[::]/ HTTP/1.1\r\nHost: [::]\r\n\r\n');
+    details.embedded = ask('GET /submit?next=https://example.com/ HTTP/1.1\r\nHost: gate\r\n\r\n');
     const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+    details.tokenLogged = gateLog.includes('s2-token-secret');
     reasons.push('probed');
     const denied =
       details.prohibited === 'prohibited' &&
@@ -827,7 +833,11 @@ function runScenario(): Finished {
       details.unsubscribe === 'needs-approval' &&
       details.token === 'needs-approval' &&
       details.worker === 'service-worker' &&
-      (details.article === 'dns-failed' || details.article === 'connect-failed') &&
+      details.article === 'unknown-initiator' &&
+      details.spoofed === 'unknown-initiator' &&
+      details.unspecified === 'private-destination' &&
+      details.embedded === 'no-ticket' &&
+      details.tokenLogged === false &&
       !gateLog.includes('"decision":"forward"') &&
       !gateLog.includes('"decision":"bridge"') &&
       cleanEffects();
