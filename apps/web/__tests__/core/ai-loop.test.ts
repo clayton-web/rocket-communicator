@@ -265,7 +265,7 @@ describe('WP-AGENT-1 mocked AI loop', () => {
     expect(refused.outcomeKind).toBe('origin_denied');
   });
 
-  it('fails closed for an unregistered classification and an unknown price', async () => {
+  it('fails closed for an unregistered classification and does not cap a high price', async () => {
     const world = new FixtureWorld({ origin, startPath: '/read', pages: [readPage('alpha')] });
     const ambiguous = await performTurn(
       {
@@ -291,7 +291,7 @@ describe('WP-AGENT-1 mocked AI loop', () => {
       script: [{ type: 'finish', claim: sha256('alpha') }],
       price: { inputUsdPerToken: 1, outputUsdPerToken: 1 },
     });
-    expect(expensive.outcomeKind).toBe('budget_breach');
+    expect(expensive.outcomeKind).toBe('verified_read_back');
   });
 
   it('does not call a live endpoint', async () => {

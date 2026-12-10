@@ -154,7 +154,7 @@ describe('action cycle', () => {
     expect(result.reasons).toContain('local-zero-budget');
   });
 
-  it('refuses a zero cost that would exceed the existing task ceiling', async () => {
+  it('refuses a zero cost when a task ceiling is configured', async () => {
     const result = await run('spend-ceiling');
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);

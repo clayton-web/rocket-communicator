@@ -17,6 +17,7 @@ export { matchEffects, type EffectRecord, type GateRecord } from './verify-effec
 export { screenUntrusted } from './record.js';
 export { writeStop, stopFile } from './stop.js';
 export { launchScenario, type LaunchResult } from './launch.js';
+export { materializeSlotWorkspace } from './slot-workspace.js';
 export {
   classifyRequest,
   isCredentialParam,

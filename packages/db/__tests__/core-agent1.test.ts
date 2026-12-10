@@ -241,4 +241,63 @@ describe('WP-AGENT-1 approval and spend on PGlite', () => {
       await db.close();
     }
   });
+
+  it('reserves past the old ceilings unless a limit is configured', async () => {
+    const db = await createTestDatabase();
+    try {
+      const request = await createCoreRequest(db.prisma, {
+        organizationId: 'org-limits',
+        actorId: 'owner-a',
+        source: 'owner',
+        derivedDescription: 'synthetic-ai-browse v1; objective limits',
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: 'limits',
+      });
+      const execution = await createCoreExecution(db.prisma, {
+        requestId: request.record.id,
+        organizationId: 'org-limits',
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      const open = await reserveCoreSpend(db.prisma, {
+        organizationId: 'org-limits',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 40,
+        pricingVersion: 's1-mock',
+      });
+      expect(open.outcome).toBe('reserved');
+      const capped = await reserveCoreSpend(db.prisma, {
+        organizationId: 'org-limits',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 2,
+        callClass: 'retry',
+        reservationUsd: 0.2,
+        pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
+      });
+      expect(capped).toMatchObject({ outcome: 'refused', reason: 'task' });
+      const unset = await reserveCoreSpend(db.prisma, {
+        organizationId: 'org-limits',
+        requestId: request.record.id,
+        executionId: execution.id,
+        callSequence: 3,
+        callClass: 'replan',
+        reservationUsd: 0.2,
+        pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: null, monthLimitUsd: null },
+      });
+      expect(unset.outcome).toBe('reserved');
+    } finally {
+      await db.close();
+    }
+  });
 });

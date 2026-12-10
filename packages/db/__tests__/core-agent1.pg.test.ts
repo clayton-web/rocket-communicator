@@ -128,6 +128,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'planning',
         reservationUsd: 0.3,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
       reserveCoreSpend(right, {
         organizationId: `org-b-${stamp}`,
@@ -137,6 +138,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'planning',
         reservationUsd: 0.3,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
     ]);
     const outcomes = [first.outcome, second.outcome].sort();
@@ -178,6 +180,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'planning',
         reservationUsd: 0.4,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
       reserveCoreSpend(other, {
         organizationId: 'org-task',
@@ -187,6 +190,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'retry',
         reservationUsd: 0.4,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
     ]);
     expect([first.outcome, second.outcome].sort()).toEqual(['refused', 'reserved']);
@@ -249,6 +253,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'planning',
         reservationUsd: 0.3,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
       reserveCoreSpend(other, {
         organizationId: org,
@@ -258,6 +263,7 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
         callClass: 'planning',
         reservationUsd: 0.3,
         pricingVersion: 's1-mock',
+        limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
       }),
     ]);
     expect([first.outcome, second.outcome].sort()).toEqual(['refused', 'reserved']);

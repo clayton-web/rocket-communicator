@@ -72,6 +72,8 @@ let playwrightDir = '';
 let chromeExecutable = '';
 let chromeDir = '';
 let taskUsd = '0';
+let taskLimitUsd = '';
+let monthLimitUsd = '';
 let proof: {
   sockPath: string;
   markerPath: string;
@@ -203,6 +205,8 @@ function role(name: string, uid: number, id = ''): RoleResult {
         S2_TASK_USD: taskUsd,
         S2_ORG_USD: '0',
         S2_GLOBAL_USD: '0',
+        S2_TASK_LIMIT_USD: taskLimitUsd,
+        S2_MONTH_LIMIT_USD: monthLimitUsd,
       }),
     },
   );
@@ -1002,7 +1006,11 @@ function runScenario(): Finished {
       ok: approved.decision === 'issued' && forced.reason === 'cancelled' && cleanEffects(),
     };
   }
-  if (scenario === 'spend-ceiling') taskUsd = '0.6';
+  if (scenario === 'spend-ceiling') {
+    taskUsd = '0.6';
+    taskLimitUsd = '0.5';
+    monthLimitUsd = '50';
+  }
   const approved = issue();
   reasons.push(approved.reason ?? approved.decision);
   if (approved.decision !== 'issued') {
