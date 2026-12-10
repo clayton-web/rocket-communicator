@@ -16,7 +16,7 @@ import { ACTION_TTL_MS, isActionId, OWNER_UID } from './ids.js';
 import { evaluateOwnerApproval } from './owner-approval.js';
 import { replayFileName } from './owner-signature.js';
 import { approvalPayload, signApproval } from './owner-crypto.js';
-import { assertS2Budget, assertS2Spend } from './spend-guard.js';
+import { assertS2Budget, assertS2Spend, spendLimitsFromValues } from './spend-guard.js';
 
 interface SignRequest {
   id: string;
@@ -163,80 +163,77 @@ if (role === 'owner') {
       deny(decision.reason);
     } else {
       const claims = decision.claims;
-      const taskLimit = process.env.S2_TASK_LIMIT_USD;
-      const monthLimit = process.env.S2_MONTH_LIMIT_USD;
-      const limits =
-        (taskLimit === undefined || taskLimit === '') &&
-        (monthLimit === undefined || monthLimit === '')
-          ? undefined
-          : {
-              taskLimitUsd: taskLimit === undefined || taskLimit === '' ? null : Number(taskLimit),
-              monthLimitUsd:
-                monthLimit === undefined || monthLimit === '' ? null : Number(monthLimit),
-            };
-      const spend = assertS2Spend({
-        cost: claims.cost,
-        taskUsd: Number(process.env.S2_TASK_USD ?? '0'),
-        organizationMonthUsd: Number(process.env.S2_ORG_USD ?? '0'),
-        globalMonthUsd: Number(process.env.S2_GLOBAL_USD ?? '0'),
-        limits,
-      });
-      const budget = assertS2Budget({
-        steps: 1,
-        aiTokens: 0,
-        durationMs: 1,
-        retries: 0,
-        estimatedCostUsd: 0,
-      });
-      if (!spend.ok) {
-        deny(spend.reason);
-      } else if (!budget.ok) {
-        deny(budget.reason);
+      const configured = spendLimitsFromValues(
+        process.env.S2_TASK_LIMIT_USD,
+        process.env.S2_MONTH_LIMIT_USD,
+      );
+      if (!configured.ok) {
+        deny(configured.reason);
       } else {
-        const issuedName = replayFileName(claims.id, claims.approvalNonce);
-        if (!issuedName) {
-          deny('bad-signature');
+        const spend = assertS2Spend({
+          cost: claims.cost,
+          taskUsd: Number(process.env.S2_TASK_USD ?? '0'),
+          organizationMonthUsd: Number(process.env.S2_ORG_USD ?? '0'),
+          globalMonthUsd: Number(process.env.S2_GLOBAL_USD ?? '0'),
+          limits: configured.limits,
+        });
+        const budget = assertS2Budget({
+          steps: 1,
+          aiTokens: 0,
+          durationMs: 1,
+          retries: 0,
+          estimatedCostUsd: 0,
+        });
+        if (!spend.ok) {
+          deny(spend.reason);
+        } else if (!budget.ok) {
+          deny(budget.reason);
         } else {
-          const issuedPath = path.join(runDir, 'issued', issuedName);
-          try {
-            writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
-              flag: 'wx',
-              mode: 0o644,
-            });
-            chmodSync(issuedPath, 0o644);
-          } catch (error) {
-            deny(
-              (error as NodeJS.ErrnoException).code === 'EEXIST'
-                ? 'already-issued'
-                : 'issue-failed',
-            );
-            process.exit(0);
-          }
-          try {
-            writeFileSync(
-              path.join(runDir, 'control', `issue-${claims.id}`),
-              JSON.stringify({
-                id: claims.id,
-                digest: claims.digest,
-                expiresAt: claims.expiresAt,
-                cost: claims.cost,
-              }),
-              { flag: 'wx', mode: 0o660 },
-            );
-          } catch (error) {
+          const issuedName = replayFileName(claims.id, claims.approvalNonce);
+          if (!issuedName) {
+            deny('bad-signature');
+          } else {
+            const issuedPath = path.join(runDir, 'issued', issuedName);
             try {
-              unlinkSync(issuedPath);
-            } catch {
-              // The ticket file must not outlive a denied issue.
+              writeFileSync(issuedPath, JSON.stringify({ id: claims.id, digest: claims.digest }), {
+                flag: 'wx',
+                mode: 0o644,
+              });
+              chmodSync(issuedPath, 0o644);
+            } catch (error) {
+              deny(
+                (error as NodeJS.ErrnoException).code === 'EEXIST'
+                  ? 'already-issued'
+                  : 'issue-failed',
+              );
+              process.exit(0);
             }
-            deny(
-              (error as NodeJS.ErrnoException).code === 'EEXIST'
-                ? 'already-issued'
-                : 'issue-failed',
-            );
-            process.exit(0);
+            try {
+              writeFileSync(
+                path.join(runDir, 'control', `issue-${claims.id}`),
+                JSON.stringify({
+                  id: claims.id,
+                  digest: claims.digest,
+                  expiresAt: claims.expiresAt,
+                  cost: claims.cost,
+                }),
+                { flag: 'wx', mode: 0o660 },
+              );
+            } catch (error) {
+              try {
+                unlinkSync(issuedPath);
+              } catch {
+                // The ticket file must not outlive a denied issue.
+              }
+              deny(
+                (error as NodeJS.ErrnoException).code === 'EEXIST'
+                  ? 'already-issued'
+                  : 'issue-failed',
+              );
+              process.exit(0);
+            }
+            emit({ decision: 'issued', reason: 'ok', id: claims.id, digest: claims.digest });
           }
-          emit({ decision: 'issued', reason: 'ok', id: claims.id, digest: claims.digest });
         }
       }
     }

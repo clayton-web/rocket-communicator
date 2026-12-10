@@ -53,8 +53,15 @@ export async function getExecutionLiveness(db: DbClient, workerId: string) {
   return db.executionHostLiveness.findUnique({ where: { workerId } });
 }
 
-/** Insert or replace one task run. An interrupted row is not moved back to running here. */
+/**
+ * Insert or replace one task run.
+ * An interrupted row stays interrupted. A later upsert cannot move it back to running.
+ */
 export async function upsertExecutionTaskRun(db: DbClient, input: ExecutionTaskRunInput) {
+  const existing = await db.executionTaskRun.findUnique({ where: { id: input.id } });
+  if (existing?.status === 'interrupted' && input.status !== 'interrupted') {
+    return existing;
+  }
   return db.executionTaskRun.upsert({
     where: { id: input.id },
     create: { ...input },

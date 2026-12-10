@@ -28,7 +28,7 @@ import {
   type SpendLedgerRow,
   type SpendQuestion,
 } from './spend-query.js';
-import { withinSpendLimits, type SpendLimitConfig } from './spend.js';
+import { utcMonthWindow, withinSpendLimits, type SpendLimitConfig } from './spend.js';
 
 export const DEFAULT_EXECUTION_SLOTS = 2;
 export const LIVENESS_INTERVAL_MS = 30_000;
@@ -41,7 +41,8 @@ export const PHONE_OFFLINE = 'Execution computer is off';
 export const PHONE_UNKNOWN = "Execution computer not responding — will start when it's back";
 export const PROVIDER_BILLING_LIMIT = 'provider billing limit reached';
 
-const TASK_ID = /^[A-Za-z0-9_.:~-]{1,80}$/;
+/** Matches execution_task_run.task_id, which is varchar(64). */
+const TASK_ID = /^[A-Za-z0-9_.:~-]{1,64}$/;
 const DEFAULT_RESERVATION_NANO = 1_000_000;
 
 export function parseSlotCount(
@@ -427,6 +428,7 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
   function interruptRunning(reason: string): void {
     for (const task of tasks.values()) {
       if (task.status !== 'running' && task.status !== 'awaiting_approval') continue;
+      releaseTaskCommitment(task);
       finish(task, 'interrupted', reason);
     }
   }
@@ -484,7 +486,12 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
     nowMs: number,
     durationMs: number,
   ): MutableLedgerRow | 'refused' {
-    const month = countedNano((row) => row.recordedAtMs <= nowMs);
+    const monthWindow = utcMonthWindow(new Date(nowMs));
+    const monthStart = monthWindow.start.getTime();
+    const monthEnd = monthWindow.end.getTime();
+    const month = countedNano(
+      (row) => row.recordedAtMs >= monthStart && row.recordedAtMs < monthEnd,
+    );
     const taskSpent = countedNano((row) => row.taskId === task.id);
     const decision = withinSpendLimits({
       taskUsd: nanoToUsd(taskSpent),
@@ -535,11 +542,31 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
     setState(row, 'settled');
   }
 
+  function liveHolder(key: string): string | null {
+    const owner = holders.get(key);
+    if (!owner) return null;
+    const held = tasks.get(owner);
+    if (!held) return null;
+    if (held.status !== 'running' && held.status !== 'awaiting_approval') return null;
+    return owner;
+  }
+
+  /** Drop in-memory holds. The durable status stays whatever the port already recorded. */
+  function releaseTaskCommitment(task: TaskState): void {
+    for (const row of ledger) {
+      if (row.taskId === task.id && row.state === 'outstanding') setState(row, 'uncertain');
+    }
+    for (const key of task.heldKeys) {
+      if (holders.get(key) === task.id) holders.delete(key);
+    }
+    task.heldKeys = [];
+  }
+
   function applyConsequential(task: TaskState, turn: ScriptedTurn): 'wait' | 'stop' | 'go' {
     const effect = turn.consequential;
     if (!effect) return 'go';
     const existing = port.lookup(effect.key);
-    const owner = holders.get(effect.key) ?? null;
+    const owner = liveHolder(effect.key);
     if (existing === 'outcome_uncertain') {
       task.cursor += 1;
       finish(task, 'failed', 'uncertain_open');
@@ -551,6 +578,11 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       return 'stop';
     }
     if (existing === 'dispatched' && owner !== null && owner !== task.id) return 'wait';
+    if (existing === 'dispatched' && owner === null) {
+      task.cursor += 1;
+      finish(task, 'failed', 'dispatched_unresolved');
+      return 'stop';
+    }
     if (existing !== 'dispatched') {
       const noted = port.recordDispatch(effect.key);
       if (!noted.ok) {
@@ -752,10 +784,12 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
       if (task.status === 'queued') {
         const index = queue.indexOf(taskId);
         if (index >= 0) queue.splice(index, 1);
+        releaseTaskCommitment(task);
         finish(task, 'cancelled', 'cancelled');
         return { ok: true, status: task.status };
       }
       if (task.status === 'running' || task.status === 'awaiting_approval') {
+        releaseTaskCommitment(task);
         finish(task, 'cancelled', 'cancelled');
         return { ok: true, status: task.status };
       }
@@ -773,6 +807,7 @@ export function createExecutionCoordinator(options: ExecutionCoordinatorOptions 
             const index = queue.indexOf(task.id);
             if (index >= 0) queue.splice(index, 1);
           }
+          releaseTaskCommitment(task);
           finish(task, 'cancelled', 'stop_everything');
           cancelled.push(task.id);
         }

@@ -108,6 +108,20 @@ describe('execution slots', () => {
     expect(worker.slots()[0]?.taskId).toBeNull();
     expect(worker.slots()[0]?.profileDir).toBeNull();
     expect(worker.permanentSubAgents()).toEqual([]);
+    expect(
+      createExecutionCoordinator().submit({
+        id: 'a'.repeat(64),
+        capability: 'R1',
+        turns: [turn(1)],
+      }).ok,
+    ).toBe(true);
+    expect(
+      createExecutionCoordinator().submit({
+        id: 'b'.repeat(65),
+        capability: 'R1',
+        turns: [turn(1)],
+      }),
+    ).toEqual({ ok: false, reason: 'task' });
   });
 
   it('cancels one task and leaves the other slot running', () => {
@@ -161,6 +175,108 @@ describe('execution slots', () => {
     expect(blocked.task('again')).toMatchObject({ status: 'failed', stopReason: 'uncertain_open' });
     expect(blocked.dispatches()).toEqual([]);
     expect(port.lookup('reply-1')).toBe('outcome_uncertain');
+  });
+
+  it('blocks a dispatched key that has no live holder', () => {
+    const usage = {
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      outputTokens: 1,
+      source: 'provider' as const,
+    };
+    const port = createMemoryConsequentialPort();
+    const abandoned = createExecutionCoordinator({ slots: 1, consequential: port });
+    abandoned.submit({
+      id: 'a',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: 'K' }, holdOutstanding: true, usage })],
+    });
+    abandoned.step(0);
+    expect(port.lookup('K')).toBe('dispatched');
+
+    const fresh = createExecutionCoordinator({ slots: 1, consequential: port });
+    fresh.submit({
+      id: 'b',
+      capability: 'C1',
+      turns: [turn(2, { consequential: { key: 'K', outcome: 'completed_verified' } })],
+    });
+    fresh.run(0);
+    expect(fresh.task('b')).toMatchObject({
+      status: 'failed',
+      stopReason: 'dispatched_unresolved',
+    });
+    expect(fresh.dispatches()).toEqual([]);
+    expect(port.lookup('K')).toBe('dispatched');
+
+    const worker = createExecutionCoordinator({ slots: 2, consequential: port });
+    worker.submit({
+      id: 'job',
+      capability: 'C1',
+      turns: [
+        turn(3, { consequential: { key: 'restart-key' }, holdOutstanding: true, usage }),
+        turn(4, { consequential: { key: 'restart-key', outcome: 'completed_verified' } }),
+      ],
+    });
+    worker.step(0);
+    const committed = worker.countedNano();
+    worker.step(LIVENESS_STALE_MS + 1);
+    expect(worker.task('job')).toMatchObject({ status: 'interrupted', stopReason: 'host_lost' });
+    expect(port.lookup('restart-key')).toBe('dispatched');
+    expect(worker.ledger().find((row) => row.taskId === 'job')?.state).toBe('uncertain');
+    expect(worker.countedNano()).toBe(committed);
+    expect(worker.restart('job')).toEqual({ ok: true, taskId: 'job~restart' });
+    worker.step(LIVENESS_STALE_MS + 1);
+    expect(worker.task('job~restart')).toMatchObject({
+      status: 'failed',
+      stopReason: 'dispatched_unresolved',
+    });
+    expect(port.lookup('restart-key')).toBe('dispatched');
+  });
+
+  it('releases a hold on cancel and stop so a peer does not wait forever', () => {
+    const usage = {
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      outputTokens: 1,
+      source: 'provider' as const,
+    };
+    const port = createMemoryConsequentialPort();
+    const worker = createExecutionCoordinator({ slots: 2, consequential: port });
+    worker.submit({
+      id: 'holder',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: 'shared' }, holdOutstanding: true, usage }), turn(2)],
+    });
+    worker.submit({
+      id: 'peer',
+      capability: 'C1',
+      turns: [turn(3, { consequential: { key: 'shared', outcome: 'completed_verified' } })],
+    });
+    worker.step(0);
+    const committed = worker.countedNano();
+    expect(worker.task('peer')?.cursor).toBe(0);
+    worker.cancel('holder');
+    expect(port.lookup('shared')).toBe('dispatched');
+    expect(worker.ledger().find((row) => row.taskId === 'holder')?.state).toBe('uncertain');
+    expect(worker.countedNano()).toBe(committed);
+    worker.step(1);
+    expect(worker.task('peer')).toMatchObject({
+      status: 'failed',
+      stopReason: 'dispatched_unresolved',
+    });
+    expect(worker.slots().every((slot) => slot.taskId === null)).toBe(true);
+
+    const stopped = createExecutionCoordinator({ slots: 1, consequential: port });
+    stopped.submit({
+      id: 'open',
+      capability: 'C2',
+      turns: [turn(4, { consequential: { key: 'form' }, holdOutstanding: true, usage }), turn(5)],
+    });
+    stopped.step(0);
+    stopped.stopEverything(10);
+    expect(stopped.task('open')?.status).toBe('cancelled');
+    expect(port.lookup('form')).toBe('dispatched');
+    expect(stopped.ledger().find((row) => row.taskId === 'open')?.state).toBe('uncertain');
   });
 
   it('keeps dispatched, verified, and uncertain outcomes through cancel and stop', () => {
@@ -568,6 +684,37 @@ describe('accounting', () => {
     });
     again.run(0);
     expect(again.task('again')?.status).toBe('completed');
+
+    const limits = { taskLimitUsd: null, monthLimitUsd: 0.01 };
+    const dated = createExecutionCoordinator({ slots: 1, limits });
+    const priced = {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 100_000,
+      source: 'provider' as const,
+    };
+    dated.submit({
+      id: 'november',
+      capability: 'R1',
+      reservationNano: 1_000,
+      turns: [turn(1, { usage: priced })],
+    });
+    dated.run(Date.UTC(2026, 10, 15, 12));
+    expect(dated.task('november')?.status).toBe('completed');
+    dated.submit({
+      id: 'december',
+      capability: 'R1',
+      reservationNano: 1_000,
+      turns: [
+        turn(2, {
+          usage: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 0, source: 'provider' },
+        }),
+      ],
+    });
+    const december = Date.UTC(2026, 11, 15, 12);
+    dated.pulse(december);
+    dated.run(december);
+    expect(dated.task('december')?.status).toBe('completed');
   });
 
   it('answers spend questions with the same numbers as the SQL projection', () => {

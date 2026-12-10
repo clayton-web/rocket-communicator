@@ -70,6 +70,24 @@ describe('execution host liveness', () => {
         restartedFrom: 'run-1',
         updatedAt: secondAt,
       });
+      const overwritten = await upsertExecutionTaskRun(db.prisma, {
+        id: 'run-1',
+        workerId: 'host-1',
+        taskId: 'job',
+        slotIndex: 0,
+        status: 'running',
+        capabilityId: 'R2',
+        provider: 'openai',
+        modelId: 'gpt-6.2-sol',
+        profileDir: '/rocket/exec/slot-0/task-job/profile',
+        runDir: '/rocket/exec/slot-0/task-job/run',
+        uidStart: 100_001,
+        uidCount: 16,
+        stopReason: null,
+        restartedFrom: null,
+        updatedAt: secondAt,
+      });
+      expect(overwritten.status).toBe('interrupted');
       const interrupted = await getExecutionTaskRun(db.prisma, 'run-1');
       expect(interrupted?.status).toBe('interrupted');
       expect(interrupted?.profileDir).not.toBe(

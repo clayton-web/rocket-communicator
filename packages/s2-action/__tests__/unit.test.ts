@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { actionDigest } from '../src/binding.js';
 import { isOriginFormTarget, tryParseRequest } from '../src/http-message.js';
 import { screenUntrusted } from '../src/record.js';
-import { assertS2Spend } from '../src/spend-guard.js';
+import { assertS2Spend, spendLimitsFromValues } from '../src/spend-guard.js';
 import { classifyWritePath, parseMountinfo } from '../src/shadow-path.js';
 import { applyControls, decide, type Ticket } from '../src/tickets.js';
 import { matchEffects } from '../src/verify-effects.js';
@@ -200,6 +200,16 @@ describe('spend guard', () => {
         limits: { taskLimitUsd: null, monthLimitUsd: null },
       }),
     ).toEqual({ ok: true });
+    expect(spendLimitsFromValues(undefined, undefined)).toEqual({ ok: true });
+    expect(spendLimitsFromValues('0.5', '50')).toEqual({
+      ok: true,
+      limits: { taskLimitUsd: 0.5, monthLimitUsd: 50 },
+    });
+    expect(spendLimitsFromValues('nope', undefined)).toEqual({
+      ok: false,
+      reason: 'invalid-limit',
+    });
+    expect(spendLimitsFromValues('1', '-1')).toEqual({ ok: false, reason: 'invalid-limit' });
   });
 });
 

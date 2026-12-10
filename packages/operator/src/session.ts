@@ -1,6 +1,5 @@
 import { AiProviderError } from '@aicaa/ai';
 import {
-  TASK_LIMIT_USD,
   blankSignals,
   buildUsageRows,
   calculatedCostUsd,
@@ -500,7 +499,7 @@ export function createOperator(options: OperatorOptions): Operator {
           outputTokens,
           tokenSource: tokenReports > 0 ? 'reported' : 'unavailable',
           costUsd: 0,
-          taskLimitUsd: TASK_LIMIT_USD,
+          taskLimitUsd: spendLimits?.taskLimitUsd ?? null,
           rows: buildUsageRows({
             requestId: attribution.requestId,
             capabilityId: attribution.capabilityId,
