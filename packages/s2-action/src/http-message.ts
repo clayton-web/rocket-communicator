@@ -86,7 +86,22 @@ export function requestBytesMatch(bytes: Buffer, method: string, url: string): b
     return false;
   }
   if (target !== `${parsed.pathname}${parsed.search}`) return false;
-  const hostLine = lines.slice(1).find((line) => line.toLowerCase().startsWith('host:'));
+  const headerLines = lines.slice(1);
+  const hostLines = headerLines.filter((line) => line.toLowerCase().startsWith('host:'));
+  if (hostLines.length !== 1) return false;
+  if (
+    headerLines.some((line) => {
+      const colon = line.indexOf(':');
+      if (colon < 0) return false;
+      const name = line.slice(0, colon).trim().toLowerCase();
+      return (
+        name === 'transfer-encoding' || name === 'authorization' || name === 'proxy-authorization'
+      );
+    })
+  ) {
+    return false;
+  }
+  const hostLine = hostLines[0];
   if (!hostLine) return false;
   const hostValue = hostLine
     .slice(hostLine.indexOf(':') + 1)

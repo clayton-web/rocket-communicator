@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { connect as connectNet } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer as createTlsServer } from 'node:tls';
@@ -9,15 +9,20 @@ import {
   clearProhibitedAddresses,
   forwardExact,
   loadProhibitedAddresses,
+  noteBridgeStop,
+  sendToBridge,
   startBridgeServer,
 } from '../src/bridge.js';
 import {
   classifyRequest,
+  credentialUrlProblem,
   initiatorFromHeaders,
   isCredentialParam,
   redactDiagnostic,
   redactedUrl,
 } from '../src/classify-request.js';
+import { CREDENTIAL_URL_CASES } from '../src/credential-url-fixtures.js';
+import { matchEffects } from '../src/verify-effects.js';
 import { writeStop, stopFile } from '../src/stop.js';
 import { addressProblem, isPrivateAddress, loadNetworkDeny } from '../src/destinations.js';
 import { requestBytesMatch } from '../src/http-message.js';
@@ -348,6 +353,198 @@ describe('review regressions', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('R1 decodes a credential name before trimming it', () => {
+    for (const name of ['%20code', 'code%20', '+code']) {
+      expect(isCredentialParam(name), name).toBe(true);
+      const result = classifyRequest({
+        ...nav,
+        url: `https://example.com/cb?${name}=abc`,
+      });
+      expect(result.reason, name).toBe('token-url');
+      expect(result.forwardable, name).toBe(false);
+    }
+  });
+
+  it('passes every shared credential URL case, including fragment routes', () => {
+    for (const item of CREDENTIAL_URL_CASES) {
+      expect(credentialUrlProblem(item.url), item.problem ?? 'clean').toBe(item.problem);
+      if (item.problem === 'userinfo') {
+        expect(classifyRequest({ ...nav, url: item.url }).reason).toBe('userinfo');
+        continue;
+      }
+      const publicUrl = item.url.replace('10.88.1.1:8443', 'example.com');
+      const result = classifyRequest({ ...nav, url: publicUrl });
+      if (item.problem === null) {
+        expect(result.effect, item.problem ?? 'clean').toBe('read_only');
+      } else {
+        expect(result.reason, item.problem).toBe('token-url');
+        expect(result.forwardable, item.problem).toBe(false);
+      }
+    }
+  });
+
+  it('R3 redacts path session ids, bearer values, header keys, and URL userinfo', () => {
+    const secret = 's2-fixture-token-value';
+    const raw = [
+      `https://example.com/a;jsessionid=${secret}`,
+      `Bearer ${secret}`,
+      `X-Api-Key: ${secret}`,
+      `https://user:${secret}@example.com/a`,
+    ].join('\n');
+    const scrubbed = redactDiagnostic(raw);
+    expect(scrubbed).not.toContain(secret);
+    expect(isCredentialParam('jsessionid')).toBe(true);
+    expect(isCredentialParam('sid')).toBe(true);
+    expect(isCredentialParam('private_key')).toBe(true);
+    expect(isCredentialParam('secret_key')).toBe(true);
+    expect(isCredentialParam('access_key')).toBe(true);
+    expect(isCredentialParam('AWSAccessKeyId')).toBe(true);
+    expect(isCredentialParam('zip_code')).toBe(false);
+  });
+
+  it('R4 reports uncertain when an approved send gets no HTTP status', async () => {
+    const bytes = Buffer.from(
+      'POST /submit HTTP/1.1\r\nhost: pinned.example\r\ncontent-length: 4\r\n\r\nbody',
+    );
+    for (const mode of ['destroy', 'empty', 'invalid'] as const) {
+      const server = await hangOrReply(mode);
+      const outcome = await forwardExact({
+        bytes,
+        method: 'POST',
+        initiator: 'navigation',
+        url: `https://pinned.example:${server.port}/submit`,
+        approved: true,
+        systemCa: server.ca,
+        resolve: async () => '203.0.113.10',
+        proxyEnv: {},
+        timeoutMs: 2_000,
+      });
+      expect(outcome.decision, mode).toBe('uncertain');
+      expect(outcome.reason, mode).toBe('outcome-uncertain');
+      server.close();
+    }
+  });
+
+  it('keeps a bare query flag so the effect still matches', () => {
+    const url = 'https://10.88.1.1:8443/submit?flag&a=1';
+    const logged = redactDiagnostic(url);
+    expect(logged).toContain('?flag&a=1');
+    expect(logged).not.toContain('flag=');
+    const matched = matchEffects(
+      [
+        {
+          kind: 'effect',
+          method: 'POST',
+          path: '/submit?flag&a=1',
+          bodySha256: 'aa',
+          cookieSha256: 'bb',
+          contentType: 'text/plain',
+        },
+      ],
+      [
+        {
+          decision: 'forward',
+          digest: 'dd',
+          method: 'POST',
+          url: logged,
+          bodySha256: 'aa',
+          cookieSha256: 'bb',
+          contentType: 'text/plain',
+        },
+      ],
+      new Set(['dd']),
+    );
+    expect(matched).toEqual({ ok: true });
+  });
+
+  it('refuses a second bridge-socket request after the gate records a stop', async () => {
+    const hits = { n: 0 };
+    const server = await hangOrReply('count-captcha', () => {
+      hits.n += 1;
+    });
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-bridge-stop-'));
+    const stop = path.join(dir, 'bridge-stop');
+    const sock = path.join(dir, 'bridge.sock');
+    const bridge = await startBridgeServer(sock, {
+      stopFile: stop,
+      systemCa: server.ca,
+      resolve: async () => '203.0.113.10',
+      proxyEnv: {},
+    });
+    const first = await sendToBridge(sock, {
+      bytes: Buffer.from('GET / HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+    });
+    expect(first.decision).toBe('stop');
+    noteBridgeStop(stop, first.reason);
+    expect(existsSync(stop)).toBe(true);
+    const second = await sendToBridge(sock, {
+      bytes: Buffer.from('GET /news HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
+      method: 'GET',
+      url: `https://pinned.example:${server.port}/news`,
+      approved: false,
+      initiator: 'navigation',
+      fromServiceWorker: false,
+    });
+    expect(second.reason).toBe('stopped');
+    expect(hits.n).toBe(1);
+    await bridge.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('treats encoded slashes and action verbs as side effects', () => {
+    for (const url of [
+      'https://example.com/go%2funsubscribe',
+      'https://example.com/unsubscribed',
+      'https://example.com/unsubscribe123',
+      'https://example.com/approve',
+      'https://example.com/accept',
+      'https://example.com/subscribe',
+      'https://example.com/pay',
+      'https://example.com/checkout',
+    ]) {
+      expect(classifyRequest({ ...nav, url }).forwardable, url).toBe(false);
+    }
+  });
+
+  it('rejects a duplicate host, transfer-encoding, or authorization on the wire', () => {
+    const url = 'https://example.com/submit';
+    const base = 'POST /submit HTTP/1.1\r\nhost: example.com\r\ncontent-length: 0\r\n\r\n';
+    expect(requestBytesMatch(Buffer.from(base), 'POST', url)).toBe(true);
+    expect(
+      requestBytesMatch(
+        Buffer.from(
+          'POST /submit HTTP/1.1\r\nhost: example.com\r\nhost: evil.example\r\ncontent-length: 0\r\n\r\n',
+        ),
+        'POST',
+        url,
+      ),
+    ).toBe(false);
+    expect(
+      requestBytesMatch(
+        Buffer.from(
+          'POST /submit HTTP/1.1\r\nhost: example.com\r\ntransfer-encoding: chunked\r\ncontent-length: 0\r\n\r\n',
+        ),
+        'POST',
+        url,
+      ),
+    ).toBe(false);
+    expect(
+      requestBytesMatch(
+        Buffer.from(
+          'POST /submit HTTP/1.1\r\nhost: example.com\r\nauthorization: Bearer abc\r\ncontent-length: 0\r\n\r\n',
+        ),
+        'POST',
+        url,
+      ),
+    ).toBe(false);
+  });
+
   it('L2 does not treat a query containing :// as a live absolute URL', () => {
     expect(isLiveHttpTarget('https://example.com/a')).toBe(true);
     expect(isLiveHttpTarget('http://example.com/a')).toBe(true);
@@ -355,7 +552,10 @@ describe('review regressions', () => {
   });
 });
 
-function hangOrReply(response: string | null): Promise<{
+function hangOrReply(
+  response: string | null | 'destroy' | 'empty' | 'invalid' | 'count-captcha',
+  onHit?: () => void,
+): Promise<{
   port: number;
   ca: Buffer;
   close: () => void;
@@ -395,6 +595,23 @@ function hangOrReply(response: string | null): Promise<{
     throw new Error(added.stderr || added.stdout);
   }
   const server = createTlsServer({ key, cert }, (socket) => {
+    if (response === 'destroy') {
+      socket.once('data', () => socket.destroy());
+      return;
+    }
+    if (response === 'empty') {
+      socket.once('data', () => socket.end());
+      return;
+    }
+    if (response === 'invalid') {
+      socket.once('data', () => socket.end('not-http'));
+      return;
+    }
+    if (response === 'count-captcha') {
+      onHit?.();
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nCAPTCHA');
+      return;
+    }
     if (response) socket.end(response);
   });
   return new Promise((resolve) => {

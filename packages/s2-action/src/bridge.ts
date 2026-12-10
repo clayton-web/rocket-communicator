@@ -213,6 +213,10 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       pinnedIp: pinned,
     };
   }
+  const status = responseStatus(response);
+  if (status === 0) {
+    return sentOutcome(input.approved, 'no-status', pinned);
+  }
   const headerEnd = response.indexOf('\r\n\r\n');
   const disposition = inspectResponse({
     status: responseStatus(response),
@@ -229,7 +233,6 @@ export async function forwardExact(input: BridgeForwardInput): Promise<BridgeOut
       response,
     };
   }
-  const status = responseStatus(response);
   const location = responseHeader(response, 'location');
   if (status >= 300 && status < 400) {
     if (!location) {
@@ -269,10 +272,16 @@ export function startBridgeServer(
   socketPath: string,
   options: Omit<BridgeForwardInput, 'bytes' | 'method' | 'url'> = {},
 ): Promise<BridgeServer> {
+  let stopped = false;
   const server = createServer((socket) => {
     void readFrame(socket)
       .then(async (frame) => {
+        if (stopped || (options.stopFile !== undefined && existsSync(options.stopFile))) {
+          writeFrame(socket, { decision: 'refused', reason: 'stopped', effect: 'stop' });
+          return;
+        }
         const outcome = await forwardExact({ ...options, ...frame });
+        if (outcome.decision === 'stop') stopped = true;
         writeFrame(socket, outcome);
       })
       .catch(() => {
@@ -341,9 +350,14 @@ function mergedPolicy(input: BridgeForwardInput): AddressPolicy {
   };
 }
 
+/** The gate writes this itself. The bridge also writes it and refuses once it exists. */
+export function noteBridgeStop(file: string, reason: string): void {
+  writeFileSync(file, `${redactDiagnostic(reason)}\n`, { flag: 'a', mode: 0o644 });
+}
+
 function recordStop(file: string | undefined, reason: string): void {
   if (!file) return;
-  writeFileSync(file, `${redactDiagnostic(reason)}\n`, { flag: 'a', mode: 0o644 });
+  noteBridgeStop(file, reason);
 }
 
 function sentOutcome(

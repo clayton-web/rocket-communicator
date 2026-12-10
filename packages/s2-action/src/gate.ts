@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { actionDigest } from './binding.js';
-import { bridgeHeaders, forwardExact, sendToBridge } from './bridge.js';
+import { bridgeHeaders, forwardExact, noteBridgeStop, sendToBridge } from './bridge.js';
 import { classifyRequest, redactDiagnostic, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
@@ -200,6 +200,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
   void pending.then(
     (result) => {
       if (result.decision === 'stop') {
+        noteBridgeStop(stopPath(), result.reason);
         logLive('stop', result.reason, request.target);
         refuse(socket, result.reason);
         return;

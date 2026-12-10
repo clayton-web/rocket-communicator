@@ -28,9 +28,20 @@ export const TOKEN_QUERY_KEYS = [
   'credential',
   'jwt',
   'session',
+  'sessionid',
+  'session_id',
+  'jsessionid',
+  'sid',
+  'otp',
+  'bearer',
+  'pwd',
+  'password1',
+  'auth_code',
+  'authorization_code',
+  'AWSAccessKeyId',
 ] as const;
 
-const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => name.replace(/-/g, '_')));
+const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => normalizeCredentialName(name)));
 
 /** `code` and `sig` stay exact so `zip_code` is a field, matching the owner writer. */
 const PREFIXED_TOKEN_KEYS = [...TOKEN_KEYS].filter((name) => name !== 'code' && name !== 'sig');
@@ -51,6 +62,11 @@ const SIDE_EFFECT_TOKENS = new Set([
   'cancel',
   'add',
   'vote',
+  'approve',
+  'accept',
+  'subscribe',
+  'pay',
+  'checkout',
 ]);
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -164,8 +180,16 @@ const REDACTED = '[redacted]';
 export function redactDiagnostic(text: string): string {
   const withoutHeaders = text
     .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
-    .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`);
-  const withoutUrls = withoutHeaders.replace(/https?:\/\/[^\s'")]+/gi, (url) => redactUrlText(url));
+    .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
+    .replace(/(x-api-key\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
+    .replace(/\bBearer\s+\S+/gi, `Bearer ${REDACTED}`);
+  const withoutUserinfo = withoutHeaders.replace(
+    /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi,
+    `$1${REDACTED}@`,
+  );
+  const withoutUrls = withoutUserinfo.replace(/https?:\/\/[^\s'")]+/gi, (url) =>
+    redactUrlText(url),
+  );
   return withoutUrls.replace(
     /(^|[?&#;\s&])([^?&#;=\s]+)=([^&#\s]*)/g,
     (full, prefix: string, name: string) =>
@@ -176,10 +200,11 @@ export function redactDiagnostic(text: string): string {
 function redactUrlText(raw: string): string {
   try {
     const url = new URL(raw);
+    url.username = '';
+    url.password = '';
     const search = scrubPairList(url.search);
-    const hash = scrubPairList(url.hash);
     url.search = search.startsWith('?') || search === '' ? search : `?${search}`;
-    url.hash = hash.startsWith('#') || hash === '' ? hash : `#${hash}`;
+    url.hash = scrubFragment(url.hash);
     return url.toString();
   } catch {
     return REDACTED;
@@ -193,11 +218,35 @@ function scrubPairList(raw: string): string {
   return (
     prefix +
     rawPairs(raw)
-      .map((pair) =>
-        isCredentialParam(pair.name) ? `${pair.name}=${REDACTED}` : `${pair.name}=${pair.value}`,
-      )
+      .map((pair) => {
+        if (isCredentialParam(pair.name)) return `${pair.name}=${REDACTED}`;
+        if (pair.bare) return pair.name;
+        return `${pair.name}=${pair.value}`;
+      })
       .join(separator)
   );
+}
+
+function scrubFragment(hash: string): string {
+  if (hash === '' || hash === '#') return hash;
+  let body = hash.slice(1);
+  let route = '';
+  if (body.startsWith('!/')) {
+    route = '!/';
+    body = body.slice(2);
+  } else if (body.startsWith('!') || body.startsWith('/')) {
+    route = body.slice(0, 1);
+    body = body.slice(1);
+  }
+  const queryAt = body.indexOf('?');
+  if (queryAt >= 0) {
+    const params = scrubPairList(`?${body.slice(queryAt + 1)}`);
+    return `#${route}${body.slice(0, queryAt)}${params}`;
+  }
+  if (!body.includes('=')) {
+    return isCredentialParam(body) ? `#${route}${body}=${REDACTED}` : hash;
+  }
+  return `#${route}${scrubPairList(body)}`;
 }
 
 export function serviceWorkerRequest(headers: { get(name: string): string | undefined }): boolean {
@@ -209,7 +258,13 @@ export function isCredentialParam(name: string): boolean {
   const normalized = normalizeCredentialName(name);
   if (normalized === 'zip_code') return false;
   if (TOKEN_KEYS.has(normalized) || normalized === 'key' || normalized === 'signature') return true;
-  if (normalized.endsWith('_signature') || normalized.endsWith('_code')) return true;
+  if (
+    normalized.endsWith('_signature') ||
+    normalized.endsWith('_code') ||
+    normalized.endsWith('_key')
+  ) {
+    return true;
+  }
   const stripped = normalized.replace(/^(?:x_)+/, '');
   if (stripped !== normalized && (TOKEN_KEYS.has(stripped) || stripped === 'signature'))
     return true;
@@ -217,10 +272,11 @@ export function isCredentialParam(name: string): boolean {
 }
 
 function normalizeCredentialName(name: string): string {
-  let text = stripBrackets(decodeRepeated(name.trim()));
-  text = text.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
-  text = text.toLowerCase().replace(/-/g, '_');
-  return stripBrackets(text);
+  const decoded = stripBrackets(decodeRepeated(name.replace(/\+/g, ' '))).trim();
+  const camel = decoded
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+  return stripBrackets(camel.toLowerCase().replace(/-/g, '_').replace(/_+/g, '_'));
 }
 
 function stripBrackets(value: string): string {
@@ -241,15 +297,32 @@ function decodeRepeated(value: string): string {
   return current;
 }
 
-function hasToken(url: URL): boolean {
-  for (const pair of [
-    ...rawPairs(url.search),
-    ...rawPairs(url.hash),
-    ...pathParams(url.pathname),
-  ]) {
-    if (pair.name !== '' && isCredentialParam(pair.name)) return true;
+/** Same credential shapes as CREDENTIAL_URL_CASES. Private hosts are a separate refusal. */
+export function credentialUrlProblem(url: string): 'userinfo' | 'query' | 'fragment' | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
   }
-  return false;
+  if (parsed.username !== '' || parsed.password !== '') return 'userinfo';
+  if (pairsHaveCredential([...rawPairs(parsed.search), ...pathParams(parsed.pathname)])) {
+    return 'query';
+  }
+  if (pairsHaveCredential(fragmentPairs(parsed.hash))) return 'fragment';
+  return null;
+}
+
+function hasToken(url: URL): boolean {
+  return pairsHaveCredential([
+    ...rawPairs(url.search),
+    ...fragmentPairs(url.hash),
+    ...pathParams(url.pathname),
+  ]);
+}
+
+function pairsHaveCredential(pairs: ReadonlyArray<{ name: string }>): boolean {
+  return pairs.some((pair) => pair.name !== '' && isCredentialParam(pair.name));
 }
 
 function sideEffectReason(url: URL): string | null {
@@ -260,7 +333,7 @@ function sideEffectReason(url: URL): string | null {
   }
   for (const pair of [
     ...rawPairs(url.search),
-    ...rawPairs(url.hash),
+    ...fragmentPairs(url.hash),
     ...pathParams(url.pathname),
   ]) {
     const fromName = effectOfTokens(pathTokens(pair.name));
@@ -279,7 +352,7 @@ function pathTokens(segment: string): string[] {
   text = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   return text
     .toLowerCase()
-    .split(/[-_.\s]+/)
+    .split(/[-_.\s/]+/)
     .filter((token) => token !== '');
 }
 
@@ -287,8 +360,7 @@ function effectOfTokens(tokens: readonly string[]): string | null {
   if (tokens.length === 0) return null;
   const collapsed = tokens.join('');
   if (
-    tokens.includes('unsubscribe') ||
-    tokens.includes('unsub') ||
+    tokens.some((token) => token === 'unsub' || token.startsWith('unsubscribe')) ||
     collapsed === 'unsubscribe' ||
     collapsed === 'unsub'
   ) {
@@ -318,14 +390,27 @@ function pathParams(pathname: string): Array<{ name: string; value: string }> {
   return pairs;
 }
 
-function rawPairs(raw: string): Array<{ name: string; value: string }> {
+function fragmentPairs(hash: string): Array<{ name: string; value: string; bare: boolean }> {
+  if (hash === '' || hash === '#') return [];
+  let body = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (body.startsWith('!/')) body = body.slice(2);
+  else if (body.startsWith('!') || body.startsWith('/')) body = body.slice(1);
+  const queryAt = body.indexOf('?');
+  const params = queryAt >= 0 ? body.slice(queryAt + 1) : body;
+  return rawPairs(params);
+}
+
+function rawPairs(raw: string): Array<{ name: string; value: string; bare: boolean }> {
   const text = raw.replace(/^[?#]/, '');
   if (text === '') return [];
-  return text.split(/[&;]/).map((part) => {
+  const pairs: Array<{ name: string; value: string; bare: boolean }> = [];
+  for (const part of text.split(/[&;]/)) {
+    if (part === '') continue;
     const eq = part.indexOf('=');
-    if (eq < 0) return { name: part, value: '' };
-    return { name: part.slice(0, eq), value: part.slice(eq + 1) };
-  });
+    if (eq < 0) pairs.push({ name: part, value: '', bare: true });
+    else pairs.push({ name: part.slice(0, eq), value: part.slice(eq + 1), bare: false });
+  }
+  return pairs;
 }
 
 function consequential(reason: string, approved: boolean): Classification {
