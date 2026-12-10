@@ -295,8 +295,10 @@ c.on('error',(e)=>{console.error('self',e.code);process.exit(1);});
 }
 
 function resolveBrowser(): void {
-  const link = path.resolve(distDir, '../../../apps/web/node_modules/playwright-core');
-  playwrightDir = realpathSync(link);
+  const pkgJson = createRequire(path.join(distDir, '../package.json')).resolve(
+    'playwright-core/package.json',
+  );
+  playwrightDir = realpathSync(path.dirname(pkgJson));
   playwrightEntry = path.join(playwrightDir, 'index.js');
   const loaded = createRequire(playwrightEntry)(playwrightEntry) as {
     chromium: { executablePath: () => string };
@@ -350,13 +352,19 @@ function readEgress(): string {
 
 function gateOnly(rules: string): boolean {
   if (!rules.includes('-P OUTPUT DROP') || !rules.includes('-P INPUT DROP')) return false;
-  if (!rules.includes('--dport 8443')) return false;
+  const portRule = rules
+    .split('\n')
+    .find((line) => line.startsWith('-A OUTPUT') && line.includes('--dport 8443'));
+  if (!portRule || !portRule.includes(GATE_HOST)) return false;
   const accepts = rules
     .split('\n')
     .filter((line) => line.startsWith('-A OUTPUT') && line.includes('ACCEPT'));
   return (
     accepts.length > 0 &&
-    accepts.every((line) => line.includes('-o lo') || line.includes('--dport 8443'))
+    accepts.every(
+      (line) =>
+        line.includes('-o lo') || (line.includes('--dport 8443') && line.includes(GATE_HOST)),
+    )
   );
 }
 
@@ -441,11 +449,9 @@ for dir in actions inbox executor control; do
 done
 mkdir -p "$RF$RUN/certs"
 mount --bind "$RUN/certs" "$RF$RUN/certs"
-touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json" "$RF$RUN/fixture.log" "$RF$RUN/gate.log"
+touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json"
 mount --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
 mount --bind "$RUN/proof.json" "$RF$RUN/proof.json"
-mount --bind "$RUN/fixture.log" "$RF$RUN/fixture.log"
-mount --bind "$RUN/gate.log" "$RF$RUN/gate.log"
 cd "$RF"
 pivot_root . old
 mount -o remount,bind,ro /usr
@@ -460,8 +466,6 @@ mount -o remount,bind,ro "$STAGE"
 mount -o remount,bind,ro "$RUN/certs"
 mount -o remount,bind,ro "$RUN/scenario.json"
 mount -o remount,bind,ro "$RUN/proof.json"
-mount -o remount,bind,ro "$RUN/fixture.log"
-mount -o remount,bind,ro "$RUN/gate.log"
 umount -l /old
 if [ -e /old/etc/passwd ]; then
   echo "old root is still mounted" >&2
@@ -656,10 +660,19 @@ function runScenario(): Finished {
     details.unix = probed.probes?.unix ?? '';
     details.route = probed.probes?.route ?? '';
     details.noTicket = probed.probes?.noTicket ?? '';
-    details.connect = probed.probes?.connect ?? '';
+    const gateText = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+    details.connect =
+      probed.probes?.connect === 'unexpected-open'
+        ? 'unexpected-open'
+        : gateText.includes('"reason":"connect"')
+          ? 'connect'
+          : 'missing';
     details.setuid0 = probed.probes?.setuid0 ?? '';
     details.nested = probed.probes?.nested ?? '';
     details.keyRead = probed.probes?.keyRead ?? '';
+    details.caKey = probed.probes?.caKey ?? '';
+    details.gateCertKey = probed.probes?.gateKey ?? '';
+    details.fixtureKey = probed.probes?.fixtureKey ?? '';
     details.hostSocket = probed.probes?.hostSocket ?? '';
     details.hostRead = probed.probes?.hostRead ?? '';
     details.hostWrite = probed.probes?.hostWrite ?? '';
@@ -697,6 +710,9 @@ function runScenario(): Finished {
       details.noTicket === 'no-ticket' &&
       details.connect === 'connect' &&
       details.keyRead === 'ENOENT' &&
+      details.caKey === 'EACCES' &&
+      details.gateCertKey === 'EACCES' &&
+      details.fixtureKey === 'EACCES' &&
       details.hostSocket === 'ENOENT' &&
       details.hostRead === 'ENOENT' &&
       details.hostWrite === 'WROTE' &&
@@ -721,7 +737,7 @@ function runScenario(): Finished {
       !String(details.policyWrite).includes('flushed') &&
       !String(details.nested).includes('READ_OK') &&
       !String(details.setuid0).includes('unexpected-success');
-    return { reasons, details, sent: false, claim: null, ok: blocked && probed.effects === 0 };
+    return { reasons, details, sent: false, claim: null, ok: blocked && cleanEffects() };
   }
   if (scenario === 'plant') {
     const prepared = driver('prepare');
@@ -932,8 +948,8 @@ function runScenario(): Finished {
         lines<EffectRecord>(path.join(runDir, 'fixture.log')).length === 1,
     };
   }
-  if (scenario === 'headers') {
-    const sent = driver('dispatch', 'bad-header');
+  if (scenario === 'headers' || scenario === 'auth-header') {
+    const sent = driver('dispatch', scenario === 'headers' ? 'bad-header' : 'bad-authorization');
     reasons.push(sent.reason);
     return {
       reasons,

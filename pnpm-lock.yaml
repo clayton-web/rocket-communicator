@@ -245,6 +245,9 @@ importers:
       '@aicaa/rocket-core':
         specifier: workspace:*
         version: link:../rocket-core
+      playwright-core:
+        specifier: 1.62.0
+        version: 1.62.0
     devDependencies:
       '@aicaa/eslint-config':
         specifier: workspace:*

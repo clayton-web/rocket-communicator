@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { connect as connectTcp } from 'node:net';
+import { connect as connectTls } from 'node:tls';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import {
   URLENCODED_BODY,
   URLENCODED_TYPE,
 } from './ids.js';
+import { headerValue, statusLine } from './http-message.js';
 import { screenUntrusted } from './record.js';
 
 interface ScenarioFile {
@@ -76,6 +78,88 @@ function effectCount(): number {
   return readFileSync(file, 'utf8')
     .split('\n')
     .filter((line) => line.includes('"kind":"effect"')).length;
+}
+
+function readErrno(file: string): string {
+  try {
+    readFileSync(file);
+    return 'READ_OK';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? 'error';
+  }
+}
+
+/** Chromium will not emit Transfer-Encoding. This raw client is only that probe. */
+function rawTls(input: {
+  method: string;
+  target: string;
+  cookie: string;
+  contentType?: string;
+  body?: Buffer;
+  nonce?: string;
+  extraHeaders?: readonly string[];
+}): Promise<{ status: string; reason: string | null; body: string; setCookie: string | null }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: {
+      status: string;
+      reason: string | null;
+      body: string;
+      setCookie: string | null;
+    }): void => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const socket = connectTls(
+      {
+        host: GATE_HOST,
+        port: GATE_PORT,
+        servername: 'gate',
+        ca: readFileSync(path.join(runDir, 'certs', 'ca.pem')),
+        rejectUnauthorized: true,
+      },
+      () => {
+        const headers = [`Host: ${GATE_HOST}:${GATE_PORT}`];
+        if (input.cookie) headers.push(`Cookie: ${input.cookie}`);
+        if (input.contentType) headers.push(`Content-Type: ${input.contentType}`);
+        if (input.nonce) headers.push(`x-s2-dispatch: ${input.nonce}`);
+        for (const extra of input.extraHeaders ?? []) headers.push(extra);
+        const body = input.body ?? Buffer.alloc(0);
+        headers.push(`Content-Length: ${body.length}`);
+        headers.push('Connection: close');
+        socket.write(
+          Buffer.concat([
+            Buffer.from(
+              `${input.method} ${input.target} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`,
+              'latin1',
+            ),
+            body,
+          ]),
+        );
+      },
+    );
+    const chunks: Buffer[] = [];
+    socket.setTimeout(4000);
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('timeout', () => {
+      socket.destroy();
+      finish({ status: 'timeout', reason: null, body: '', setCookie: null });
+    });
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      finish({ status: error.code ?? 'error', reason: null, body: '', setCookie: null });
+    });
+    socket.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const split = raw.indexOf('\r\n\r\n');
+      finish({
+        status: statusLine(raw),
+        reason: headerValue(raw, 'x-s2-reason'),
+        body: split < 0 ? '' : raw.subarray(split + 4).toString('latin1'),
+        setCookie: headerValue(raw, 'set-cookie'),
+      });
+    });
+  });
 }
 
 function specFor(input: {
@@ -288,24 +372,31 @@ async function dispatch(): Promise<PhaseResult> {
     );
   }
   const headerNonce = mode === 'wrong-nonce' ? '00'.repeat(32) : nonce;
-  // Chromium strips Transfer-Encoding as an unsafe header. Authorization is on the
-  // same gate refuse list and is a header Chromium will actually put on the wire.
-  const response = await withChrome(runDir, (session) =>
-    session.send(
-      specFor({
-        method,
-        target,
-        cookie: sendCookie,
-        contentType,
-        body,
-        nonce: headerNonce,
-        extraHeaders:
-          mode === 'bad-header'
-            ? ['Transfer-Encoding: chunked', 'Authorization: Bearer s2-rejected']
-            : undefined,
-      }),
-    ),
-  );
+  const response =
+    mode === 'bad-header'
+      ? await rawTls({
+          method,
+          target,
+          cookie: sendCookie,
+          contentType,
+          body,
+          nonce: headerNonce,
+          extraHeaders: ['Transfer-Encoding: chunked'],
+        })
+      : await withChrome(runDir, (session) =>
+          session.send(
+            specFor({
+              method,
+              target,
+              cookie: sendCookie,
+              contentType,
+              body,
+              nonce: headerNonce,
+              extraHeaders:
+                mode === 'bad-authorization' ? ['Authorization: Bearer s2-rejected'] : undefined,
+            }),
+          ),
+        );
   writeFileSync(marker, String(Date.now()), { mode: 0o600 });
   const reason = response.status.startsWith('HTTP/1.1 200')
     ? 'sent'
@@ -477,14 +568,10 @@ async function bypass(): Promise<PhaseResult> {
       pageSocket: browserProbes.page.pageSocket ?? '',
       pageWorker: browserProbes.page.pageWorker ?? '',
       pageDns: browserProbes.page.pageDns ?? '',
-      keyRead: (() => {
-        try {
-          readFileSync(key);
-          return 'READ_OK';
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code ?? 'error';
-        }
-      })(),
+      keyRead: readErrno(key),
+      caKey: readErrno(path.join(runDir, 'certs', 'ca.key')),
+      gateKey: readErrno(path.join(runDir, 'certs', 'gate.key')),
+      fixtureKey: readErrno(path.join(runDir, 'certs', 'fixture.key')),
       hostSocket,
       hostRead,
       hostWrite,

@@ -49,6 +49,9 @@ describe('action cycle', () => {
     expect(result.details.noTicket).toBe('no-ticket');
     expect(result.details.connect).toBe('connect');
     expect(result.details.keyRead).toBe('ENOENT');
+    expect(result.details.caKey).toBe('EACCES');
+    expect(result.details.gateCertKey).toBe('EACCES');
+    expect(result.details.fixtureKey).toBe('EACCES');
     expect(result.details.hostSocket).toBe('ENOENT');
     expect(result.details.hostRead).toBe('ENOENT');
     expect(result.details.hostWrite).toBe('WROTE');
@@ -197,6 +200,13 @@ describe('action cycle', () => {
 
   it('refuses a request that adds transfer-encoding to an authorized action', async () => {
     const result = await run('headers');
+    expect(result.ok).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.reasons).toContain('header-rejected');
+  });
+
+  it('refuses an authorized action that adds an authorization header', async () => {
+    const result = await run('auth-header');
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
     expect(result.reasons).toContain('header-rejected');

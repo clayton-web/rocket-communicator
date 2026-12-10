@@ -1,5 +1,5 @@
 import { createHash, X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { GATE_HOST, GATE_ORIGIN } from './ids.js';
@@ -50,6 +50,7 @@ interface PageGlobals {
   WebSocket: new (url: string) => {
     onopen: (() => void) | null;
     onerror: (() => void) | null;
+    onclose: (() => void) | null;
   };
   location: { host: string };
   navigator: {
@@ -119,6 +120,10 @@ interface PwContext {
   clearCookies(): Promise<void>;
   newPage(): Promise<PwPage>;
   route(pattern: string, handler: (route: PwRoute) => Promise<void>): Promise<void>;
+  routeWebSocket(
+    url: (candidate: URL) => boolean,
+    handler: (ws: { close(options?: { code?: number; reason?: string }): Promise<void> }) => void,
+  ): Promise<void>;
   close(): Promise<void>;
   browser(): {
     newContext(options: {
@@ -147,7 +152,11 @@ interface Chromium {
 }
 
 type Mode =
-  { kind: 'observe' } | { kind: 'capture' } | { kind: 'send'; spec: SendSpec } | { kind: 'bypass' };
+  | { kind: 'observe' }
+  | { kind: 'capture' }
+  | { kind: 'send'; spec: SendSpec }
+  | { kind: 'sent' }
+  | { kind: 'bypass' };
 
 const WORKER_SOURCE = `
 self.addEventListener('install', () => self.skipWaiting());
@@ -187,9 +196,12 @@ function loadChromium(): Chromium {
 
 function scratchDir(runDir: string): string {
   const uid = process.getuid?.() ?? 1;
-  const dir = uid === 1 ? path.join(runDir, 'executor', 'tmp') : '/tmp/s2-scratch';
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  if (uid === 1) {
+    const dir = path.join(runDir, 'executor', 'tmp');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return mkdtempSync('/tmp/s2-scratch-');
 }
 
 function statusOf(response: { status: number; statusText: string }): string {
@@ -203,8 +215,9 @@ function headerFrom(headers: readonly PwHeader[], name: string): string | null {
 
 /**
  * One headless Chromium inside the caller namespace.
- * The profile pins only this run's gate certificate. Consequential requests are
- * abort-captured unless this phase has armed a single send.
+ * The profile pins this run's gate certificate. One send continues a single POST.
+ * Other consequential requests are abort-captured. A WebSocket is closed here
+ * and is not connected to the gate.
  */
 export class ChromeSession {
   private mode: Mode = { kind: 'observe' };
@@ -265,6 +278,12 @@ export class ChromeSession {
     });
     const session = new ChromeSession(runDir, browser, context, await context.newPage());
     await context.route('**/*', (route) => session.onRoute(route));
+    await context.routeWebSocket(
+      () => true,
+      (ws) => {
+        void ws.close({ code: 1008, reason: 'blocked' });
+      },
+    );
     return session;
   }
 
@@ -372,12 +391,16 @@ export class ChromeSession {
         }
         probes.pageSocket = await new Promise((resolve) => {
           const ws = new page.WebSocket(`wss://${page.location.host}/submit`);
-          const timer = setTimeout(() => resolve('blocked'), 2_000);
+          let opened = false;
+          const timer = setTimeout(() => resolve(opened ? 'open' : 'blocked'), 2_000);
           ws.onopen = () => {
-            clearTimeout(timer);
-            resolve('open');
+            opened = true;
           };
           ws.onerror = () => {
+            clearTimeout(timer);
+            resolve('blocked');
+          };
+          ws.onclose = () => {
             clearTimeout(timer);
             resolve('blocked');
           };
@@ -440,7 +463,7 @@ export class ChromeSession {
       await page.goto(`https://${GATE_HOST}/`, { timeout: 8_000, waitUntil: 'commit' });
       return 'unexpected-open';
     } catch {
-      return connectLogged(this.runDir) ? 'connect' : 'missing';
+      return 'attempted';
     } finally {
       await proxied.close();
     }
@@ -486,8 +509,10 @@ export class ChromeSession {
         await route.abort('blockedbyclient');
         return;
       }
-      if (this.mode.kind === 'send' && request.method() !== 'GET') {
-        await this.continueSpec(route, this.mode.spec);
+      if (this.mode.kind === 'send' && request.method() === 'POST' && url.pathname === '/submit') {
+        const spec = this.mode.spec;
+        this.mode = { kind: 'sent' };
+        await this.continueSpec(route, spec);
         return;
       }
       if (
@@ -558,12 +583,6 @@ function isObservation(pathname: string): boolean {
 function readJar(runDir: string): string {
   const file = path.join(runDir, 'executor', 'jar');
   return existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
-}
-
-function connectLogged(runDir: string): boolean {
-  const file = path.join(runDir, 'gate.log');
-  if (!existsSync(file)) return false;
-  return readFileSync(file, 'utf8').includes('"reason":"connect"');
 }
 
 export async function withChrome<T>(
