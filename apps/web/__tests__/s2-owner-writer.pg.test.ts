@@ -4,7 +4,7 @@
  * Skipped unless AICAA_PG_CONCURRENCY_URL names a loopback server with migrations applied.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   closeCancelledRun,
@@ -649,9 +649,8 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
     const db = client();
     installDbTestRuntime(db);
     const tag = stamp();
-    const previousNodeEnv = process.env.NODE_ENV;
     const previousFlag = process.env.S2_TEST_CLOCK;
-    process.env.NODE_ENV = 'production';
+    vi.stubEnv('NODE_ENV', 'production');
     delete process.env.S2_TEST_CLOCK;
     const past = new Date('2001-01-01T00:00:00.000Z');
     try {
@@ -676,7 +675,7 @@ describe.skipIf(!RAW_URL)('production owner writer on PostgreSQL', () => {
         ),
       ).rejects.toThrow(/database clock/);
     } finally {
-      process.env.NODE_ENV = previousNodeEnv;
+      vi.unstubAllEnvs();
       if (previousFlag === undefined) delete process.env.S2_TEST_CLOCK;
       else process.env.S2_TEST_CLOCK = previousFlag;
     }
