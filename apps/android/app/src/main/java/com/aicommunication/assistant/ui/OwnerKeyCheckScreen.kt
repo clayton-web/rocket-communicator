@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aicommunication.assistant.R
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
-import com.aicommunication.assistant.owner.OwnerKeyReenrollmentRequired
 import com.aicommunication.assistant.owner.OwnerKeyReport
 import com.aicommunication.assistant.owner.OwnerKeySnapshot
 import com.aicommunication.assistant.owner.OwnerKeystore
@@ -47,6 +46,8 @@ internal data class OwnerKeyCheckState(
     val error: String? = null,
     val signResult: String? = null,
     val needsReenrollment: Boolean = false,
+    val offerCreate: Boolean = false,
+    val diagnostics: String? = null,
     val busy: Boolean = false
 )
 
@@ -57,7 +58,8 @@ internal fun ownerKeyCheckAfterSignError(
     busy = false,
     error = message,
     signResult = "FAIL",
-    needsReenrollment = message == OwnerKeystore.REENROLL_MESSAGE
+    needsReenrollment = message == OwnerKeystore.REENROLL_MESSAGE ||
+        message.contains("KeyPermanentlyInvalidatedException")
 )
 
 internal fun ownerKeyCheckState(snapshot: OwnerKeySnapshot): OwnerKeyCheckState =
@@ -67,17 +69,15 @@ internal fun ownerKeyCheckState(snapshot: OwnerKeySnapshot): OwnerKeyCheckState 
         backing = snapshot.backing,
         screenLockMissing = snapshot.screenLockMissing,
         error = snapshot.message,
-        needsReenrollment = snapshot.needsReenrollment
+        needsReenrollment = snapshot.needsReenrollment,
+        offerCreate = snapshot.offerCreate,
+        diagnostics = snapshot.diagnostics
     )
 
 internal fun loadOwnerKeyCheck(context: Context): OwnerKeyCheckState {
     val activity = context as? Activity
         ?: return OwnerKeyCheckState(error = "Owner key check needs the app activity.")
-    return try {
-        ownerKeyCheckState(DeviceOwnerSigner(activity).loadSnapshot())
-    } catch (error: OwnerKeyReenrollmentRequired) {
-        OwnerKeyCheckState(needsReenrollment = true, error = error.message)
-    }
+    return ownerKeyCheckState(DeviceOwnerSigner(activity).loadSnapshot())
 }
 
 @Composable
@@ -92,13 +92,17 @@ fun OwnerKeyCheckHost() {
         onCopy = { copySpki(context, state.spkiPem) },
         onReenroll = {
             val activity = context as? Activity ?: return@OwnerKeyCheckScreen
+            val shown = state.diagnostics
+            state = state.copy(busy = true, error = null)
             state = try {
                 DeviceOwnerSigner(activity).reenroll()
                 ownerKeyCheckState(DeviceOwnerSigner(activity).loadSnapshot())
             } catch (error: Exception) {
                 OwnerKeyCheckState(
-                    needsReenrollment = error is OwnerKeyReenrollmentRequired,
-                    error = error.message ?: "Owner key is not available."
+                    needsReenrollment = true,
+                    offerCreate = true,
+                    error = OwnerKeystore.describeError(error),
+                    diagnostics = shown
                 )
             }
         },
@@ -133,104 +137,125 @@ internal fun OwnerKeyCheckScreen(
     onReenroll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AicaaColors.background)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 48.dp)
-            .testTag("owner_key_check"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = stringResource(R.string.owner_key_check_title),
-            style = AicaaTextStyles.pageHeading,
-            color = AicaaColors.ink,
-            modifier = Modifier.semantics { heading() }
-        )
-        Text(
-            text = stringResource(R.string.owner_key_check_body),
-            style = AicaaTextStyles.body,
-            color = AicaaColors.muted
-        )
-        if (state.screenLockMissing) {
-            Text(
-                text = stringResource(R.string.owner_key_no_screen_lock),
-                color = AicaaColors.ink,
-                modifier = Modifier.testTag("owner_key_no_screen_lock")
-            )
-        }
-        state.error?.let { message ->
-            Text(
-                text = message,
-                color = AicaaColors.ink,
-                modifier = Modifier.testTag("owner_key_error")
-            )
-        }
-        state.backing?.let { backing ->
-            Text(
-                text = stringResource(R.string.owner_key_backing, backing),
-                color = AicaaColors.ink,
-                modifier = Modifier.testTag("owner_key_backing")
-            )
-        }
-        Text(
-            text = stringResource(R.string.owner_spki_label),
-            style = AicaaTextStyles.body,
-            color = AicaaColors.ink
-        )
-        SelectionContainer {
-            Text(
-                text = state.spkiPem ?: stringResource(R.string.owner_spki_missing),
-                fontSize = 12.sp,
-                color = AicaaColors.muted,
-                modifier = Modifier.testTag("owner_spki")
-            )
-        }
-        state.spkiSha256?.let { fingerprint ->
-            Text(
-                text = stringResource(R.string.owner_spki_sha256, fingerprint),
-                fontSize = 12.sp,
-                color = AicaaColors.ink,
-                modifier = Modifier.testTag("owner_spki_sha256")
-            )
-        }
-        AicaaTextButton(
-            onClick = onCopy,
-            enabled = state.spkiPem != null && !state.busy,
+    val showCreate = !state.screenLockMissing &&
+        (state.offerCreate || state.needsReenrollment)
+    Column(modifier = modifier.fillMaxSize().background(AicaaColors.background)) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .testTag("owner_spki_copy")
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 48.dp)
+                .testTag("owner_key_check"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(text = stringResource(R.string.owner_spki_copy))
+            KeyCheckDetails(state)
         }
-        if (state.needsReenrollment) {
-            AicaaFilledButton(
-                onClick = onReenroll,
-                enabled = !state.busy,
+        Column(
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (showCreate) {
+                AicaaFilledButton(
+                    onClick = onReenroll,
+                    enabled = !state.busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_key_reenroll")
+                ) {
+                    Text(text = stringResource(R.string.owner_key_reenroll))
+                }
+            }
+            AicaaTextButton(
+                onClick = onCopy,
+                enabled = state.spkiPem != null && !state.busy,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("owner_key_reenroll")
+                    .testTag("owner_spki_copy")
             ) {
-                Text(text = stringResource(R.string.owner_key_reenroll))
+                Text(text = stringResource(R.string.owner_spki_copy))
+            }
+            AicaaFilledButton(
+                onClick = onTestSign,
+                enabled = state.spkiPem != null && !state.screenLockMissing && !state.busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("owner_key_test_sign")
+            ) {
+                Text(text = stringResource(R.string.owner_key_test_sign))
             }
         }
-        AicaaFilledButton(
-            onClick = onTestSign,
-            enabled = state.spkiPem != null && !state.screenLockMissing && !state.busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("owner_key_test_sign")
-        ) {
-            Text(text = stringResource(R.string.owner_key_test_sign))
-        }
-        state.signResult?.let { result ->
-            Text(
-                text = result,
-                color = AicaaColors.ink,
-                modifier = Modifier.testTag("owner_key_sign_result")
-            )
-        }
+    }
+}
+
+@Composable
+private fun KeyCheckDetails(state: OwnerKeyCheckState) {
+    Text(
+        text = stringResource(R.string.owner_key_check_title),
+        style = AicaaTextStyles.pageHeading,
+        color = AicaaColors.ink,
+        modifier = Modifier.semantics { heading() }
+    )
+    Text(
+        text = stringResource(R.string.owner_key_check_body),
+        style = AicaaTextStyles.body,
+        color = AicaaColors.muted
+    )
+    state.diagnostics?.let { diagnostics ->
+        Text(
+            text = diagnostics,
+            color = AicaaColors.muted,
+            fontSize = 12.sp,
+            modifier = Modifier.testTag("owner_key_diagnostics")
+        )
+    }
+    if (state.screenLockMissing) {
+        Text(
+            text = stringResource(R.string.owner_key_no_screen_lock),
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("owner_key_no_screen_lock")
+        )
+    }
+    state.error?.let { message ->
+        Text(
+            text = message,
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("owner_key_error")
+        )
+    }
+    state.backing?.let { backing ->
+        Text(
+            text = stringResource(R.string.owner_key_backing, backing),
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("owner_key_backing")
+        )
+    }
+    Text(
+        text = stringResource(R.string.owner_spki_label),
+        style = AicaaTextStyles.body,
+        color = AicaaColors.ink
+    )
+    SelectionContainer {
+        Text(
+            text = state.spkiPem ?: stringResource(R.string.owner_spki_missing),
+            fontSize = 12.sp,
+            color = AicaaColors.muted,
+            modifier = Modifier.testTag("owner_spki")
+        )
+    }
+    state.spkiSha256?.let { fingerprint ->
+        Text(
+            text = stringResource(R.string.owner_spki_sha256, fingerprint),
+            fontSize = 12.sp,
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("owner_spki_sha256")
+        )
+    }
+    state.signResult?.let { result ->
+        Text(
+            text = result,
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("owner_key_sign_result")
+        )
     }
 }
 

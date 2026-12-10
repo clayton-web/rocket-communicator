@@ -1,8 +1,14 @@
 package com.aicommunication.assistant.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.filter
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -99,8 +105,52 @@ class OwnerKeyCheckScreenTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("owner_key_reenroll").performClick()
+        composeRule.onNodeWithTag("owner_key_check")
+            .onChildren()
+            .filter(hasTestTag("owner_key_reenroll"))
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("owner_key_reenroll").assertIsEnabled().performClick()
         assertTrue(replaced)
+    }
+
+    @Test
+    fun createButton_isEnabledAndCallsCreationWhenThereIsNoKey() {
+        var created = false
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                OwnerKeyCheckScreen(
+                    state = OwnerKeyCheckState(offerCreate = true),
+                    onCopy = {},
+                    onTestSign = {},
+                    onReenroll = { created = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("owner_key_check")
+            .onChildren()
+            .filter(hasTestTag("owner_key_reenroll"))
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("owner_key_reenroll").assertIsEnabled().performClick()
+        assertTrue(created)
+    }
+
+    @Test
+    fun arbitraryError_isShownAndDoesNotOfferCreate() {
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                OwnerKeyCheckScreen(
+                    state = OwnerKeyCheckState(
+                        error = "ProviderException: keystore failed",
+                        offerCreate = false
+                    ),
+                    onCopy = {},
+                    onTestSign = {},
+                    onReenroll = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("ProviderException: keystore failed").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("owner_key_reenroll").assertCountEquals(0)
     }
 
     @Test
