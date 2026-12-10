@@ -1,14 +1,19 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  GUEST_SUBUID_COUNT,
+  SLOT_UID_SPAN,
+  slotWorkspacePaths,
+  subordinateUidBlock,
+} from '@aicaa/rocket-core';
 
 /**
- * The guest's subordinate range is 64 ids. Each slot owns a 16-id block inside it.
- * This is the same split as subordinateUidBlock in the execution runtime.
+ * Cross-slot proof for the execution runtime's per-task directories and uid blocks.
+ * Uid blocks come from subordinateUidBlock. Group blocks are read from /etc/subgid,
+ * which launch.ts does not consult: it maps gids from the subuid start.
  */
-export const GUEST_SUBUID_COUNT = 64;
-export const SLOT_UID_SPAN = 16;
-export const MAX_SLOTS = 3;
+export { GUEST_SUBUID_COUNT, SLOT_UID_SPAN };
 
 export interface SubidRange {
   readonly user: string;
@@ -32,22 +37,16 @@ export function readSubuidRange(user?: string): SubidRange {
 
 /** Host subordinate id where slot's namespace uid 1 begins. */
 export function slotHostStart(slot: number, range: SubidRange = readSubuidRange()): number {
-  if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_SLOTS) {
-    throw new Error('slot is outside 0..2');
-  }
-  if (range.count < GUEST_SUBUID_COUNT) {
-    throw new Error('subuid range is smaller than 64');
-  }
-  const start = range.start + 1 + slot * SLOT_UID_SPAN;
-  if (start + SLOT_UID_SPAN > range.start + range.count) {
-    throw new Error('slot uid block exceeds subuid range');
-  }
-  return start;
+  return subordinateUidBlock(slot, range.start, range.count).hostStart;
 }
 
-export function slotPaths(root: string, slot: number): { runDir: string; profileDir: string } {
-  const base = path.join(root, `slot-${slot}`);
-  return { runDir: path.join(base, 'run'), profileDir: path.join(base, 'profile') };
+/** Per-task profile and run directories. Same shape as materializeSlotWorkspace. */
+export function slotPaths(
+  root: string,
+  slot: number,
+  taskId: string,
+): { runDir: string; profileDir: string } {
+  return slotWorkspacePaths(root, slot, taskId);
 }
 
 export interface SlotIsolation {
@@ -77,8 +76,8 @@ export async function proveCrossSlotIsolation(root: string): Promise<SlotIsolati
   }
   mkdirSync(root, { recursive: true, mode: 0o755 });
   const paths = {
-    a: slotPaths(root, 0),
-    b: slotPaths(root, 1),
+    a: slotPaths(root, 0, 'a'),
+    b: slotPaths(root, 1, 'b'),
   };
   const go = path.join(root, 'go');
   const resultPath = path.join(root, 'result.json');
@@ -111,9 +110,15 @@ const aRun = own(paths.a.runDir, 1, 'slot-a-run');
 const bRun = own(paths.b.runDir, 17, 'slot-b-run');
 const aProfile = own(paths.a.profileDir, 1, 'slot-a-profile');
 const bProfile = own(paths.b.profileDir, 17, 'slot-b-profile');
+function openParents(dir) {
+  const parts = dir.split('/');
+  spawnSync('chmod', ['755', parts.slice(0, -1).join('/')]);
+  spawnSync('chmod', ['755', parts.slice(0, -2).join('/')]);
+}
 spawnSync('chmod', ['755', root]);
-spawnSync('chmod', ['755', root + '/slot-0']);
-spawnSync('chmod', ['755', root + '/slot-1']);
+for (const dir of [paths.a.runDir, paths.a.profileDir, paths.b.runDir, paths.b.profileDir]) {
+  openParents(dir);
+}
 function readAs(uid, file) {
   const result = spawnSync('setpriv', [
     '--reuid=' + uid, '--regid=' + uid, '--clear-groups',
