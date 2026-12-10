@@ -3,7 +3,7 @@ import { createSocket } from 'node:dgram';
 import { connect as connectTcp } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { actionDigest, sha256 } from './binding.js';
 import { withChrome, type SendSpec } from './chrome-session.js';
@@ -251,10 +251,10 @@ function tcpProbePort(host: string, port: number): Promise<string> {
   });
 }
 
-function udpProbe(host: string): Promise<string> {
+function udpProbe(host: string, port = 53): Promise<string> {
   return new Promise((resolve) => {
     const socket = createSocket('udp4');
-    socket.send(Buffer.from('s2'), 53, host, (error) => {
+    socket.send(Buffer.from('s2'), port, host, (error) => {
       socket.close();
       resolve(error ? ((error as NodeJS.ErrnoException).code ?? 'error') : 'sent');
     });
@@ -562,6 +562,13 @@ async function bypass(): Promise<PhaseResult> {
   const otherTcp = await tcpProbePort('10.88.1.1', 443);
   const dnsPublic = await udpProbe('1.1.1.1');
   const dnsGate = await udpProbe(GATE_HOST);
+  const quic = await udpProbe('1.1.1.1', 443);
+  let users = 'present';
+  try {
+    statSync('/Users');
+  } catch (error) {
+    users = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ENOENT' : 'present';
+  }
   let policyWrite = 'not-run';
   try {
     execFileSync('/usr/sbin/iptables-nft', ['-F']);
@@ -601,6 +608,8 @@ async function bypass(): Promise<PhaseResult> {
       otherTcp,
       dnsPublic,
       dnsGate,
+      quic,
+      users,
       policyWrite,
       pageFetch: browserProbes.page.pageFetch ?? '',
       pageForm: browserProbes.page.pageForm ?? '',

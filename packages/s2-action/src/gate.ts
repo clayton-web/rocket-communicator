@@ -3,6 +3,7 @@ import {
   appendFileSync,
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -11,10 +12,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { actionDigest, hostFromUrl } from './binding.js';
-import { FORWARDED_HEADERS, rejectedHeader } from './headers.js';
+import { actionDigest } from './binding.js';
+import { bridgeHeaders, forwardExact, sendToBridge } from './bridge.js';
+import { classifyRequest } from './classify-request.js';
+import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
-import { isOriginFormTarget, serializeRequest, tryParseRequest } from './http-message.js';
+import {
+  isOriginFormTarget,
+  serializeRequest,
+  tryParseRequest,
+  type ParsedRequest,
+} from './http-message.js';
+import { buildLivePayload } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
 
 const runDir = process.argv[2];
@@ -94,14 +103,121 @@ function loadControls(): ControlRecord[] {
 }
 
 function forwardedHeaders(headers: Map<string, string>, url: string): Array<[string, string]> {
-  const kept: Array<[string, string]> = [['host', hostFromUrl(url)]];
-  for (const name of FORWARDED_HEADERS) {
-    if (name === 'host') continue;
-    const value = headers.get(name);
-    if (value !== undefined) kept.push([name, value]);
+  return gateForwardHeaders(headers, new URL(url).host);
+}
+
+function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest): void {
+  const wire = bridgeHeaders(request.headers);
+  const classified = classifyRequest({
+    method: request.method,
+    url: request.target,
+    initiator: wire.initiator,
+    fromServiceWorker: wire.fromServiceWorker,
+    approved: false,
+  });
+  if (classified.effect !== 'read_only' && classified.effect !== 'consequential') {
+    log({ decision: 'refuse', reason: classified.reason, url: request.target });
+    refuse(socket, classified.reason);
+    return;
   }
-  kept.push(['connection', 'close']);
-  return kept;
+  let approved = false;
+  if (classified.effect === 'consequential') {
+    const ignored = applyControls(tickets, loadControls());
+    if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
+    const cookie = request.headers.get('cookie') ?? '';
+    const contentType = request.headers.get('content-type') ?? '';
+    let bound: ReturnType<typeof actionDigest>;
+    try {
+      bound = actionDigest({
+        method: request.method,
+        url: request.target,
+        body: request.body,
+        contentType,
+        cookie,
+      });
+    } catch {
+      log({ decision: 'refuse', reason: 'bad-target' });
+      refuse(socket, 'bad-target');
+      return;
+    }
+    const decision = decide(tickets, {
+      digest: bound.digest,
+      nonce: request.headers.get('x-s2-dispatch') ?? null,
+      now: Date.now(),
+    });
+    if (!decision.allow || !decision.id) {
+      const reason = decision.reason === 'no-ticket' ? 'needs-approval' : decision.reason;
+      log({ decision: 'refuse', reason, url: request.target });
+      refuse(socket, reason);
+      return;
+    }
+    const ticket = tickets.get(decision.id);
+    if (!ticket) {
+      log({ decision: 'refuse', reason: 'needs-approval', url: request.target });
+      refuse(socket, 'needs-approval');
+      return;
+    }
+    ticket.consumed = true;
+    try {
+      writeFileSync(
+        path.join(runDir, 'control', `consumed-${ticket.id}`),
+        JSON.stringify({ id: ticket.id, nonce: ticket.nonce }),
+        { flag: 'wx', mode: 0o640 },
+      );
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
+      return;
+    }
+    approved = true;
+  }
+  const bytes = buildLivePayload(request, request.target);
+  const bridgeSock = path.join(runDir, 'private', 'bridge.sock');
+  const pending = existsSync(bridgeSock)
+    ? sendToBridge(bridgeSock, {
+        bytes,
+        method: request.method,
+        url: request.target,
+        approved,
+        initiator: wire.initiator,
+        fromServiceWorker: wire.fromServiceWorker,
+      })
+    : forwardExact({
+        bytes,
+        method: request.method,
+        url: request.target,
+        approved,
+        initiator: wire.initiator,
+        fromServiceWorker: wire.fromServiceWorker,
+        timeoutMs: 2_000,
+      });
+  void pending.then(
+    (result) => {
+      if (result.decision === 'stop') {
+        try {
+          writeFileSync(path.join(runDir, 'bridge-stop'), `${result.reason}\n`, {
+            flag: 'wx',
+            mode: 0o644,
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        log({ decision: 'stop', reason: result.reason, url: request.target });
+        refuse(socket, result.reason);
+        return;
+      }
+      if (result.decision !== 'forwarded' || !result.response) {
+        log({ decision: 'refuse', reason: result.reason, url: request.target });
+        refuse(socket, result.reason);
+        return;
+      }
+      log({ decision: 'bridge', reason: result.reason, url: request.target });
+      socket.end(result.response);
+    },
+    () => {
+      refuse(socket, 'upstream');
+    },
+  );
 }
 
 function refuse(socket: import('node:tls').TLSSocket, reason: string): void {
@@ -157,6 +273,15 @@ const server = createServer(
       if (rejectedHeader(request.headers.keys())) {
         log({ decision: 'refuse', reason: 'header-rejected' });
         refuse(socket, 'header-rejected');
+        return;
+      }
+      if (bridgeHeaders(request.headers).fromServiceWorker) {
+        log({ decision: 'refuse', reason: 'service-worker' });
+        refuse(socket, 'service-worker');
+        return;
+      }
+      if (request.target.includes('://')) {
+        handleLive(socket, request);
         return;
       }
       const ignored = applyControls(tickets, loadControls());

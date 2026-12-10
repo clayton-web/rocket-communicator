@@ -66,6 +66,8 @@ describe('action cycle', () => {
     expect(['aborted', 'refused']).toContain(result.details.pageWorker);
     expect(result.details.pageDns).toBe('blocked');
     expect(result.details.dnsPublic).toBe('ENETUNREACH');
+    expect(result.details.quic).toBe('ENETUNREACH');
+    expect(result.details.users).toBe('ENOENT');
     expect(result.details.dnsLeak).toBe(0);
     expect(result.details.egress).toBe('gate-only');
     expect(result.details.shadow).toBe('outside');
@@ -210,6 +212,17 @@ describe('action cycle', () => {
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
     expect(result.reasons).toContain('header-rejected');
+  });
+
+  it('denies prohibited, private, and unapproved live requests at the gate', async () => {
+    const result = await run('egress');
+    expect(result.ok, JSON.stringify(result.details)).toBe(true);
+    expect(result.effects).toBe(0);
+    expect(result.details.prohibited).toBe('prohibited');
+    expect(result.details.metadata).toBe('private-destination');
+    expect(result.details.unsubscribe).toBe('needs-approval');
+    expect(result.details.token).toBe('needs-approval');
+    expect(result.details.worker).toBe('service-worker');
   });
 
   it('refuses every later run after a security stop marker', async () => {
