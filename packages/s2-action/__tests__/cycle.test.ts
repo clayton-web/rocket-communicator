@@ -98,7 +98,7 @@ describe('action cycle', () => {
     const result = await run('expiry', { ttlMs: 400 });
     expect(result.ok).toBe(true);
     expect(result.effects).toBe(0);
-    expect(result.details.abortedCapture).toBe(true);
+    expect(result.details.abortedCapture, JSON.stringify(result.details)).toBe(true);
     expect(result.details.executor).toBe('expired');
     expect(result.details.gate).toBe('expired');
   });
