@@ -112,17 +112,24 @@ Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint
 
 ## Owner install
 
-The owner install does not use USB or ADB. A collaborator runs the **Android owner test APK** workflow (`workflow_dispatch` on this repository). That run creates a throwaway signing key, builds a signed test APK, and uploads the APK plus `fingerprints.txt` as an Actions artifact named `android-owner-test-apk`. The artifact is kept for 7 days and can be downloaded only by people who can already read this repository. The workflow prints the same two hashes that are in `fingerprints.txt`:
+The owner install does not use USB or ADB. The phone needs Android 12 or newer and a screen lock (PIN, pattern, or password). Do not grant notification access for this check.
 
-- `apk-sha256`: SHA-256 of the APK file
-- `cert-sha256`: SHA-256 of the signing certificate
+A collaborator runs the **Android owner test APK** workflow (`workflow_dispatch`). That run creates a throwaway signing key, builds a signed test APK with the local owner-key check enabled, and uploads `rocket-owner-test.apk` plus `fingerprints.txt` as the Actions artifact `android-owner-test-apk`. The artifact is kept for 7 days. This repository is public, so anyone who can open the workflow run can download the artifact. Each run mints a new signing certificate. Installing a later APK requires uninstalling the previous one, and the phone then creates a new Keystore key that has to be enrolled again.
+
+The workflow log is the source for both hashes. `fingerprints.txt` in the artifact repeats them. Compare what you compute with the log lines:
+
+- `apk-sha256`: SHA-256 of the APK file. This is the integrity check.
+- `cert-sha256`: SHA-256 of the APK signing certificate. The installer does not show this fingerprint.
 
 On the phone:
 
-1. Download the artifact from the workflow run and take `rocket-owner-test.apk` and `fingerprints.txt` out of it.
-2. Compute the APK SHA-256 in a file manager or a hash app and confirm it matches `apk-sha256`. Confirm `cert-sha256` against the certificate shown by the installer before you accept it.
-3. Allow installs from that one source only (the browser, or the file manager you used to open the APK). Install the APK. Then turn that unknown-app permission off again.
-4. Open the app and sign in. The owner shell shows **Owner signing public key**. That text is the P-256 SPKI, PEM encoded (`BEGIN PUBLIC KEY`). Creating or showing it does not require a biometric prompt. Copy that PEM and register it as the enrolled owner key. There is no enrollment button in the app. The private key stays in the Android Keystore and is not shown.
+1. Download the artifact from that workflow run and take out `rocket-owner-test.apk`.
+2. Compute the APK SHA-256 in a file manager or a hash app and confirm it matches `apk-sha256` in the workflow log.
+3. Allow installs from that one source only (the browser, or the file manager you used to open the APK) and install it.
+4. Open the app. This build does not sign in and does not use the network. It opens **Owner key check**. If the phone has no screen lock, set one and open the app again. Do not grant notification access.
+5. The screen shows the P-256 SPKI (`BEGIN PUBLIC KEY`), a **Copy public key** button, the SPKI SHA-256, and whether the key is StrongBox, hardware-backed, or software. Copy that PEM and register it as the enrolled owner key. There is no enrollment button. The private key stays in the Android Keystore and is not shown.
+6. Tap **Test sign**. Approve the biometric or device-credential prompt. The screen verifies the signature locally against that SPKI and low-S, then shows PASS or FAIL.
+7. After the check, turn the unknown-apps permission off again.
 
 ## Notes
 

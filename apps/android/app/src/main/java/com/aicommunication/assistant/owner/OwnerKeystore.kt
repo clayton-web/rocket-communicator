@@ -1,15 +1,19 @@
 package com.aicommunication.assistant.owner
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -80,11 +84,33 @@ internal fun <S> completeBoundSignature(
 
 class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
     /** SPKI of the owner certificate. Creating or reading it does not require biometric auth. */
-    fun publicSpkiPem(): String {
+    fun publicSpkiPem(): String = spkiPem(spkiDer())
+
+    fun spkiSha256(): String = sha256Hex(spkiDer())
+
+    @Suppress("DEPRECATION")
+    fun keyBacking(): String {
+        ensureKey()
+        val key = privateKey()
+        val factory = KeyFactory.getInstance(key.algorithm, OwnerKeystore.ANDROID_KEYSTORE)
+        val info = factory.getKeySpec(key, KeyInfo::class.java)
+        return OwnerKeyReport.backingLabel(info.securityLevel, info.isInsideSecureHardware)
+    }
+
+    fun verifyLocal(payload: ByteArray, signature: ByteArray): Boolean {
+        if (!P256LowS.isLowS(signature)) return false
+        val certificate = keyStore().getCertificate(OwnerKeystore.ALIAS) ?: return false
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(certificate.publicKey)
+        verifier.update(payload)
+        return verifier.verify(signature)
+    }
+
+    private fun spkiDer(): ByteArray {
         ensureKey()
         val certificate = keyStore().getCertificate(OwnerKeystore.ALIAS)
             ?: throw IllegalStateException("owner signing certificate is missing")
-        return spkiPem(certificate.publicKey.encoded)
+        return certificate.publicKey.encoded
     }
 
     override fun sign(
@@ -186,4 +212,33 @@ class DeviceOwnerSigner(private val activity: Activity) : OwnerPayloadSigner {
         const val PREFS = "s2_owner_key"
         const val PROVISIONED = "provisioned"
     }
+}
+
+internal object OwnerKeyReport {
+    val testPayload: ByteArray = "S2-OWNER-TEST\n".encodeToByteArray()
+
+    fun screenLockMissing(context: Context): Boolean {
+        val manager = context.getSystemService(KeyguardManager::class.java) ?: return true
+        return !manager.isDeviceSecure
+    }
+
+    fun backingLabel(securityLevel: Int, insideSecureHardware: Boolean): String {
+        val level = when (securityLevel) {
+            KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox"
+            KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "hardware-backed"
+            KeyProperties.SECURITY_LEVEL_SOFTWARE -> "software"
+            else -> "unknown"
+        }
+        val hardware = if (insideSecureHardware) {
+            "inside secure hardware"
+        } else {
+            "not inside secure hardware"
+        }
+        return "$level; $hardware"
+    }
+}
+
+internal fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.joinToString("") { byte -> "%02x".format(byte) }
 }
