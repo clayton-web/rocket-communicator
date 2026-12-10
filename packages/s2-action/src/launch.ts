@@ -283,7 +283,11 @@ export async function withAdapterRun(
     ) as AdapterPrepared;
     validatePrepared(prepared);
     let seq = 0;
-    const rpc = async (op: string, extra: Record<string, string> = {}): Promise<AdapterAck> => {
+    const rpc = async (
+      op: string,
+      extra: Record<string, string> = {},
+      timeoutMs = 90_000,
+    ): Promise<AdapterAck> => {
       seq += 1;
       const current = seq;
       const cmd = path.join(runDir, 'verdict', 'adapter-cmd.json');
@@ -291,7 +295,7 @@ export async function withAdapterRun(
       writeFileSync(tmp, JSON.stringify({ seq: current, op, ...extra }), { mode: 0o600 });
       renameSync(tmp, cmd);
       const ack = JSON.parse(
-        await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), 90_000, (text) => {
+        await pollText(path.join(runDir, 'verdict', 'adapter-ack.json'), timeoutMs, (text) => {
           try {
             return (JSON.parse(text) as AdapterAck).seq === current;
           } catch {
@@ -313,13 +317,19 @@ export async function withAdapterRun(
       finish: async () => {
         if (finished) return;
         finished = true;
-        await rpc('finish');
+        await rpc('finish', {}, 20_000);
       },
     };
     try {
       await fn(session);
     } finally {
-      if (!finished) await session.finish();
+      if (!finished) {
+        try {
+          await session.finish();
+        } catch {
+          child.kill('SIGKILL');
+        }
+      }
     }
   } catch (error) {
     child.kill('SIGKILL');

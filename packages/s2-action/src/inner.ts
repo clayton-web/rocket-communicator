@@ -148,6 +148,7 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
     ],
     {
       encoding: 'utf8',
+      timeout: 60_000,
       env: childEnv({
         S2_PLAYWRIGHT_ENTRY: playwrightEntry,
         S2_CHROME_EXECUTABLE: chromeExecutable,
@@ -1053,6 +1054,7 @@ function runAdapter(): Finished {
       continue;
     }
     const ack: Record<string, string | number> = { seq: cmd.seq ?? 0, op: cmd.op ?? '' };
+    try {
     if (cmd.op === 'authorize' && cmd.payload && cmd.signature) {
       writeFileSync(
         path.join(runDir, 'staged-approval.json'),
@@ -1105,6 +1107,11 @@ function runAdapter(): Finished {
       break;
     } else {
       ack.reason = 'unknown';
+    }
+    } catch (error) {
+      ack.reason = 'driver-failed';
+      ack.effects = 0;
+      reasons.push(error instanceof Error ? error.message.slice(0, 200) : 'driver-failed');
     }
     writeFileSync(path.join(runDir, 'verdict', 'adapter-ack.json'), JSON.stringify(ack));
   }
