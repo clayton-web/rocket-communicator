@@ -1,5 +1,10 @@
 import { createPublicKey, verify } from 'node:crypto';
+
+import type { DbClient } from '@aicaa/db';
+
 import { productionOwnerPublicKeyPem } from '@/lib/core/production-owner-key';
+import { confirmPreparedOwnerDigest } from '@/lib/core/s2-owner-store';
+import { getDb } from '@/lib/db/server';
 
 /**
  * Same canonical message and decision as packages/s2-action/src/owner-approval.ts.
@@ -211,12 +216,90 @@ export function decideSyntheticOwnerApproval(input: {
   return decideWithKey(syntheticPublicKeyPem, input);
 }
 
-/** Production owner approvals. Only the pinned SPKI is accepted. */
-export function decideDeliveredOwnerApproval(input: {
+/**
+ * Test-only public key. Production ignores it, and the setter throws when NODE_ENV is production.
+ * The confirm route never calls the setter.
+ */
+let testOwnerPublicKeyPem: string | null = null;
+
+export function setOwnerGateTestPublicKey(pem: string | null): void {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('The owner gate test key cannot be set in production.');
+  }
+  testOwnerPublicKeyPem = pem;
+}
+
+function verificationKeyPem(): string {
+  if (process.env.NODE_ENV !== 'production' && testOwnerPublicKeyPem) {
+    return testOwnerPublicKeyPem;
+  }
+  return productionOwnerPublicKeyPem();
+}
+
+function preliminaryOwnerDecision(input: {
   s2ActionId: string;
   payload: string;
   signatureBase64: string;
   now: number;
-}): DeliveredOwnerDecision {
-  return decideWithKey(productionOwnerPublicKeyPem(), input);
+  publicKeyPem: string;
+}): { ok: true; claims: ApprovalClaims } | { ok: false; reason: OwnerRejection } {
+  const claims = parseApprovalPayload(input.payload);
+  if (!claims) return { ok: false, reason: 'bad-signature' };
+  if (claims.id !== input.s2ActionId) return { ok: false, reason: 'action-mismatch' };
+  if (!isP256PublicKey(input.publicKeyPem)) return { ok: false, reason: 'wrong-key' };
+  const signature = Buffer.from(input.signatureBase64, 'base64');
+  if (!isLowS(signature)) return { ok: false, reason: 'bad-signature' };
+  let verified = false;
+  try {
+    verified = verify(
+      null,
+      Buffer.from(input.payload),
+      createPublicKey(input.publicKeyPem),
+      signature,
+    );
+  } catch {
+    return { ok: false, reason: 'bad-signature' };
+  }
+  if (!verified) return { ok: false, reason: 'wrong-key' };
+  return { ok: true, claims };
+}
+
+/**
+ * Production owner approvals. The digest and the single-use nonce come from core_action_event.
+ * The in-memory prepared map and replay set are not read here.
+ */
+export async function decideDeliveredOwnerApproval(
+  input: {
+    organizationId: string;
+    s2ActionId: string;
+    payload: string;
+    signatureBase64: string;
+    now: number;
+    approvalId: string;
+    actionHash: string;
+  },
+  db?: DbClient,
+): Promise<DeliveredOwnerDecision> {
+  const keyPem = verificationKeyPem();
+  const preliminary = preliminaryOwnerDecision({ ...input, publicKeyPem: keyPem });
+  if (!preliminary.ok) return preliminary;
+  const database = db ?? (await getDb());
+  const approval = await database.coreApproval.findFirst({
+    where: { id: input.approvalId, organizationId: input.organizationId },
+  });
+  if (!approval || approval.actionHash !== input.actionHash) {
+    return { ok: false, reason: 'action-mismatch' };
+  }
+  return confirmPreparedOwnerDigest(database, {
+    organizationId: input.organizationId,
+    actionId: input.s2ActionId,
+    nonce: preliminary.claims.approvalNonce,
+    digest: preliminary.claims.digest,
+    cost: preliminary.claims.cost,
+    expiresAt: preliminary.claims.expiresAt,
+    payload: input.payload,
+    signatureBase64: input.signatureBase64,
+    publicKeyPem: keyPem,
+    expectedRequestId: approval.requestId,
+  });
 }

@@ -30,6 +30,7 @@ import {
   decideSyntheticOwnerApproval,
   enrollSyntheticOwnerKey,
   resetSyntheticOwnerEnrollment,
+  setOwnerGateTestPublicKey,
 } from '@/lib/core/s2-owner-gate';
 
 const owner = {
@@ -260,8 +261,32 @@ describe('confirm route owner signature', () => {
     expect(confirmTurn).not.toHaveBeenCalled();
   });
 
+  it('does not call confirmTurn when the production verdict fails', async () => {
+    vi.mocked(confirmTurn).mockClear();
+    const other = signed(keyPair());
+    const result = await post({
+      approvalId: 'cap_test',
+      actionHash: 'hash',
+      s2ActionId: actionId,
+      ownerPayload: other.payload,
+      ownerSignature: other.signature,
+    });
+    expect(result.status).toBe(409);
+    expect(result.message).toContain('wrong-key');
+    expect(confirmTurn).not.toHaveBeenCalled();
+  });
+
+  it('refuses a test owner key when NODE_ENV is production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      expect(() => setOwnerGateTestPublicKey(publicPem(enrolled))).toThrow(/production/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('still calls confirmTurn when the production owner check passes', async () => {
-    vi.mocked(decideDeliveredOwnerApproval).mockReturnValueOnce({ ok: true });
+    vi.mocked(decideDeliveredOwnerApproval).mockResolvedValueOnce({ ok: true });
     vi.mocked(confirmTurn).mockClear();
     const result = await post({
       approvalId: 'cap_test',

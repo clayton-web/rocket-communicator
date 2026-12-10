@@ -25,6 +25,9 @@ import java.io.Serializable
  *
  * @param approvalId 
  * @param actionHash 
+ * @param s2ActionId 
+ * @param ownerPayload 
+ * @param ownerSignature 
  */
 
 
@@ -34,7 +37,16 @@ data class ConfirmCoreTurnRequest (
     val approvalId: kotlin.String,
 
     @Json(name = "actionHash")
-    val actionHash: kotlin.String
+    val actionHash: kotlin.String,
+
+    @Json(name = "s2ActionId")
+    val s2ActionId: kotlin.String,
+
+    @Json(name = "ownerPayload")
+    val ownerPayload: kotlin.String,
+
+    @Json(name = "ownerSignature")
+    val ownerSignature: kotlin.String
 
 ) : Serializable {
     companion object {

@@ -147,9 +147,6 @@ fun CoreChatScreen(
         }
         val bound = boundActionOf(s2Action)
         val presentation = bound?.let { actionPresentation(it) }
-        val nonce = remember(bound?.actionId, bound?.digest, bound?.expiresAtEpochMs) {
-            S2OwnerMessage.newApprovalNonce()
-        }
         if (waiting && approvalId.isNotEmpty() && bound != null && presentation != null) {
             OwnerApprovalScreen(
                 presentation = presentation,
@@ -162,7 +159,7 @@ fun CoreChatScreen(
                         bound.digest,
                         bound.expiresAtEpochMs,
                         bound.cost,
-                        nonce
+                        bound.nonce
                     )
                     payloadSigner.sign(
                         payload.toByteArray(Charsets.UTF_8),
@@ -202,23 +199,10 @@ fun CoreChatScreen(
             )
         } else if (waiting && approvalId.isNotEmpty()) {
             Text(
-                text = stringResource(R.string.core_waiting_approval),
-                modifier = Modifier.testTag("core_approval_card"),
+                text = stringResource(R.string.core_confirm_unavailable),
+                modifier = Modifier.testTag("core_confirm_unavailable"),
                 color = AicaaColors.ink
             )
-            AicaaFilledButton(
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        apply(repository.confirm(approvalId, actionHash))
-                        busy = false
-                    }
-                },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().testTag("core_confirm_button")
-            ) {
-                Text(stringResource(R.string.core_confirm))
-            }
             AicaaTextButton(
                 onClick = {
                     busy = true

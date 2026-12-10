@@ -29,7 +29,8 @@ class OwnerApprovalScreenTest {
         contentType = "application/x-www-form-urlencoded",
         cost = "0",
         digest = "ab".repeat(32),
-        expiresAtEpochMs = 1_700_000_000_000L
+        expiresAtEpochMs = 1_700_000_000_000L,
+        nonce = "n".repeat(64)
     )
 
     @Test

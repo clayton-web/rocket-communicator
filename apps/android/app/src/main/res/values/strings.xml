@@ -243,6 +243,7 @@
     <string name="core_objective_label">Objective</string>
     <string name="core_objective_send">Run objective</string>
     <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
+    <string name="core_confirm_unavailable">This approval cannot be confirmed. The signed action is missing.</string>
     <string name="core_confirm">Confirm</string>
     <string name="core_reject">Reject</string>
     <string name="owner_approval_title">Approve this action</string>

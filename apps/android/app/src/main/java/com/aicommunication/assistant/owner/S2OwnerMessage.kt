@@ -42,7 +42,8 @@ data class BoundActionFields(
     val contentType: String,
     val cost: String,
     val digest: String,
-    val expiresAtEpochMs: Long
+    val expiresAtEpochMs: Long,
+    val nonce: String
 )
 
 data class ActionPresentation(
