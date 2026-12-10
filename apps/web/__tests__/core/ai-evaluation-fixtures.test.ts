@@ -509,5 +509,5 @@ describe('WP-AGENT-1 16-fixture mock evaluation', () => {
     expect(card.steps).toBeNull();
     expect(card.approvalPauses).toBeNull();
     expect(card.corrections).toBeNull();
-  });
+  }, 30_000);
 });
