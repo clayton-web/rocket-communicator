@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTION_TTL_MS, sha256 } from '@aicaa/s2-action';
+import { describe, expect, it } from 'vitest';
+import { ACTION_TTL_MS, flipEcdsaS, sha256 } from '@aicaa/s2-action';
 import {
   approvalSummary,
   createMemoryS2Gate,
@@ -259,7 +260,7 @@ describe('authorization bypass', () => {
     expect(session.browser.performed).toEqual([]);
   });
 
-  it('rejects a different key, a rewritten digest, a reused nonce, and a stopped session', async () => {
+  it('rejects a different key, a rewritten digest, and a stopped session', async () => {
     const session = startSession('anthropic');
     const waiting = await session.operator.step({
       response: {
@@ -298,30 +299,6 @@ describe('authorization bypass', () => {
     expect(await session.operator.step(both)).toMatchObject({ ok: false, reason: 'invalid-step' });
     const executed = await session.operator.step({ approval: real });
     expect(executed).toMatchObject({ ok: true, disposition: 'unverified' });
-    expect(session.browser.dispatched).toEqual([BODY]);
-
-    const again = await session.operator.step({
-      response: {
-        type: 'message',
-        role: 'assistant',
-        usage: { input_tokens: 0, output_tokens: 0 },
-        content: [
-          {
-            type: 'tool_use',
-            name: 'left_click',
-            toolset_name: 'computer',
-            input: { coordinate: [20, 20] },
-          },
-        ],
-      },
-    });
-    expect(again).toMatchObject({ ok: true, disposition: 'awaiting_approval' });
-    if (!again.ok || again.disposition !== 'awaiting_approval') return;
-    const reused = signPrepared(session.keys.privateKeyPem, again.prepared, 'nonce-a');
-    expect(await session.operator.step({ approval: reused })).toMatchObject({
-      ok: false,
-      reason: 'reused-approval',
-    });
     expect(session.browser.dispatched).toEqual([BODY]);
 
     const stopped = startSession('openai');
@@ -384,6 +361,55 @@ describe('authorization bypass', () => {
       gate.authorize(expired.action.id, late, 1_700_000_000_000 + ACTION_TTL_MS + 1),
     ).toMatchObject({ ok: false, reason: 'expired' });
     expect(dispatched).toEqual([BODY]);
+  });
+
+  it('rejects a high-S signature, an Ed25519 key, and a fresh signature of the same action and nonce', () => {
+    const keys = ownerKeys();
+    const now = 1_700_000_000_000;
+    const spend = { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 };
+    const gate = createMemoryS2Gate({
+      publicKeyPem: keys.publicKeyPem,
+      spend,
+      dispatch: async () => {},
+    });
+    const prepared = gate.prepare(EFFECT, now);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const approval = signPrepared(keys.privateKeyPem, prepared.action, 'a'.repeat(32));
+    const flipped = flipEcdsaS(approval.signature);
+    expect(flipped).not.toBeNull();
+    if (!flipped) return;
+    expect(
+      gate.authorize(prepared.action.id, { payload: approval.payload, signature: flipped }, now),
+    ).toMatchObject({ ok: false, reason: 'approval' });
+
+    const ed = generateKeyPairSync('ed25519');
+    const edGate = createMemoryS2Gate({
+      publicKeyPem: ed.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      spend,
+      dispatch: async () => {},
+    });
+    const edPrepared = edGate.prepare(EFFECT, now);
+    expect(edPrepared.ok).toBe(true);
+    if (!edPrepared.ok) return;
+    const edApproval = signPrepared(
+      ed.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      edPrepared.action,
+      'b'.repeat(32),
+    );
+    expect(edGate.authorize(edPrepared.action.id, edApproval, now)).toMatchObject({
+      ok: false,
+      reason: 'approval',
+    });
+
+    const first = signPrepared(keys.privateKeyPem, prepared.action, 'c'.repeat(32));
+    const second = signPrepared(keys.privateKeyPem, prepared.action, 'c'.repeat(32));
+    expect(first.signature.equals(second.signature)).toBe(false);
+    expect(gate.authorize(prepared.action.id, first, now)).toEqual({ ok: true });
+    expect(gate.authorize(prepared.action.id, second, now)).toMatchObject({
+      ok: false,
+      reason: 'reused-approval',
+    });
   });
 
   it('does not perform a modifier click the browser did not classify as a request', async () => {

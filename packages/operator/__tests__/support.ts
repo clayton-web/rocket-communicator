@@ -1,5 +1,5 @@
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
-import { approvalPayload, type ApprovalClaims } from '@aicaa/s2-action';
+import { approvalPayload, normalizeLowS, type ApprovalClaims } from '@aicaa/s2-action';
 import {
   createOperator,
   type ComputerAction,
@@ -71,7 +71,7 @@ export function scriptedBrowser(
 }
 
 export function ownerKeys(): { publicKeyPem: string; privateKeyPem: string } {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   return {
     publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
@@ -93,7 +93,7 @@ export function signPrepared(
   const payload = approvalPayload(claims);
   return {
     payload,
-    signature: sign(null, Buffer.from(payload), createPrivateKey(privateKeyPem)),
+    signature: normalizeLowS(sign(null, Buffer.from(payload), createPrivateKey(privateKeyPem))),
   };
 }
 

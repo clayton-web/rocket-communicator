@@ -25,7 +25,7 @@ Spend uses `assertS2Spend`, `calculatedCostUsd`, and the recorded ceilings (`TAS
 - The browser is an interface. This package does not launch Chrome.
 - The owner key is supplied by the caller. Signing stays outside this package. The approval summary shows method, origin, path and query, content-type, body length, a bounded body preview, the full body sha256, cost, and expiry. A summary that would be truncated is refused. The raw body is not otherwise displayed.
 - Checkpoint and usage stay in memory.
-- `signApproval` and the S2 role uids are not exported. Ticket issue, arm, consume, and cancel go through helpers that set those uids inside S2.
+- `signApproval` and the S2 role uids are not exported. The in-process gate accepts an owner approval only through `evaluateOwnerApproval`: a P-256 key, a low-S DER signature, the prepared digest, and an expiry within 120 seconds. Replay is the action id plus the owner nonce. Ticket issue, arm, consume, and cancel go through helpers that set those uids inside S2.
 - Vendor `safety_decision`, `pending_safety_checks`, and function-call signatures are not authorization. A non-empty OpenAI safety-check list stops the step.
 - Actions outside the six (drag, wait, zoom, `read_page`, `javascript_exec`, file upload, history navigation) fail the response before anything runs.
 - A batch stops at the first consequential action. Later actions in that response are not run.
