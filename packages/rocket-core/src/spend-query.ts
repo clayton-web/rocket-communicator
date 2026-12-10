@@ -134,22 +134,31 @@ export function conversationalSpend(
 
 const COUNTED_STATES = `commitment_state IN ('outstanding', 'settled', 'uncertain')`;
 const COUNTED_KIND = `kind = 'ai_cost_commitment' AND ${COUNTED_STATES}`;
+/**
+ * Postgres orders NaN above every finite value, including infinity.
+ * A finite non-negative cost is therefore strictly below infinity.
+ * Null, negative, NaN, and infinite costs stay out of every sum.
+ */
+const FINITE_NONNEG_COST = `cost_amount >= 0 AND cost_amount < 'Infinity'::double precision`;
+const MALFORMED_COST = `(
+            cost_amount IS NULL
+            OR cost_amount < 0
+            OR cost_amount >= 'Infinity'::double precision
+          )`;
 
 /**
  * One row of task, organization-month, and global-month totals from core_usage_record.
  * $1 is a JSON array of execution ids. $2 is the organization id.
  * $3 and $4 are the UTC month bounds. A missing or non-numeric column is not zero.
+ * A negative or non-finite cost is malformed only for the organization that
+ * owns it. Other organizations' sums skip that row, so it cannot refuse them.
  */
 export function durableSpendSql(): string {
   return `
     SELECT
       COUNT(*) FILTER (
         WHERE ${COUNTED_KIND}
-          AND (
-            cost_amount IS NULL
-            OR cost_amount < 0
-            OR cost_amount <> cost_amount
-          )
+          AND ${MALFORMED_COST}
           AND (
             execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
             OR (
@@ -161,16 +170,19 @@ export function durableSpendSql(): string {
       )::int AS malformed_count,
       COALESCE(SUM(cost_amount) FILTER (
         WHERE ${COUNTED_KIND}
+          AND ${FINITE_NONNEG_COST}
           AND execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
       ), 0)::float8 AS task_usd,
       COALESCE(SUM(cost_amount) FILTER (
         WHERE ${COUNTED_KIND}
+          AND ${FINITE_NONNEG_COST}
           AND organization_id = $2
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
       ), 0)::float8 AS organization_month_usd,
       COALESCE(SUM(cost_amount) FILTER (
         WHERE ${COUNTED_KIND}
+          AND ${FINITE_NONNEG_COST}
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
       ), 0)::float8 AS global_month_usd
@@ -187,6 +199,8 @@ export function durableSpendByModelSql(): string {
     JOIN core_execution AS e ON e.id = u.execution_id
     WHERE u.kind = 'ai_cost_commitment'
       AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+      AND u.cost_amount >= 0
+      AND u.cost_amount < 'Infinity'::double precision
       AND u.recorded_at >= $1::timestamptz
       AND u.recorded_at < $2::timestamptz
     GROUP BY e.model_provider, e.model_id
@@ -203,6 +217,8 @@ export function durableSpendByCapabilitySql(): string {
     JOIN core_request AS r ON r.id = e.request_id
     WHERE u.kind = 'ai_cost_commitment'
       AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+      AND u.cost_amount >= 0
+      AND u.cost_amount < 'Infinity'::double precision
       AND u.recorded_at >= $1::timestamptz
       AND u.recorded_at < $2::timestamptz
     GROUP BY r.workflow_id

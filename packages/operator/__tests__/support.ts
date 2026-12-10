@@ -113,7 +113,7 @@ export function startSession(
     organizationMonthUsd: 0,
     globalMonthUsd: 0,
   },
-  limits?: SpendLimitConfig,
+  limits: SpendLimitConfig = SPEND_LIMITS_OFF,
 ): Running {
   const keys = ownerKeys();
   let now = 1_700_000_000_000;
@@ -135,7 +135,7 @@ export function startSession(
       actorId: 'owner-1',
     },
     spend,
-    limits: limits ?? SPEND_LIMITS_OFF,
+    limits,
     publicKeyPem: keys.publicKeyPem,
   });
   if (!started.ok) throw new Error(started.reason);

@@ -2,11 +2,17 @@
  * Durable spend SQL and the operation-key ledger on in-process Postgres.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 
 import {
+  blankSignals,
   durableSpendByModelSql,
   durableSpendSql,
+  LIVENESS_STALE_MS,
   parseDurableSpendRow,
   utcMonthWindow,
   withinSpendLimits,
@@ -26,6 +32,106 @@ import { createTestDatabase } from '../src/testing.js';
 
 function sha(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+const MIGRATIONS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../prisma/migrations',
+);
+const COST_MIGRATION = '20261210230000_core_usage_cost_finite';
+
+async function applyMigrations(client: PGlite, skip: readonly string[] = []): Promise<void> {
+  const dirs = readdirSync(MIGRATIONS_DIR)
+    .filter((name) => statSync(path.join(MIGRATIONS_DIR, name)).isDirectory())
+    .filter((name) => !skip.includes(name))
+    .sort();
+  for (const dir of dirs) {
+    await client.exec(readFileSync(path.join(MIGRATIONS_DIR, dir, 'migration.sql'), 'utf8'));
+  }
+}
+
+async function recordPrepared(
+  db: Awaited<ReturnType<typeof createTestDatabase>>,
+  organizationId: string,
+  actionId: string,
+  operationKey: string,
+  mark: string,
+): Promise<void> {
+  await recordS2Event(db.prisma, {
+    organizationId,
+    actionId,
+    nonce: `prep${mark}`,
+    kind: 'action_prepared',
+    actorRole: 'executor',
+    digest: sha(`digest-${mark}`),
+    bodySha256: sha('body'),
+    cookieSha256: sha('cookie'),
+    contentType: 'application/json',
+    method: 'POST',
+    approvalPayload: JSON.stringify({ operationKey }),
+    decision: `pre${mark}`,
+  });
+}
+
+async function recordGate(
+  db: Awaited<ReturnType<typeof createTestDatabase>>,
+  organizationId: string,
+  actionId: string,
+  operationKey: string,
+  mark: string,
+): Promise<void> {
+  const fields = {
+    bodySha256: sha('body'),
+    cookieSha256: sha('cookie'),
+    contentType: 'application/json',
+    method: 'POST' as const,
+  };
+  await recordS2Event(db.prisma, {
+    organizationId,
+    actionId,
+    nonce: `prep${mark}`,
+    kind: 'action_prepared',
+    actorRole: 'executor',
+    digest: sha(`digest-${mark}`),
+    ...fields,
+    approvalPayload: JSON.stringify({ operationKey }),
+    decision: `req${mark}`,
+  });
+  await recordS2Event(db.prisma, {
+    organizationId,
+    actionId,
+    nonce: `gate${mark}`,
+    kind: 'gate_dispatch',
+    actorRole: 'gate',
+    digest: sha(`gate-${mark}`),
+    ...fields,
+    decision: 'forward',
+  });
+}
+
+async function outcomeRows(
+  db: Awaited<ReturnType<typeof createTestDatabase>>,
+  organizationId: string,
+  actionId: string,
+) {
+  return db.prisma.coreActionEvent.findMany({
+    where: { organizationId, actionId, kind: 'consequential_outcome' },
+  });
+}
+
+async function releasedRow(
+  db: Awaited<ReturnType<typeof createTestDatabase>>,
+  organizationId: string,
+  actionId: string,
+) {
+  return db.prisma.coreActionEvent.findFirst({
+    where: {
+      organizationId,
+      actionId,
+      kind: 'consequential_outcome',
+      decision: 'released',
+    },
+  });
 }
 
 describe('durable spend SQL on Postgres', () => {
@@ -356,6 +462,371 @@ describe('consequential ledger on Postgres', () => {
       expect(released).toBeNull();
     } finally {
       await db.close();
+    }
+  });
+
+  it('D1 stop reloads gate evidence prepared after construction', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orglate${stamp}`;
+      const stopId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await recordGate(db, org, stopId, sha(`stop-${stamp}`), `${stamp}s`);
+      await host.stopEverything(Date.now());
+      expect(await readConsequentialOutcome(db.prisma, org, stopId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, org, stopId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('C1 cancel preserves only the cancelled task and leaves unrelated actions', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgc1${stamp}`;
+      const heldKey = sha(`held-${stamp}`);
+      const heldId = randomBytes(8).toString('hex');
+      const gatedId = randomBytes(8).toString('hex');
+      const preparedId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      host.submit({
+        id: 'task-x',
+        capability: 'C1',
+        turns: [
+          {
+            action: null,
+            signals: blankSignals(),
+            holdOutstanding: true,
+            usage: {
+              inputTokens: 1,
+              cachedInputTokens: 0,
+              outputTokens: 1,
+              source: 'provider',
+            },
+            consequential: { key: heldKey },
+          },
+        ],
+      });
+      await host.step(0);
+      expect(host.task('task-x')?.status).toBe('running');
+      await recordGate(db, org, heldId, heldKey, `${stamp}x`);
+      await recordGate(db, org, gatedId, sha(`other-gate-${stamp}`), `${stamp}g`);
+      await recordPrepared(db, org, preparedId, sha(`other-prep-${stamp}`), `${stamp}p`);
+      await expect(host.cancel('task-x')).resolves.toEqual({ ok: true, status: 'cancelled' });
+      expect(await readConsequentialOutcome(db.prisma, org, heldId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, org, heldId)).toBeNull();
+      expect(await outcomeRows(db, org, gatedId)).toEqual([]);
+      expect(await outcomeRows(db, org, preparedId)).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('C2 cancel of a missing task writes nothing', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgc2${stamp}`;
+      const gatedId = randomBytes(8).toString('hex');
+      const preparedId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await recordGate(db, org, gatedId, sha(`gate-${stamp}`), `${stamp}g`);
+      await recordPrepared(db, org, preparedId, sha(`prep-${stamp}`), `${stamp}p`);
+      await expect(host.cancel('nope')).resolves.toEqual({ ok: false, reason: 'missing' });
+      expect(await outcomeRows(db, org, gatedId)).toEqual([]);
+      expect(await outcomeRows(db, org, preparedId)).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('D2 kill and host loss preserve gate evidence loaded after construction', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const usage = {
+        inputTokens: 1,
+        cachedInputTokens: 0,
+        outputTokens: 1,
+        source: 'provider' as const,
+      };
+      const killOrg = `orgkill${stamp}`;
+      const killKey = sha(`kill-${stamp}`);
+      const killId = randomBytes(8).toString('hex');
+      const killed = await createDurableExecutionCoordinator(db.prisma, killOrg, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      killed.submit({
+        id: 'open',
+        capability: 'C1',
+        turns: [
+          {
+            action: null,
+            signals: blankSignals(),
+            holdOutstanding: true,
+            usage,
+            consequential: { key: killKey },
+          },
+        ],
+      });
+      await killed.step(0);
+      expect(killed.task('open')?.status).toBe('running');
+      await recordGate(db, killOrg, killId, killKey, `${stamp}k`);
+      await killed.kill();
+      expect(await readConsequentialOutcome(db.prisma, killOrg, killId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, killOrg, killId)).toBeNull();
+
+      const lossOrg = `orgloss${stamp}`;
+      const lossKey = sha(`loss-${stamp}`);
+      const lossId = randomBytes(8).toString('hex');
+      const lost = await createDurableExecutionCoordinator(db.prisma, lossOrg, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      lost.submit({
+        id: 'held',
+        capability: 'C1',
+        turns: [
+          {
+            action: null,
+            signals: blankSignals(),
+            holdOutstanding: true,
+            usage,
+            consequential: { key: lossKey },
+          },
+        ],
+      });
+      await lost.step(0);
+      await recordGate(db, lossOrg, lossId, lossKey, `${stamp}h`);
+      await lost.step(LIVENESS_STALE_MS + 1);
+      expect(lost.task('held')).toMatchObject({ status: 'interrupted', stopReason: 'host_lost' });
+      expect(await readConsequentialOutcome(db.prisma, lossOrg, lossId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, lossOrg, lossId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('K1 kill preserves a gate with no in-memory holder and releases a prepared action', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgk1${stamp}`;
+      const gatedId = randomBytes(8).toString('hex');
+      const preparedId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await recordGate(db, org, gatedId, sha(`gate-${stamp}`), `${stamp}g`);
+      await recordPrepared(db, org, preparedId, sha(`prep-${stamp}`), `${stamp}p`);
+      await host.kill();
+      expect(await readConsequentialOutcome(db.prisma, org, gatedId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, org, gatedId)).toBeNull();
+      expect(await releasedRow(db, org, preparedId)).not.toBeNull();
+      expect(await readConsequentialOutcome(db.prisma, org, preparedId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('H1 host loss preserves a gate with no in-memory holder and releases a prepared action', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgh1${stamp}`;
+      const gatedId = randomBytes(8).toString('hex');
+      const preparedId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await host.step(0);
+      await recordGate(db, org, gatedId, sha(`gate-${stamp}`), `${stamp}g`);
+      await recordPrepared(db, org, preparedId, sha(`prep-${stamp}`), `${stamp}p`);
+      await host.step(LIVENESS_STALE_MS + 1);
+      expect(await readConsequentialOutcome(db.prisma, org, gatedId)).toBe('outcome_uncertain');
+      expect(await releasedRow(db, org, gatedId)).toBeNull();
+      expect(await releasedRow(db, org, preparedId)).not.toBeNull();
+      expect(await readConsequentialOutcome(db.prisma, org, preparedId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+describe('usage cost constraint', () => {
+  it('N2 fails loudly when a stored cost is negative or not finite and leaves the row', async () => {
+    const client = new PGlite();
+    try {
+      await applyMigrations(client, [COST_MIGRATION]);
+      await client.exec(`
+        INSERT INTO core_usage_record (
+          id, execution_id, organization_id, kind, unit, cost_amount, measurement_class
+        ) VALUES (
+          'cu_bad', 'ex_bad', 'org_bad', 'ai_cost_commitment', 'usd', -1, 'estimated'
+        )
+      `);
+      const sql = readFileSync(path.join(MIGRATIONS_DIR, COST_MIGRATION, 'migration.sql'), 'utf8');
+      await expect(client.exec(sql)).rejects.toThrow(/negative or not finite/);
+      const still = await client.query<{ cost_amount: number }>(
+        `SELECT cost_amount FROM core_usage_record WHERE id = 'cu_bad'`,
+      );
+      expect(still.rows[0]?.cost_amount).toBe(-1);
+      const constraint = await client.query<{ conname: string }>(
+        `SELECT conname FROM pg_constraint WHERE conname = 'core_usage_record_cost_amount_finite_nonneg_check'`,
+      );
+      expect(constraint.rows).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('N2 refuses a negative reservation as malformed and rejects a non-finite stored cost', async () => {
+    const db = await createTestDatabase();
+    try {
+      const present = await db.pglite.query<{ conname: string }>(
+        `SELECT conname FROM pg_constraint WHERE conname = 'core_usage_record_cost_amount_finite_nonneg_check'`,
+      );
+      expect(present.rows.map((row) => row.conname)).toEqual([
+        'core_usage_record_cost_amount_finite_nonneg_check',
+      ]);
+      await db.prisma.coreUsageRecord.create({
+        data: {
+          id: 'cu_null_cost',
+          executionId: 'ex_null',
+          organizationId: 'org_null',
+          kind: 'input_tokens',
+          quantity: 1,
+          unit: 'token',
+          costAmount: null,
+          measurementClass: 'estimated',
+        },
+      });
+      await expect(
+        db.pglite.exec(`
+          INSERT INTO core_usage_record (
+            id, execution_id, organization_id, kind, unit, cost_amount, measurement_class
+          ) VALUES (
+            'cu_nan', 'ex_nan', 'org_nan', 'ai_cost_commitment', 'usd', 'NaN'::float8, 'estimated'
+          )
+        `),
+      ).rejects.toThrow(/core_usage_record_cost_amount_finite_nonneg_check/);
+      await expect(
+        db.pglite.exec(`
+          INSERT INTO core_usage_record (
+            id, execution_id, organization_id, kind, unit, cost_amount, measurement_class
+          ) VALUES (
+            'cu_inf', 'ex_inf', 'org_inf', 'ai_cost_commitment', 'usd', 'Infinity'::float8, 'estimated'
+          )
+        `),
+      ).rejects.toThrow(/core_usage_record_cost_amount_finite_nonneg_check/);
+
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgcost${stamp}`;
+      const request = await createCoreRequest(db.prisma, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'synthetic-ai-browse v1; objective cost',
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: `cost-${stamp}`,
+      });
+      const execution = await createCoreExecution(db.prisma, {
+        requestId: request.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      const base = {
+        organizationId: org,
+        requestId: request.record.id,
+        executionId: execution.id,
+        callClass: 'planning',
+        pricingVersion: 's1-mock',
+        limits: SPEND_LIMITS_OFF,
+      };
+      await expect(
+        reserveCoreSpend(db.prisma, { ...base, callSequence: 1, reservationUsd: -1 }),
+      ).resolves.toEqual({ outcome: 'refused', reason: 'malformed' });
+      await expect(
+        reserveCoreSpend(db.prisma, {
+          ...base,
+          callSequence: 2,
+          reservationUsd: Number.NaN,
+        }),
+      ).resolves.toEqual({ outcome: 'refused', reason: 'unknown_price' });
+      await expect(
+        reserveCoreSpend(db.prisma, {
+          ...base,
+          callSequence: 3,
+          reservationUsd: Number.POSITIVE_INFINITY,
+        }),
+      ).resolves.toEqual({ outcome: 'refused', reason: 'unknown_price' });
+      const reserved = await reserveCoreSpend(db.prisma, {
+        ...base,
+        callSequence: 4,
+        reservationUsd: 0,
+      });
+      expect(reserved.outcome).toBe('reserved');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('a non-finite or negative cost in one org does not refuse another org', async () => {
+    const client = new PGlite();
+    try {
+      await applyMigrations(client, [COST_MIGRATION]);
+      const now = new Date();
+      const month = utcMonthWindow(now);
+      const at = now.toISOString();
+      await client.exec(`
+        INSERT INTO core_usage_record (
+          id, execution_id, organization_id, kind, unit, cost_amount, measurement_class,
+          commitment_state, recorded_at
+        ) VALUES
+          ('cu_nan', 'ex_a', 'org_a', 'ai_cost_commitment', 'usd', 'NaN'::float8, 'estimated', 'outstanding', '${at}'),
+          ('cu_neg', 'ex_a2', 'org_a', 'ai_cost_commitment', 'usd', -4, 'estimated', 'settled', '${at}'),
+          ('cu_ok', 'ex_b', 'org_b', 'ai_cost_commitment', 'usd', 2.5, 'estimated', 'outstanding', '${at}')
+      `);
+      const clean = await client.query(durableSpendSql(), [
+        JSON.stringify(['ex_b']),
+        'org_b',
+        month.start.toISOString(),
+        month.end.toISOString(),
+      ]);
+      const parsed = parseDurableSpendRow(clean.rows[0]);
+      expect(parsed).toMatchObject({
+        ok: true,
+        totals: { taskUsd: 2.5, organizationMonthUsd: 2.5, globalMonthUsd: 2.5 },
+      });
+      const owner = await client.query(durableSpendSql(), [
+        JSON.stringify(['ex_a', 'ex_a2']),
+        'org_a',
+        month.start.toISOString(),
+        month.end.toISOString(),
+      ]);
+      expect(parseDurableSpendRow(owner.rows[0])).toEqual({ ok: false, reason: 'malformed' });
+    } finally {
+      await client.close();
     }
   });
 });
