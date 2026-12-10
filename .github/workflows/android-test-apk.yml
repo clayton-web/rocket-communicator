@@ -1,8 +1,13 @@
 name: Android owner test APK
 
-# Manual only. The signing key exists for this run and is not stored.
+# Manual owner install. workflow_dispatch is the way to run it after this file is on main.
+# The pull_request path is only so this change can be validated once: GitHub
+# does not list a workflow_dispatch file until it is on the default branch.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/android-test-apk.yml
 
 permissions:
   contents: read
