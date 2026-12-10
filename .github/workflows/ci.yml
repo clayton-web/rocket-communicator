@@ -209,6 +209,13 @@ jobs:
             echo "S2 tests were skipped or left as todo"
             exit 1
           fi
+          pnpm build:domain
+          pnpm --filter @aicaa/db generate
+          pnpm --filter @aicaa/db exec vitest run --config vitest.harness.config.ts --reporter=verbose | tee /tmp/s2-history-import.txt
+          if ! grep -q "imports an authorized harness run" /tmp/s2-history-import.txt; then
+            echo "S2 history import of a harness run did not run"
+            exit 1
+          fi
 
   web:
     name: Web format, lint, test, build

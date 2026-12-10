@@ -1,8 +1,9 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { approvalPayload, flipEcdsaS, replayFileName, signApproval } from '@aicaa/s2-action/owner';
 import { describe, expect, it } from 'vitest';
 
 import { importS2RunDirectory, matchImportedEffects } from '../src/core/s2-history-import.js';
@@ -11,6 +12,7 @@ import {
   consumeS2Ticket,
   listS2ActionHistory,
   recordS2Event,
+  s2ApprovalSignatureOk,
   s2ChainIntact,
   verifyS2Forward,
 } from '../src/core/s2-history.js';
@@ -30,10 +32,18 @@ function signedApproval(
   digest: string,
   nonce: string,
   expiresAt = Date.now() + 60_000,
+  curve: 'prime256v1' | 'secp384r1' = 'prime256v1',
 ) {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const payload = ['S2-OWNER-V2', actionId, digest, String(expiresAt), '0', nonce, ''].join('\n');
-  const signature = sign(null, Buffer.from(payload), privateKey).toString('base64');
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: curve });
+  const payload = approvalPayload({
+    id: actionId,
+    digest,
+    expiresAt,
+    cost: '0',
+    approvalNonce: nonce,
+  });
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const signature = signApproval(privatePem, payload).toString('base64');
   const der = publicKey.export({ type: 'spki', format: 'der' });
   const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
   const pem = publicKey.export({ type: 'spki', format: 'pem' });
@@ -44,6 +54,41 @@ function signedApproval(
     signerKeyId: createHash('sha256').update(spki).digest('hex'),
     publicPem: typeof pem === 'string' ? pem : pem.toString(),
   };
+}
+
+function ed25519Approval(actionId: string, digest: string, nonce: string) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const payload = approvalPayload({
+    id: actionId,
+    digest,
+    expiresAt: Date.now() + 60_000,
+    cost: '0',
+    approvalNonce: nonce,
+  });
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const signature = signApproval(privatePem, payload).toString('base64');
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
+  const pem = publicKey.export({ type: 'spki', format: 'pem' });
+  return {
+    payload,
+    signature,
+    signerSpki: spki.toString('base64'),
+    signerKeyId: createHash('sha256').update(spki).digest('hex'),
+    publicPem: typeof pem === 'string' ? pem : pem.toString(),
+  };
+}
+
+function writeIssued(runDir: string, actionId: string, digest: string, nonce: string): void {
+  const name = replayFileName(actionId, nonce);
+  if (!name) throw new Error('issued file name is not an S2 replay name');
+  mkdirSync(path.join(runDir, 'issued'), { recursive: true });
+  mkdirSync(path.join(runDir, 'executor'), { recursive: true });
+  writeFileSync(path.join(runDir, 'issued', name), JSON.stringify({ id: actionId, digest }));
+  writeFileSync(
+    path.join(runDir, 'executor', `expect-${actionId}`),
+    JSON.stringify({ id: actionId, digest }),
+  );
 }
 
 const BODY = 'field=s2-secret-body-value';
@@ -330,7 +375,6 @@ describe('S2 action history on PGlite', () => {
       const fields = prepared(actionId);
       const marker = 'cookie-marker-not-stored';
       mkdirSync(path.join(runDir, 'approvals'));
-      mkdirSync(path.join(runDir, 'issued'));
       mkdirSync(path.join(runDir, 'control'));
       mkdirSync(path.join(runDir, 'owner'));
       mkdirSync(path.join(runDir, 'actions'));
@@ -343,10 +387,7 @@ describe('S2 action history on PGlite', () => {
       writeFileSync(path.join(runDir, 'owner', 'pub.pem'), signed.publicPem);
       writeFileSync(path.join(runDir, 'owner', 'key.pem'), PRIVATE_KEY);
       writeFileSync(path.join(runDir, 'actions', 'body'), BODY);
-      writeFileSync(
-        path.join(runDir, 'issued', sha('signature')),
-        JSON.stringify({ id: actionId, digest: fields.digest }),
-      );
+      writeIssued(runDir, actionId, fields.digest, NONCE);
       writeFileSync(
         path.join(runDir, 'control', `consumed-${actionId}`),
         JSON.stringify({ id: actionId, nonce: NONCE }),
@@ -443,11 +484,7 @@ function layoutRun(spec: {
   const actionId = spec.actionId ?? '0011223344556677';
   const fields = prepared(actionId);
   if (spec.issuedDigest) {
-    mkdirSync(path.join(runDir, 'issued'));
-    writeFileSync(
-      path.join(runDir, 'issued', 'one'),
-      JSON.stringify({ id: actionId, digest: spec.issuedDigest }),
-    );
+    writeIssued(runDir, actionId, spec.issuedDigest, NONCE);
   }
   if (spec.approval) {
     mkdirSync(path.join(runDir, 'approvals'));
@@ -856,6 +893,117 @@ describe('S2 run import agrees with matchEffects', () => {
       expect(
         await db.prisma.coreExecution.count({ where: { requestId: 'cr_foreign_align' } }),
       ).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects a high-S signature of a P-256 approval', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'd011223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = signedApproval(actionId, digest, NONCE);
+      const flipped = flipEcdsaS(Buffer.from(signed.signature, 'base64'));
+      expect(flipped).not.toBeNull();
+      const signature = flipped?.toString('base64') ?? '';
+      expect(
+        s2ApprovalSignatureOk({
+          payload: signed.payload,
+          signature,
+          signerSpki: signed.signerSpki,
+          signerKeyId: signed.signerKeyId,
+          enrolledSignerSpki: signed.signerSpki,
+        }),
+      ).toBe(false);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-high-s',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('not bound');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects an Ed25519 approval', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'd111223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = ed25519Approval(actionId, digest, NONCE);
+      expect(
+        s2ApprovalSignatureOk({
+          payload: signed.payload,
+          signature: signed.signature,
+          signerSpki: signed.signerSpki,
+          signerKeyId: signed.signerKeyId,
+          enrolledSignerSpki: signed.signerSpki,
+        }),
+      ).toBe(false);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-ed25519',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature: signed.signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('not bound');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects a non-P-256 approval key', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'd211223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = signedApproval(actionId, digest, NONCE, Date.now() + 60_000, 'secp384r1');
+      expect(
+        s2ApprovalSignatureOk({
+          payload: signed.payload,
+          signature: signed.signature,
+          signerSpki: signed.signerSpki,
+          signerKeyId: signed.signerKeyId,
+          enrolledSignerSpki: signed.signerSpki,
+        }),
+      ).toBe(false);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-p384',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature: signed.signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('not bound');
     } finally {
       await db.close();
     }

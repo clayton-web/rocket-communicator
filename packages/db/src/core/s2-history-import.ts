@@ -10,6 +10,8 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
+import { isP256PublicKey, replayFileName } from '@aicaa/s2-action/owner';
+
 import type { DbClient } from '../client/create-prisma-client.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
 import {
@@ -26,6 +28,7 @@ const TOKEN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 interface IssuedRecord {
   id: string;
   digest: string;
+  nonce: string;
 }
 
 interface GateLine {
@@ -175,11 +178,11 @@ function discoverActionId(runDir: string, issued: readonly IssuedRecord[]): stri
   return `run${createHash('sha256').update(path.resolve(runDir)).digest('hex').slice(0, 24)}`;
 }
 
-/** Ed25519 SPKI only. Swap this with `s2ApprovalSignatureOk` to change the algorithm. */
+/** P-256 SPKI only. Swap this with `s2ApprovalSignatureOk` to change the algorithm. */
 function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } | null {
   try {
+    if (!isP256PublicKey(pem)) return null;
     const key = createPublicKey(pem);
-    if (key.asymmetricKeyType !== 'ed25519') return null;
     const der = key.export({ type: 'spki', format: 'der' });
     const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
     return { signerSpki: spki.toString('base64'), signerKeyId: sha256Buffer(spki) };
@@ -188,8 +191,37 @@ function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } |
   }
 }
 
+function readExpectedDigest(runDir: string, actionId: string): string | null {
+  const parsed = readJson<{ id?: string; digest?: string }>(
+    path.join(runDir, 'executor', `expect-${actionId}`),
+  );
+  if (!parsed || parsed.id !== actionId || !parsed.digest || !HEX64.test(parsed.digest))
+    return null;
+  return parsed.digest;
+}
+
 /**
- * Read the approval and check its Ed25519 signature before any history row is written.
+ * Authorizer issue files are `issued/<id>.<nonce>`. The nonce is the owner approval nonce.
+ * The prepared digest is `executor/expect-<id>`. A name that is not that pair is ignored.
+ */
+function readIssued(runDir: string): IssuedRecord[] {
+  const issued: IssuedRecord[] = [];
+  for (const name of names(path.join(runDir, 'issued'))) {
+    const dot = name.indexOf('.');
+    if (dot <= 0) continue;
+    const id = name.slice(0, dot);
+    const nonce = name.slice(dot + 1);
+    if (replayFileName(id, nonce) !== name) continue;
+    const parsed = readJson<{ id?: string; digest?: string }>(path.join(runDir, 'issued', name));
+    if (!parsed?.id || parsed.id !== id || !parsed.digest || !HEX64.test(parsed.digest)) continue;
+    if (readExpectedDigest(runDir, id) !== parsed.digest) continue;
+    issued.push({ id, digest: parsed.digest, nonce });
+  }
+  return issued;
+}
+
+/**
+ * Read the approval and check its P-256 signature before any history row is written.
  * A file that does not verify fails closed. A missing file is a refused run, not an error.
  */
 function readVerifiedApproval(
@@ -265,17 +297,12 @@ export async function importS2RunDirectory(
   input: { organizationId: string; runDir: string; enrolledSignerSpki?: string | null },
 ): Promise<{ actionId: string; verification: S2VerifyResult }> {
   const stopReason = readStop(input.runDir);
-  const issued: IssuedRecord[] = [];
-  for (const name of names(path.join(input.runDir, 'issued'))) {
-    const parsed = readJson<{ id?: string; digest?: string }>(
-      path.join(input.runDir, 'issued', name),
-    );
-    if (parsed?.id && parsed.digest && TOKEN.test(parsed.id) && HEX64.test(parsed.digest)) {
-      issued.push({ id: parsed.id, digest: parsed.digest });
-    }
-  }
-  const actionId = discoverActionId(input.runDir, issued);
+  const issuedAll = readIssued(input.runDir);
+  const actionId = discoverActionId(input.runDir, issuedAll);
   const approval = readVerifiedApproval(input.runDir, actionId, input.enrolledSignerSpki ?? null);
+  const issued = approval
+    ? issuedAll.filter((row) => row.id === actionId && row.nonce === approval.nonce)
+    : issuedAll;
   const gate = readJsonLines<GateLine>(path.join(input.runDir, 'gate.log'));
   const effects = readJsonLines<EffectLine>(path.join(input.runDir, 'fixture.log'));
   const issuedDigests = new Set(issued.map((row) => row.digest));

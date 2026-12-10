@@ -21,6 +21,21 @@ export { ACTION_TTL_MS, isActionId } from './ids.js';
 export {
   approvalPayload,
   parseApprovalPayload,
+  signApproval,
   verifyApproval,
   type ApprovalClaims,
 } from './owner-crypto.js';
+export {
+  evaluateOwnerApproval,
+  type OwnerApprovalDecision,
+  type OwnerRejection,
+} from './owner-approval.js';
+export {
+  APPROVAL_NONCE_PATTERN,
+  flipEcdsaS,
+  isLowS,
+  isP256PublicKey,
+  normalizeLowS,
+  parseDerEcdsa,
+  replayFileName,
+} from './owner-signature.js';

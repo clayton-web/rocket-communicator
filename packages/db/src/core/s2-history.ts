@@ -1,4 +1,13 @@
-import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes } from 'node:crypto';
+
+import {
+  APPROVAL_NONCE_PATTERN,
+  isActionId,
+  isLowS,
+  isP256PublicKey,
+  parseApprovalPayload,
+  verifyApproval,
+} from '@aicaa/s2-action/owner';
 
 import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
 import {
@@ -143,14 +152,15 @@ export function parseS2ApprovalPayload(payload: string): {
   nonce: string;
   expiresAt: number;
 } | null {
-  const lines = payload.split('\n');
-  if (lines[0] !== 'S2-OWNER-V2' || lines.length < 7) return null;
-  const id = lines[1] ?? '';
-  const digest = lines[2] ?? '';
-  const expiresAt = Number(lines[3]);
-  const nonce = lines[5] ?? '';
-  if (!id || !HEX64.test(digest) || !Number.isInteger(expiresAt) || nonce.length < 8) return null;
-  return { id, digest, nonce, expiresAt };
+  const claims = parseApprovalPayload(payload);
+  if (!claims || !isActionId(claims.id) || !HEX64.test(claims.digest)) return null;
+  if (!APPROVAL_NONCE_PATTERN.test(claims.approvalNonce)) return null;
+  return {
+    id: claims.id,
+    digest: claims.digest,
+    nonce: claims.approvalNonce,
+    expiresAt: claims.expiresAt,
+  };
 }
 
 function newId(): string {
@@ -217,7 +227,8 @@ export function s2EventRowHash(row: S2ChainRow): string {
 }
 
 /**
- * Ed25519 check against the enrolled owner SPKI.
+ * P-256 ECDSA with SHA-256 over a strict low-S DER signature.
+ * The public key must be the enrolled owner SPKI. High-S and every other algorithm are rejected.
  * Replacing this function and `spkiFromPem` is the algorithm swap. There is no second algorithm.
  */
 export function s2ApprovalSignatureOk(input: {
@@ -236,15 +247,19 @@ export function s2ApprovalSignatureOk(input: {
   }
   const keyId = createHash('sha256').update(spki).digest('hex');
   if (spki.length < 16 || keyId !== input.signerKeyId) return false;
+  let pem: string;
   try {
     const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
-    if (key.asymmetricKeyType !== 'ed25519') return false;
-    return verify(
-      null,
-      Buffer.from(input.payload, 'utf8'),
-      key,
-      Buffer.from(input.signature, 'base64'),
-    );
+    const exported = key.export({ type: 'spki', format: 'pem' });
+    pem = typeof exported === 'string' ? exported : exported.toString();
+  } catch {
+    return false;
+  }
+  if (!isP256PublicKey(pem)) return false;
+  const signature = Buffer.from(input.signature, 'base64');
+  if (!isLowS(signature)) return false;
+  try {
+    return verifyApproval(pem, input.payload, signature);
   } catch {
     return false;
   }
