@@ -171,13 +171,11 @@ function discoverActionId(runDir: string, issued: readonly IssuedRecord[]): stri
     const id = name.replace(/\.json$/, '');
     if (TOKEN.test(id)) return id;
   }
-  for (const name of names(path.join(runDir, 'control'))) {
-    const match = /^(?:issue|consumed|arm)-([a-z0-9][a-z0-9_-]{0,63})$/.exec(name);
-    if (match?.[1]) return match[1];
-  }
+  // control/ names are executor-writable. They are not an action id.
   return `run${createHash('sha256').update(path.resolve(runDir)).digest('hex').slice(0, 24)}`;
 }
 
+/** Ed25519 SPKI only. Swap this with `s2ApprovalSignatureOk` to change the algorithm. */
 function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } | null {
   try {
     const key = createPublicKey(pem);
@@ -194,7 +192,11 @@ function spkiFromPem(pem: string): { signerSpki: string; signerKeyId: string } |
  * Read the approval and check its Ed25519 signature before any history row is written.
  * A file that does not verify fails closed. A missing file is a refused run, not an error.
  */
-function readVerifiedApproval(runDir: string, actionId: string): VerifiedApproval | null {
+function readVerifiedApproval(
+  runDir: string,
+  actionId: string,
+  enrolledSignerSpki: string | null,
+): VerifiedApproval | null {
   const approval = readJson<{ payload?: string; signature?: string }>(
     path.join(runDir, 'approvals', `${actionId}.json`),
   );
@@ -203,7 +205,13 @@ function readVerifiedApproval(runDir: string, actionId: string): VerifiedApprova
   const publicKey = readText(path.join(runDir, 'owner', 'pub.pem'));
   const signature = approval.signature ?? '';
   const spki = publicKey && !publicKey.includes('PRIVATE KEY') ? spkiFromPem(publicKey) : null;
-  if (!claims || claims.id !== actionId || !spki || !signature) {
+  if (!enrolledSignerSpki || !spki || spki.signerSpki !== enrolledSignerSpki) {
+    throw persistenceValidation('S2 approval signer is not the enrolled owner key.');
+  }
+  if (claims && claims.expiresAt <= Date.now()) {
+    throw persistenceValidation('S2 approval has expired.');
+  }
+  if (!claims || claims.id !== actionId || !signature) {
     throw persistenceValidation('S2 approval signature did not verify.');
   }
   if (
@@ -212,6 +220,7 @@ function readVerifiedApproval(runDir: string, actionId: string): VerifiedApprova
       signature,
       signerSpki: spki.signerSpki,
       signerKeyId: spki.signerKeyId,
+      enrolledSignerSpki,
     })
   ) {
     throw persistenceValidation('S2 approval signature did not verify.');
@@ -253,7 +262,7 @@ function judgeDecision(
  */
 export async function importS2RunDirectory(
   db: DbClient,
-  input: { organizationId: string; runDir: string },
+  input: { organizationId: string; runDir: string; enrolledSignerSpki?: string | null },
 ): Promise<{ actionId: string; verification: S2VerifyResult }> {
   const stopReason = readStop(input.runDir);
   const issued: IssuedRecord[] = [];
@@ -266,7 +275,7 @@ export async function importS2RunDirectory(
     }
   }
   const actionId = discoverActionId(input.runDir, issued);
-  const approval = readVerifiedApproval(input.runDir, actionId);
+  const approval = readVerifiedApproval(input.runDir, actionId, input.enrolledSignerSpki ?? null);
   const gate = readJsonLines<GateLine>(path.join(input.runDir, 'gate.log'));
   const effects = readJsonLines<EffectLine>(path.join(input.runDir, 'fixture.log'));
   const issuedDigests = new Set(issued.map((row) => row.digest));
@@ -297,6 +306,7 @@ export async function importS2RunDirectory(
       signerSpki: approval.signerSpki,
       signature: approval.signature,
       approvalPayload: approval.payload,
+      enrolledSignerSpki: approval.signerSpki,
       decision: 'approved',
     });
   }

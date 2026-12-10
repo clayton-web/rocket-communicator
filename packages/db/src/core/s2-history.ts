@@ -72,6 +72,8 @@ export interface RecordS2EventInput {
   method?: string | null;
   signerKeyId?: string | null;
   signerSpki?: string | null;
+  /** Enrolled owner SPKI. An approval is accepted only for this key. */
+  enrolledSignerSpki?: string | null;
   signature?: string | null;
   approvalPayload?: string | null;
   decision?: string | null;
@@ -135,16 +137,20 @@ function sha256(value: string): string {
 }
 
 /** The signed S2 owner message. Returns null when the text is not that message. */
-export function parseS2ApprovalPayload(
-  payload: string,
-): { id: string; digest: string; nonce: string } | null {
+export function parseS2ApprovalPayload(payload: string): {
+  id: string;
+  digest: string;
+  nonce: string;
+  expiresAt: number;
+} | null {
   const lines = payload.split('\n');
   if (lines[0] !== 'S2-OWNER-V2' || lines.length < 7) return null;
   const id = lines[1] ?? '';
   const digest = lines[2] ?? '';
+  const expiresAt = Number(lines[3]);
   const nonce = lines[5] ?? '';
-  if (!id || !HEX64.test(digest) || nonce.length < 8) return null;
-  return { id, digest, nonce };
+  if (!id || !HEX64.test(digest) || !Number.isInteger(expiresAt) || nonce.length < 8) return null;
+  return { id, digest, nonce, expiresAt };
 }
 
 function newId(): string {
@@ -210,16 +216,21 @@ export function s2EventRowHash(row: S2ChainRow): string {
   return sha256(material);
 }
 
-/** Ed25519 check of the stored approval. A bad key id, SPKI, or signature is not ok. */
+/**
+ * Ed25519 check against the enrolled owner SPKI.
+ * Replacing this function and `spkiFromPem` is the algorithm swap. There is no second algorithm.
+ */
 export function s2ApprovalSignatureOk(input: {
   payload: string;
   signature: string;
   signerSpki: string;
   signerKeyId: string;
+  enrolledSignerSpki: string;
 }): boolean {
+  if (input.signerSpki !== input.enrolledSignerSpki) return false;
   let spki: Buffer;
   try {
-    spki = Buffer.from(input.signerSpki, 'base64');
+    spki = Buffer.from(input.enrolledSignerSpki, 'base64');
   } catch {
     return false;
   }
@@ -304,10 +315,15 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
   }
   if (kind === 'approval') {
     const claims = approvalPayload ? parseS2ApprovalPayload(approvalPayload) : null;
+    const enrolledSignerSpki = optionalText(input.enrolledSignerSpki);
+    if (claims && claims.expiresAt <= Date.now()) {
+      throw persistenceValidation('S2 approval has expired.');
+    }
     if (
       !signerKeyId ||
       !signature ||
       !signerSpki ||
+      !enrolledSignerSpki ||
       !approvalPayload ||
       !digest ||
       decision !== 'approved' ||
@@ -320,6 +336,7 @@ function normalize(input: RecordS2EventInput): NormalizedS2Event {
         signature,
         signerSpki,
         signerKeyId,
+        enrolledSignerSpki,
       })
     ) {
       throw persistenceValidation('S2 approval is not bound to this action.');
@@ -402,6 +419,17 @@ function sameMaterial(
   );
 }
 
+function isS2Request(
+  row: { workflowId: string; source: string; derivedDescription: string },
+  actionId: string,
+): boolean {
+  return (
+    row.workflowId === S2_ACTOR &&
+    row.source === S2_ACTOR &&
+    row.derivedDescription === `s2-action ${actionId}`
+  );
+}
+
 async function moveRequest(
   tx: DbTransaction,
   organizationId: string,
@@ -414,12 +442,16 @@ async function moveRequest(
   await markCoreRequestStatus(tx, organizationId, requestId, to);
 }
 
-async function alignOperationalState(
+export async function alignOperationalState(
   tx: DbTransaction,
   requestId: string,
   executionId: string | null,
   input: NormalizedS2Event,
 ): Promise<void> {
+  const tagged = await getCoreRequest(tx, input.organizationId, requestId);
+  if (!isS2Request(tagged, input.actionId)) {
+    throw idempotencyKeyConflict('S2 history cannot change a request that is not an S2 action.');
+  }
   if (input.kind === 'approval') {
     await moveRequest(tx, input.organizationId, requestId, 'running');
     await moveRequest(tx, input.organizationId, requestId, 'awaiting_approval');
@@ -482,37 +514,37 @@ async function ensureS2Request(db: CoreDb, input: NormalizedS2Event) {
   const existing = await db.coreRequest.findFirst({
     where: { organizationId: input.organizationId, idempotencyKey: input.actionId },
   });
-  if (existing) return existing;
-  try {
-    const created = await db.coreRequest.create({
-      data: {
-        id: `cr_${randomBytes(16).toString('hex')}`,
-        organizationId: input.organizationId,
-        actorId: S2_ACTOR,
-        source: S2_ACTOR,
-        derivedDescription: `s2-action ${input.actionId}`,
-        workflowId: S2_ACTOR,
-        workflowVersion: '1',
-        status: 'pending',
-        idempotencyKey: input.actionId,
-      },
-    });
-    await createCoreAuditEvent(db, {
-      organizationId: input.organizationId,
-      actorKind: 'owner',
-      ownerId: S2_ACTOR,
-      action: 'turn_accepted',
-      outcome: 'recorded',
-      requestId: created.id,
-      executionId: null,
-      correlationId: input.actionId,
-      note: `s2-action ${input.actionId}`,
-    });
-    return created;
-  } catch (error) {
-    if (isUniqueConflict(error)) throw error;
-    throw error;
+  if (existing) {
+    if (!isS2Request(existing, input.actionId)) {
+      throw idempotencyKeyConflict('S2 action id collides with a request that is not S2.');
+    }
+    return existing;
   }
+  const created = await db.coreRequest.create({
+    data: {
+      id: `cr_${randomBytes(16).toString('hex')}`,
+      organizationId: input.organizationId,
+      actorId: S2_ACTOR,
+      source: S2_ACTOR,
+      derivedDescription: `s2-action ${input.actionId}`,
+      workflowId: S2_ACTOR,
+      workflowVersion: '1',
+      status: 'pending',
+      idempotencyKey: input.actionId,
+    },
+  });
+  await createCoreAuditEvent(db, {
+    organizationId: input.organizationId,
+    actorKind: 'owner',
+    ownerId: S2_ACTOR,
+    action: 'turn_accepted',
+    outcome: 'recorded',
+    requestId: created.id,
+    executionId: null,
+    correlationId: input.actionId,
+    note: `s2-action ${input.actionId}`,
+  });
+  return created;
 }
 
 async function writeS2Event(

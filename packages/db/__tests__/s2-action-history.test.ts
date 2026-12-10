@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { importS2RunDirectory, matchImportedEffects } from '../src/core/s2-history-import.js';
 import {
+  alignOperationalState,
   consumeS2Ticket,
   listS2ActionHistory,
   recordS2Event,
@@ -24,9 +25,14 @@ function sha(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function signedApproval(actionId: string, digest: string, nonce: string) {
+function signedApproval(
+  actionId: string,
+  digest: string,
+  nonce: string,
+  expiresAt = Date.now() + 60_000,
+) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const payload = ['S2-OWNER-V2', actionId, digest, '1000', '0', nonce, ''].join('\n');
+  const payload = ['S2-OWNER-V2', actionId, digest, String(expiresAt), '0', nonce, ''].join('\n');
   const signature = sign(null, Buffer.from(payload), privateKey).toString('base64');
   const der = publicKey.export({ type: 'spki', format: 'der' });
   const spki = Buffer.isBuffer(der) ? der : Buffer.from(der);
@@ -124,6 +130,7 @@ describe('S2 action history on PGlite', () => {
         digest: fields.digest,
         signerKeyId: signed.signerKeyId,
         signerSpki: signed.signerSpki,
+        enrolledSignerSpki: signed.signerSpki,
         signature: signed.signature,
         approvalPayload: signed.payload,
         decision: 'approved',
@@ -372,11 +379,13 @@ describe('S2 action history on PGlite', () => {
       const imported = await importS2RunDirectory(db.prisma, {
         organizationId: 'org-s2-import',
         runDir,
+        enrolledSignerSpki: signed.signerSpki,
       });
       expect(imported.verification.ok).toBe(true);
       const replay = await importS2RunDirectory(db.prisma, {
         organizationId: 'org-s2-import',
         runDir,
+        enrolledSignerSpki: signed.signerSpki,
       });
       expect(replay.verification.ok).toBe(true);
       const rows = await listS2ActionHistory(db.prisma, 'org-s2-import', actionId);
@@ -428,7 +437,7 @@ function layoutRun(spec: {
   forwardUrl?: string;
   effectPath?: string | null;
   stop?: string | null;
-  approval?: { payload: string; signature: string; publicPem: string } | null;
+  approval?: { payload: string; signature: string; publicPem: string; signerSpki?: string } | null;
 }): string {
   const runDir = mkdtempSync(path.join(tmpdir(), 's2-case-'));
   const actionId = spec.actionId ?? '0011223344556677';
@@ -488,7 +497,11 @@ describe('S2 run import agrees with matchEffects', () => {
     const db = await createTestDatabase();
     const runDir = layoutRun(spec);
     try {
-      const imported = await importS2RunDirectory(db.prisma, { organizationId: org, runDir });
+      const imported = await importS2RunDirectory(db.prisma, {
+        organizationId: org,
+        runDir,
+        enrolledSignerSpki: spec.approval?.signerSpki,
+      });
       const rows = await listS2ActionHistory(db.prisma, org, imported.actionId);
       const request = await db.prisma.coreRequest.findFirst({
         where: { organizationId: org, idempotencyKey: imported.actionId },
@@ -647,11 +660,16 @@ describe('S2 run import agrees with matchEffects', () => {
         payload: signed.payload,
         signature: Buffer.from('not-the-signature').toString('base64'),
         publicPem: signed.publicPem,
+        signerSpki: signed.signerSpki,
       },
     });
     try {
       await expect(
-        importS2RunDirectory(db.prisma, { organizationId: 'org-bad-sig', runDir }),
+        importS2RunDirectory(db.prisma, {
+          organizationId: 'org-bad-sig',
+          runDir,
+          enrolledSignerSpki: signed.signerSpki,
+        }),
       ).rejects.toThrow('did not verify');
       expect(
         await db.prisma.coreActionEvent.count({ where: { organizationId: 'org-bad-sig' } }),
@@ -741,6 +759,159 @@ describe('S2 run import agrees with matchEffects', () => {
       const rows = await listS2ActionHistory(db.prisma, 'org-planted', imported.actionId);
       expect(rows.some((row) => row.kind === 'ticket_consumed')).toBe(false);
       expect(rows.find((row) => row.kind === 'verification')?.decision).toBe('refused');
+      expect(imported.actionId).not.toBe(actionId);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not let a planted arm file retarget a non-S2 request', async () => {
+    const db = await createTestDatabase();
+    const org = 'org-plant-arm';
+    const foreignKey = 'chatreq0000000001';
+    await db.prisma.coreRequest.create({
+      data: {
+        id: 'cr_foreign_arm',
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner-chat',
+        derivedDescription: 'owner chat turn',
+        workflowId: 'owner-chat',
+        workflowVersion: '1',
+        status: 'running',
+        idempotencyKey: foreignKey,
+      },
+    });
+    const runDir = mkdtempSync(path.join(tmpdir(), 's2-arm-'));
+    mkdirSync(path.join(runDir, 'control'));
+    writeFileSync(
+      path.join(runDir, 'control', `arm-${foreignKey}`),
+      JSON.stringify({ id: foreignKey, digest: sha('planted'), nonce: NONCE }),
+    );
+    try {
+      const imported = await importS2RunDirectory(db.prisma, { organizationId: org, runDir });
+      expect(imported.actionId).not.toBe(foreignKey);
+      const foreign = await db.prisma.coreRequest.findUnique({ where: { id: 'cr_foreign_arm' } });
+      expect(foreign?.status).toBe('running');
+      expect(await db.prisma.coreExecution.count({ where: { requestId: 'cr_foreign_arm' } })).toBe(
+        0,
+      );
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: org,
+          actionId: foreignKey,
+          nonce: `verify:${foreignKey}`,
+          kind: 'verification',
+          actorRole: 'verifier',
+          decision: 'failed',
+        }),
+      ).rejects.toThrow('not S2');
+      const after = await db.prisma.coreRequest.findUnique({ where: { id: 'cr_foreign_arm' } });
+      expect(after?.status).toBe('running');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('refuses to align a request that is not S2', async () => {
+    const db = await createTestDatabase();
+    const org = 'org-align';
+    await db.prisma.coreRequest.create({
+      data: {
+        id: 'cr_foreign_align',
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner-chat',
+        derivedDescription: 'owner chat turn',
+        workflowId: 'owner-chat',
+        workflowVersion: '1',
+        status: 'running',
+        idempotencyKey: 'chat-align-1',
+      },
+    });
+    try {
+      await expect(
+        db.prisma.$transaction((tx) =>
+          alignOperationalState(tx, 'cr_foreign_align', null, {
+            organizationId: org,
+            actionId: 'chat-align-1',
+            nonceSha256: 'ab'.repeat(32),
+            kind: 'verification',
+            actorRole: 'verifier',
+            digest: null,
+            bodySha256: null,
+            cookieSha256: null,
+            contentType: null,
+            method: null,
+            signerKeyId: null,
+            signerSpki: null,
+            signature: null,
+            approvalPayload: null,
+            decision: 'failed',
+          }),
+        ),
+      ).rejects.toThrow('not an S2');
+      const foreign = await db.prisma.coreRequest.findUnique({ where: { id: 'cr_foreign_align' } });
+      expect(foreign?.status).toBe('running');
+      expect(
+        await db.prisma.coreExecution.count({ where: { requestId: 'cr_foreign_align' } }),
+      ).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects an approval that has already expired', async () => {
+    const db = await createTestDatabase();
+    try {
+      const actionId = 'bb11223344556677';
+      const digest = sha(`digest-${actionId}`);
+      const signed = signedApproval(actionId, digest, NONCE, 1_000);
+      await expect(
+        recordS2Event(db.prisma, {
+          organizationId: 'org-expired',
+          actionId,
+          nonce: NONCE,
+          kind: 'approval',
+          actorRole: 'authorizer',
+          digest,
+          signerKeyId: signed.signerKeyId,
+          signerSpki: signed.signerSpki,
+          enrolledSignerSpki: signed.signerSpki,
+          signature: signed.signature,
+          approvalPayload: signed.payload,
+          decision: 'approved',
+        }),
+      ).rejects.toThrow('expired');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rejects an approval signed by a key that is not enrolled', async () => {
+    const db = await createTestDatabase();
+    const actionId = 'cc11223344556677';
+    const digest = sha('enrolled-digest');
+    const signed = signedApproval(actionId, digest, NONCE);
+    const other = signedApproval(actionId, digest, NONCE);
+    const runDir = layoutRun({
+      actionId,
+      issuedDigest: digest,
+      forwardDigest: digest,
+      effectPath: '/submit',
+      approval: signed,
+    });
+    try {
+      await expect(
+        importS2RunDirectory(db.prisma, {
+          organizationId: 'org-other-key',
+          runDir,
+          enrolledSignerSpki: other.signerSpki,
+        }),
+      ).rejects.toThrow('enrolled owner key');
+      expect(
+        await db.prisma.coreActionEvent.count({ where: { organizationId: 'org-other-key' } }),
+      ).toBe(0);
     } finally {
       await db.close();
     }
