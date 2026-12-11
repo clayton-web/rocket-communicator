@@ -458,27 +458,45 @@ export function spawnConfined(
     { stdio: ['ignore', 'pipe', 'pipe'], env: confinedEnv() },
   );
   prepare?.(child);
-  const innerPid = waitForChild(child.pid ?? 0);
-  const ids = subordinateMaps(slotIndex);
-  execFileSync('newuidmap', [
-    String(innerPid),
-    '0',
-    String(uid),
-    '1',
-    '1',
-    String(ids.uid.hostStart),
-    String(ids.uid.count),
-  ]);
-  execFileSync('newgidmap', [
-    String(innerPid),
-    '0',
-    String(gid),
-    '1',
-    '1',
-    String(ids.gid.hostStart),
-    String(ids.gid.count),
-  ]);
+  let innerPid = 0;
+  try {
+    innerPid = waitForChild(child.pid ?? 0);
+    const ids = subordinateMaps(slotIndex);
+    execFileSync('newuidmap', [
+      String(innerPid),
+      '0',
+      String(uid),
+      '1',
+      '1',
+      String(ids.uid.hostStart),
+      String(ids.uid.count),
+    ]);
+    execFileSync('newgidmap', [
+      String(innerPid),
+      '0',
+      String(gid),
+      '1',
+      '1',
+      String(ids.gid.hostStart),
+      String(ids.gid.count),
+    ]);
+  } catch (error) {
+    reapConfined(child, innerPid);
+    throw error;
+  }
   return { child, innerPid };
+}
+
+function reapConfined(child: ReturnType<typeof spawn>, innerPid: number): void {
+  if (innerPid > 0) signalPid(innerPid, 'SIGKILL');
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
+  }
+  child.once('exit', () => undefined);
 }
 
 function signalPid(pid: number, signal: NodeJS.Signals): void {
