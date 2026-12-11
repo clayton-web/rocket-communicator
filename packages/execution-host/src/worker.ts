@@ -11,13 +11,16 @@ import {
 import { ACTION_TTL_MS, methodAfterRedirect } from '@aicaa/s2-action';
 
 import { createWakeLock, type WakeLock } from './caffeinate.js';
-import { intendedOperationKey } from './operation-key.js';
+import { deriveOperationKey, type IntendedOperation } from './operation-key.js';
 import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
+export const POLL_MS = 5_000;
+
+const APPROVAL_ID = /^[A-Za-z0-9_.:~-]{1,64}$/;
 
 const TERMINAL = new Set(['completed', 'cancelled', 'interrupted', 'failed']);
 
@@ -65,6 +68,8 @@ export interface ExecutionHostOptions {
   readonly durable?: boolean;
   readonly beforeStep?: () => Promise<void>;
   readonly afterTick?: () => Promise<void>;
+  /** Missing or false refuses the approve control. An unsigned row cannot advance a step. */
+  readonly approvals?: ApprovalVerifier;
 }
 
 export interface HostedRedirect {
@@ -88,7 +93,12 @@ export interface HostReport {
 
 export interface ExecutionHost {
   tick(): Promise<void>;
+  /** Drain queued scripted turns. Tests use this. A live host uses serve. */
   runUntilIdle(maxTicks?: number): Promise<void>;
+  /** Poll until the signal aborts, including while the queue is idle. */
+  serve(input: { signal: AbortSignal; pollMs?: number; maxPolls?: number }): Promise<void>;
+  shutdown(nowMs: number): Promise<void>;
+  ticks(): number;
   reconcile(
     taskId: string,
     callSequence: number,
@@ -97,14 +107,46 @@ export interface ExecutionHost {
   report(): HostReport;
 }
 
-function boundTurns(row: QueuedTask): ScriptedTurn[] | null {
+export interface ApprovalVerifier {
+  verify(input: {
+    readonly organizationId: string;
+    readonly taskId: string;
+    readonly approvalId: string;
+  }): Promise<boolean>;
+}
+
+function operationOf(row: QueuedTask): IntendedOperation | null {
+  if (!row.method || !row.targetUrl) return null;
+  return {
+    actionKind: row.actionKind,
+    method: row.method,
+    target: row.targetUrl,
+    recipient: row.recipient,
+    thread: row.threadRef,
+  };
+}
+
+function boundTurns(
+  row: QueuedTask,
+): { turns: ScriptedTurn[]; operation: IntendedOperation | null } | null {
   if (row.turns.length > 200) return null;
   const consequential = row.turns.some((turn) => turn.consequential);
-  if (consequential && !row.operationKey) return null;
-  return row.turns.map((turn) => {
-    if (!turn.consequential || !row.operationKey) return { ...turn };
-    return { ...turn, consequential: { ...turn.consequential, key: row.operationKey } };
-  });
+  if (!consequential) return { turns: row.turns.map((turn) => ({ ...turn })), operation: null };
+  const operation = operationOf(row);
+  if (!operation) return null;
+  let key: string;
+  try {
+    key = deriveOperationKey(operation);
+  } catch {
+    return null;
+  }
+  return {
+    operation,
+    turns: row.turns.map((turn) => {
+      if (!turn.consequential) return { ...turn };
+      return { ...turn, consequential: { ...turn.consequential, key } };
+    }),
+  };
 }
 
 export function createExecutionHost(options: ExecutionHostOptions): ExecutionHost {
@@ -116,7 +158,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   const launches: SlotLaunchRequest[] = [];
   const redirects: HostedRedirect[] = [];
   const reasons = new Map<string, string>();
-  const operationKeys = new Map<string, string>();
+  const operations = new Map<string, IntendedOperation>();
+  const inflight = new Map<string, Promise<void>>();
+  let tickCount = 0;
   const scenarios = new Map<string, string | null>();
   const queueIds = new Map<string, string>();
   const launched = new Set<string>();
@@ -178,12 +222,25 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         approvalStarted.delete(taskId);
         return;
       }
+      const approvalId = control.approvalId;
+      const verified =
+        approvalId !== null &&
+        APPROVAL_ID.test(approvalId) &&
+        (await options.approvals?.verify({
+          organizationId: options.organizationId,
+          taskId,
+          approvalId,
+        })) === true;
+      if (!verified) {
+        remember(taskId, 'approval_unverified');
+        return;
+      }
       const approved = coordinator.approve(taskId, now);
       if (!approved.ok) remember(taskId, approved.reason);
       approvalStarted.delete(taskId);
       return;
     }
-    const current = operationKeys.get(taskId);
+    const current = operations.get(taskId);
     if (
       control.redirectStatus === null ||
       !control.redirectMethod ||
@@ -195,15 +252,17 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       return;
     }
     let next: string;
+    let currentKey: string;
     try {
       const method = methodAfterRedirect(control.redirectStatus, control.redirectMethod);
-      next = intendedOperationKey(method, control.redirectUrl);
+      next = deriveOperationKey({ ...current, method, target: control.redirectUrl });
+      currentKey = deriveOperationKey(current);
     } catch {
       remember(taskId, 'redirect_refused');
       await coordinator.cancel(taskId);
       return;
     }
-    if (next !== current) {
+    if (next !== currentKey) {
       remember(taskId, 'redirect_refused');
       await coordinator.cancel(taskId);
       return;
@@ -231,8 +290,8 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       leaseMs: LEASE_MS,
     });
     for (const row of claimed) {
-      const turns = boundTurns(row);
-      if (!turns) {
+      const bound = boundTurns(row);
+      if (!bound) {
         await queue.finish(row.id, options.workerId, 'refused');
         continue;
       }
@@ -241,23 +300,23 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         capability: row.capabilityId,
         provider: row.provider ?? undefined,
         model: row.modelId ?? undefined,
-        turns,
+        turns: bound.turns,
         baseline: row.baseline ?? undefined,
       });
       if (!submitted.ok) {
         await queue.finish(row.id, options.workerId, 'refused');
         continue;
       }
-      if (row.operationKey) operationKeys.set(row.taskId, row.operationKey);
+      if (bound.operation) operations.set(row.taskId, bound.operation);
       scenarios.set(row.taskId, row.scenario);
       queueIds.set(row.taskId, row.id);
       await queue.markRunning(row.id, options.workerId, now, LEASE_MS);
     }
   }
 
-  async function launchAssigned(): Promise<void> {
+  function launchAssigned(): void {
     for (const task of coordinator.tasks()) {
-      if (launched.has(task.id)) continue;
+      if (launched.has(task.id) || inflight.has(task.id)) continue;
       if (task.slotIndex === null || !task.profileDir || !task.runDir || !task.uid) continue;
       launched.add(task.id);
       if (task.status === 'running' || task.status === 'awaiting_approval') wake.acquire(task.id);
@@ -271,7 +330,15 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         scenario: scenarios.get(task.id) ?? null,
       };
       launches.push(request);
-      await launcher.launch(request);
+      const pending = launcher.launch(request).then(
+        () => {
+          inflight.delete(task.id);
+        },
+        () => {
+          inflight.delete(task.id);
+        },
+      );
+      inflight.set(task.id, pending);
     }
   }
 
@@ -326,7 +393,17 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     });
   }
 
+  async function shutdown(nowMs: number): Promise<void> {
+    if (graceful) return;
+    await coordinator.stopEverything(nowMs);
+    halted = true;
+    graceful = true;
+    await heartbeat(nowMs);
+    await options.afterTick?.();
+  }
+
   async function tick(): Promise<void> {
+    tickCount += 1;
     const now = options.now();
     await queue.sweepLost(now);
     const controls = await queue.claimControls({
@@ -345,7 +422,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     await options.beforeStep?.();
     await coordinator.step(now);
     trackApprovals(now);
-    await launchAssigned();
+    launchAssigned();
     await syncUsage();
     await finishTerminal();
     releaseWake();
@@ -362,6 +439,27 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
 
   return {
     tick,
+    ticks: () => tickCount,
+    shutdown,
+    async serve(input) {
+      const pollMs = input.pollMs ?? POLL_MS;
+      let polls = 0;
+      while (!input.signal.aborted) {
+        await tick();
+        polls += 1;
+        if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pollMs);
+          const stop = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          if (input.signal.aborted) stop();
+          else input.signal.addEventListener('abort', stop, { once: true });
+        });
+      }
+      await shutdown(options.now());
+    },
     async runUntilIdle(maxTicks = 1000) {
       for (let index = 0; index < maxTicks; index += 1) {
         const before = signature();

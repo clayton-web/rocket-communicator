@@ -16,12 +16,14 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { parseArgs } from '../src/args.js';
+import { confinedEnv } from '@aicaa/s2-action';
+
 import { createWakeLock } from '../src/caffeinate.js';
-import { assertNoCredentialArgs, databaseUrlFromEnv } from '../src/env.js';
+import { assertNoCredentialArgs, databaseUrlFromEnv, takeDatabaseUrl } from '../src/env.js';
 import { createSlotLauncher } from '../src/launcher.js';
-import { intendedOperationKey } from '../src/operation-key.js';
+import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.js';
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
-import { APPROVAL_WINDOW_MS, createExecutionHost } from '../src/worker.js';
+import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
 
 const MINUTE = 60_000;
 
@@ -41,7 +43,7 @@ function turn(name: string, extra: Partial<ScriptedTurn> = {}): ScriptedTurn {
   };
 }
 
-function harness(now: () => number, slots: 1 | 2 | 3 = 2) {
+function harness(now: () => number, slots: 1 | 2 | 3 = 2, approvals?: ApprovalVerifier) {
   const root = mkdtempSync(path.join(tmpdir(), 'rocket-host-'));
   const queue = createMemoryQueue();
   const launcher = createSlotLauncher({ root });
@@ -60,6 +62,7 @@ function harness(now: () => number, slots: 1 | 2 | 3 = 2) {
     launcher,
     wake,
     now,
+    approvals,
   });
   return { root, queue, launcher, coordinator, host };
 }
@@ -72,6 +75,10 @@ async function enqueue(
     baseline?: ProgressSignals;
     operationKey?: string;
     payloadDigest?: string;
+    method?: string;
+    targetUrl?: string;
+    recipient?: string;
+    threadRef?: string;
     nowMs?: number;
   },
 ): Promise<void> {
@@ -84,6 +91,10 @@ async function enqueue(
     baseline: input.baseline ?? null,
     operationKey: input.operationKey ?? null,
     payloadDigest: input.payloadDigest ?? null,
+    method: input.method ?? null,
+    targetUrl: input.targetUrl ?? null,
+    recipient: input.recipient ?? null,
+    threadRef: input.threadRef ?? null,
     nowMs: input.nowMs ?? 0,
   });
 }
@@ -131,7 +142,9 @@ describe('execution host worker', () => {
 
   it('stops after 30 minutes of active execution and does not count the approval wait', async () => {
     let now = 1_000;
-    const { host, queue } = harness(() => now);
+    const { host, queue } = harness(() => now, 2, {
+      verify: async ({ approvalId }) => approvalId === 'cap-slow',
+    });
     await enqueue(queue, {
       taskId: 'slow',
       turns: [
@@ -152,6 +165,7 @@ describe('execution host worker', () => {
       organizationId: 'org_test',
       kind: 'approve',
       taskId: 'slow',
+      approvalId: 'cap-slow',
       nowMs: now,
     });
     await host.tick();
@@ -166,10 +180,11 @@ describe('execution host worker', () => {
   it('expires the 120 second approval window before the consequential step', async () => {
     let now = 0;
     const { host, queue } = harness(() => now, 1);
-    const operationKey = digest('approve');
     await enqueue(queue, {
       taskId: 'needs-approval',
-      operationKey,
+      operationKey: digest('ignored-hex'),
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/submit',
       payloadDigest: digest('body-a'),
       turns: [
         { action: null, signals: signals(), approval: true },
@@ -220,7 +235,19 @@ describe('execution host worker', () => {
   it('blocks a duplicate of an unresolved operation across slots and a manual resubmit', async () => {
     let now = 0;
     const { host, queue } = harness(() => now);
-    const operationKey = digest('reply');
+    const target = 'https://example.test/reply';
+    const operationKey = deriveOperationKey({
+      method: 'POST',
+      target,
+      recipient: 'form-1',
+      thread: 'thr-1',
+    });
+    const fields = {
+      method: 'POST',
+      targetUrl: target,
+      recipient: 'form-1',
+      threadRef: 'thr-1',
+    };
     const usage = {
       inputTokens: 8,
       cachedInputTokens: 0,
@@ -229,7 +256,8 @@ describe('execution host worker', () => {
     };
     await enqueue(queue, {
       taskId: 'holder',
-      operationKey,
+      ...fields,
+      operationKey: digest('payload-a'),
       payloadDigest: digest('payload-a'),
       turns: [
         turn('hold', {
@@ -242,7 +270,8 @@ describe('execution host worker', () => {
     });
     await enqueue(queue, {
       taskId: 'peer',
-      operationKey,
+      ...fields,
+      operationKey: digest('payload-b'),
       payloadDigest: digest('payload-b'),
       turns: [turn('peer', { consequential: { key: digest('payload-b') } })],
     });
@@ -251,7 +280,8 @@ describe('execution host worker', () => {
     expect(host.report().tasks.find((task) => task.id === 'peer')?.cursor).toBe(0);
     await enqueue(queue, {
       taskId: 'manual',
-      operationKey,
+      ...fields,
+      operationKey: digest('payload-c'),
       payloadDigest: digest('payload-c'),
       turns: [turn('manual', { consequential: { key: digest('payload-c') } })],
       nowMs: 1,
@@ -295,7 +325,9 @@ describe('execution host worker', () => {
     };
     await enqueue(queue, {
       taskId: 'live',
-      operationKey,
+      operationKey: digest('not-the-key'),
+      method: 'POST',
+      targetUrl: url,
       payloadDigest: digest('body-1'),
       turns: [
         turn('live', {
@@ -473,14 +505,22 @@ describe('wake lock and arguments', () => {
   it('holds caffeinate on macOS only while tasks are active', () => {
     const started: string[] = [];
     const stopped: string[] = [];
+    const seen: Readonly<Record<string, string>>[] = [];
+    const saved = process.env.ROCKET_EXECUTION_DATABASE_URL;
+    process.env.ROCKET_EXECUTION_DATABASE_URL = 'postgresql://user:s3cret@127.0.0.1/rocket';
     const wake = createWakeLock({
       platform: 'darwin',
-      spawnProcess: (command, args) => {
+      spawnProcess: (command, args, env) => {
         started.push(`${command} ${args.join(' ')}`);
+        seen.push(env);
         return { kill: () => stopped.push(command) };
       },
     });
     wake.acquire('a');
+    expect(Object.keys(seen[0] ?? {})).toEqual(['PATH']);
+    expect(JSON.stringify(seen[0])).not.toContain('s3cret');
+    if (saved === undefined) delete process.env.ROCKET_EXECUTION_DATABASE_URL;
+    else process.env.ROCKET_EXECUTION_DATABASE_URL = saved;
     wake.acquire('b');
     expect(started).toEqual(['caffeinate -i']);
     wake.release('a');
@@ -516,6 +556,27 @@ describe('wake lock and arguments', () => {
       databaseUrlEnv: name,
     });
     expect(() => parseArgs(['--slots', '9'])).toThrow('slot_count');
+    expect(() => parseArgs(['--live'])).toThrow('worker_id_required');
+    expect(() => parseArgs(['--live', '--worker-id', 'host-a'])).toThrow(
+      'organization_id_required',
+    );
+    expect(parseArgs(['--live', '--worker-id', 'host-a', '--org', 'org_live'])).toMatchObject({
+      mode: 'live',
+      workerId: 'host-a',
+      organizationId: 'org_live',
+    });
+    const holder: NodeJS.ProcessEnv = { [name]: 'postgresql://user:s3cret@127.0.0.1/rocket' };
+    expect(takeDatabaseUrl(holder, name).startsWith('postgresql://')).toBe(true);
+    expect(holder[name]).toBeUndefined();
+    const child = confinedEnv({
+      PATH: '/usr/bin',
+      HOME: '/tmp',
+      [name]: 'postgresql://user:s3cret@127.0.0.1/rocket',
+    });
+    expect(child[name]).toBeUndefined();
+    expect(JSON.stringify(child)).not.toContain('s3cret');
+    expect(child.PATH).toBe('/usr/bin');
+    expect(child.HOME).toBe('/tmp');
   });
 
   it('keys the intended operation without the payload or the method', () => {
@@ -532,5 +593,134 @@ describe('wake lock and arguments', () => {
       expect(intendedOperationKey('GET', url)).toBe(key);
     }
     expect(intendedOperationKey('POST', 'https://10.88.1.1:8443/other')).not.toBe(key);
+    const derived = deriveOperationKey({ method: 'POST', target: base });
+    expect(derived).toBe(key);
+    expect(deriveOperationKey({ method: 'GET', target: base })).toBe(derived);
+    expect(
+      deriveOperationKey({ method: 'POST', target: base, recipient: 'form-a', thread: 't1' }),
+    ).not.toBe(derived);
+    expect(
+      deriveOperationKey({ method: 'POST', target: base, recipient: 'form-a', thread: 't1' }),
+    ).not.toBe(
+      deriveOperationKey({ method: 'POST', target: base, recipient: 'form-a', thread: 't2' }),
+    );
+  });
+});
+
+describe('host loop', () => {
+  it('keeps polling when idle until it is stopped', async () => {
+    const { host } = harness(() => 0);
+    await host.serve({ signal: new AbortController().signal, pollMs: 1, maxPolls: 3 });
+    expect(host.ticks()).toBe(3);
+    const stopping = new AbortController();
+    const { host: live, queue } = harness(() => 5);
+    await enqueue(queue, { taskId: 'job', turns: [turn('a'), turn('b')] });
+    const running = live.serve({ signal: stopping.signal, pollMs: 20 });
+    stopping.abort();
+    await running;
+    expect(live.report().graceful).toBe(true);
+    expect(live.report().tasks.find((task) => task.id === 'job')?.status).toBe('cancelled');
+  });
+
+  it('heartbeats while a slot launch is still running', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-beat-'));
+    const queue = createMemoryQueue();
+    let beats = 0;
+    const counting: TaskQueue = {
+      ...queue,
+      heartbeat: async (input) => {
+        beats += 1;
+        await queue.heartbeat(input);
+      },
+    };
+    const host = createExecutionHost({
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue: counting,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: {
+        launch: () => gate.then(() => ({ ok: true, effects: 0 })),
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 0,
+    });
+    await enqueue(queue, { taskId: 'slow', turns: [turn('a'), turn('b')] });
+    await host.tick();
+    await host.tick();
+    expect(beats).toBeGreaterThanOrEqual(2);
+    expect(host.report().launches).toHaveLength(1);
+    release();
+    await gate;
+  });
+
+  it('lets a control share a task id and still rejects a second task row', async () => {
+    const queue = createMemoryQueue();
+    await enqueue(queue, { taskId: 'only', turns: [turn('a')] });
+    await expect(
+      queue.enqueue({
+        id: 'q-only-again',
+        organizationId: 'org_test',
+        taskId: 'only',
+        capabilityId: 'C1',
+        turns: [turn('b')],
+        nowMs: 1,
+      }),
+    ).rejects.toThrow('task id');
+    await queue.enqueueControl({
+      id: 'ctrl-cancel',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'only',
+      nowMs: 0,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-approve',
+      organizationId: 'org_test',
+      kind: 'approve',
+      taskId: 'only',
+      approvalId: 'missing',
+      nowMs: 0,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-redirect',
+      organizationId: 'org_test',
+      kind: 'redirect',
+      taskId: 'only',
+      redirectStatus: 302,
+      redirectMethod: 'POST',
+      redirectUrl: 'https://example.test/other',
+      nowMs: 0,
+    });
+  });
+
+  it('does not advance a step from an unsigned approve control', async () => {
+    let now = 0;
+    const { host, queue } = harness(() => now, 1);
+    await enqueue(queue, {
+      taskId: 'wait',
+      turns: [{ action: null, signals: signals(), approval: true }, turn('next')],
+    });
+    await host.tick();
+    expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
+    await queue.enqueueControl({
+      id: 'ctrl-bare',
+      organizationId: 'org_test',
+      kind: 'approve',
+      taskId: 'wait',
+      nowMs: 1,
+    });
+    now = 1;
+    await host.tick();
+    expect(host.report().reasons.wait).toBe('approval_unverified');
+    expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
   });
 });

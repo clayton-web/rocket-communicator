@@ -1547,10 +1547,18 @@ model ExecutionTaskQueue {
   redirectMethod String?   @map("redirect_method") @db.VarChar(16)
   redirectUrl    String?   @map("redirect_url") @db.VarChar(512)
   redirectDigest String?   @map("redirect_digest") @db.VarChar(64)
+  /// Intended operation. The host derives the key. A stored hex digest is not trusted.
+  actionKind     String?   @map("action_kind") @db.VarChar(32)
+  httpMethod     String?   @map("http_method") @db.VarChar(16)
+  targetUrl      String?   @map("target_url") @db.VarChar(512)
+  recipient      String?   @db.VarChar(256)
+  threadRef      String?   @map("thread_ref") @db.VarChar(256)
+  /// Owner approval id required before an approve control can advance a step.
+  approvalId     String?   @map("approval_id") @db.VarChar(64)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime  @map("updated_at") @db.Timestamptz(3)
 
-  @@unique([organizationId, taskId], map: "execution_task_queue_org_task_idx")
+  /// Partial unique index: task rows only. Controls are excluded in SQL.
   @@index([organizationId, status, leaseExpiresAt], map: "execution_task_queue_claim_idx")
   @@map("execution_task_queue")
 }

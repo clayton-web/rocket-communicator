@@ -34,6 +34,12 @@ interface QueueSqlRow {
   operation_key: string | null;
   payload_digest: string | null;
   scenario: string | null;
+  action_kind: string | null;
+  http_method: string | null;
+  target_url: string | null;
+  recipient: string | null;
+  thread_ref: string | null;
+  approval_id: string | null;
   status: string;
   control: string | null;
   redirect_status: number | null;
@@ -71,6 +77,11 @@ function viewTask(row: QueueSqlRow): QueuedTask {
     operationKey: row.operation_key,
     payloadDigest: row.payload_digest,
     scenario: row.scenario,
+    actionKind: row.action_kind,
+    method: row.http_method,
+    targetUrl: row.target_url,
+    recipient: row.recipient,
+    threadRef: row.thread_ref,
     status: row.status as QueueStatus,
   };
 }
@@ -84,12 +95,15 @@ function viewControl(row: QueueSqlRow): QueueControl {
     redirectMethod: row.redirect_method,
     redirectUrl: row.redirect_url,
     redirectDigest: row.redirect_digest,
+    approvalId: row.approval_id,
   };
 }
 
 const ROW_SQL = `
 SELECT "id", "organization_id", "task_id", "capability_id", "provider", "model_id",
-       "turns", "baseline", "operation_key", "payload_digest", "scenario", "status", "control",
+       "turns", "baseline", "operation_key", "payload_digest", "scenario",
+       "action_kind", "http_method", "target_url", "recipient", "thread_ref", "approval_id",
+       "status", "control",
        "redirect_status", "redirect_method", "redirect_url", "redirect_digest"
 FROM "execution_task_queue"
 `;
@@ -139,9 +153,12 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         `
         INSERT INTO "execution_task_queue" (
           "id", "organization_id", "task_id", "capability_id", "provider", "model_id",
-          "turns", "baseline", "operation_key", "payload_digest", "scenario", "status", "updated_at"
+          "turns", "baseline", "operation_key", "payload_digest", "scenario",
+          "action_kind", "http_method", "target_url", "recipient", "thread_ref",
+          "status", "updated_at"
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, 'queued', $12::timestamptz
+          $1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11,
+          $12, $13, $14, $15, $16, 'queued', $17::timestamptz
         )
         `,
         input.id,
@@ -155,6 +172,11 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         input.operationKey ?? null,
         input.payloadDigest ?? null,
         input.scenario ?? null,
+        input.actionKind ?? null,
+        input.method ?? null,
+        input.targetUrl ?? null,
+        input.recipient ?? null,
+        input.threadRef ?? null,
         stamp(input.nowMs),
       );
     },
@@ -166,9 +188,9 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         INSERT INTO "execution_task_queue" (
           "id", "organization_id", "task_id", "capability_id", "turns", "status",
           "control", "redirect_status", "redirect_method", "redirect_url", "redirect_digest",
-          "updated_at"
+          "approval_id", "updated_at"
         ) VALUES (
-          $1, $2, $3, $4, '[]'::jsonb, 'queued', $5, $6, $7, $8, $9, $10::timestamptz
+          $1, $2, $3, $4, '[]'::jsonb, 'queued', $5, $6, $7, $8, $9, $10, $11::timestamptz
         )
         `,
         input.id,
@@ -180,6 +202,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         input.redirectMethod ?? null,
         input.redirectUrl ?? null,
         input.redirectDigest ?? null,
+        input.approvalId ?? null,
         stamp(input.nowMs),
       );
     },
@@ -259,6 +282,23 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
           input.waitingTasks,
         );
       });
+    },
+    async interruptOwnRunning(workerId) {
+      const rows = await db.$queryRawUnsafe<Array<{ task_id: string }>>(
+        `
+        UPDATE "execution_task_queue"
+        SET "status" = 'interrupted',
+            "lease_owner" = NULL,
+            "lease_expires_at" = NULL,
+            "updated_at" = CURRENT_TIMESTAMP
+        WHERE "lease_owner" = $1
+          AND "status" = 'running'
+          AND "capability_id" <> 'control'
+        RETURNING "task_id"
+        `,
+        workerId,
+      );
+      return rows.map((row) => row.task_id);
     },
     async sweepLost(nowMs) {
       const cutoff = stamp(nowMs - LIVENESS_STALE_MS);

@@ -9,7 +9,7 @@ import { createTestDatabase } from '@aicaa/db/testing';
 import type { ScriptedTurn } from '@aicaa/rocket-core';
 
 import { parseArgs, type HostArgs } from './args.js';
-import { databaseUrlFromEnv } from './env.js';
+import { takeDatabaseUrl } from './env.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
@@ -26,6 +26,11 @@ interface FixtureTask {
   operationKey?: string | null;
   payloadDigest?: string | null;
   scenario?: string | null;
+  actionKind?: string | null;
+  method?: string | null;
+  targetUrl?: string | null;
+  recipient?: string | null;
+  threadRef?: string | null;
 }
 
 const KNOWN_ERRORS = new Set([
@@ -38,6 +43,8 @@ const KNOWN_ERRORS = new Set([
   'usage_cost',
   'usage_missing',
   'reconcile_dispatched',
+  'worker_id_required',
+  'organization_id_required',
 ]);
 
 function loadFixture(file: string, organizationId: string, nowMs: number): EnqueueTask[] {
@@ -56,6 +63,11 @@ function loadFixture(file: string, organizationId: string, nowMs: number): Enque
     operationKey: task.operationKey ?? null,
     payloadDigest: task.payloadDigest ?? null,
     scenario: task.scenario ?? null,
+    actionKind: task.actionKind ?? null,
+    method: task.method ?? null,
+    targetUrl: task.targetUrl ?? null,
+    recipient: task.recipient ?? null,
+    threadRef: task.threadRef ?? null,
     nowMs,
   }));
 }
@@ -98,7 +110,11 @@ export async function runHost(
       await db.close();
     }
   }
-  const url = databaseUrlFromEnv(env, args.databaseUrlEnv);
+  const url = takeDatabaseUrl(env, args.databaseUrlEnv);
+  const stop = new AbortController();
+  const onStop = () => stop.abort();
+  process.on('SIGTERM', onStop);
+  process.on('SIGINT', onStop);
   let prisma: ReturnType<typeof createPrismaClient>;
   try {
     prisma = createPrismaClient(url);
@@ -116,6 +132,7 @@ export async function runHost(
       now: () => Date.now(),
       launcher,
       once: args.once,
+      signal: stop.signal,
     });
   } finally {
     await prisma.$disconnect();

@@ -372,6 +372,17 @@ export async function withAdapterRun(
   return { ...parsed, runDir };
 }
 
+/** Drop database URLs before the confined process inherits the environment. */
+export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (/DATABASE_URL/i.test(key) || /postgres(ql)?:\/\//i.test(value)) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
 function startConfined(
   runDir: string,
   scenario: string,
@@ -398,7 +409,7 @@ function startConfined(
       scenario,
       evidenceRoot,
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['ignore', 'pipe', 'pipe'], env: confinedEnv() },
   );
   child.stdout?.on('data', (chunk: Buffer) => {
     logs.stdout += chunk.toString();

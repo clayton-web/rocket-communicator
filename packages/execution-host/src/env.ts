@@ -25,4 +25,18 @@ export function databaseUrlFromEnv(
   return value;
 }
 
+/** Read the URL and remove it from the process environment before any child starts. */
+export function takeDatabaseUrl(env: NodeJS.ProcessEnv, name: string): string {
+  const url = databaseUrlFromEnv(env, name);
+  delete env[name];
+  return url;
+}
+
+/** Child processes get PATH only. Database URLs are not copied. */
+export function pathOnlyEnv(env: Readonly<Record<string, string | undefined>>): {
+  PATH: string;
+} {
+  return { PATH: env.PATH ?? '' };
+}
+
 export const DATABASE_URL_ENV = 'ROCKET_EXECUTION_DATABASE_URL';

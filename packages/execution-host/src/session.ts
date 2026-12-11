@@ -35,6 +35,9 @@ export interface SessionOptions {
   readonly once?: boolean;
   readonly maxTicks?: number;
   readonly drive?: (host: ExecutionHost) => Promise<void>;
+  readonly signal?: AbortSignal;
+  readonly pollMs?: number;
+  readonly maxPolls?: number;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -60,6 +63,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     slots: parsedSlots.slots,
     workerId,
     root: options.root,
+    // OD-3 (Dec 10, 2026): no per-task, monthly, or step spending cap. Usage accounting and the 150-action / 30-minute backstops still apply.
     limits: SPEND_LIMITS_OFF,
     spendSource: {
       read(taskId) {
@@ -69,6 +73,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     },
   });
 
+  await options.queue.interruptOwnRunning(workerId);
   const existing = await getExecutionLiveness(db, workerId);
   if (
     existing &&
@@ -142,10 +147,35 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     durable: true,
     beforeStep: refreshSpend,
     afterTick,
+    approvals: {
+      async verify(input) {
+        const approval = await db.coreApproval.findFirst({
+          where: {
+            id: input.approvalId,
+            organizationId: input.organizationId,
+            decision: { in: ['pending', 'approved'] },
+            consumedAt: null,
+            expiresAt: { gt: new Date(options.now()) },
+          },
+        });
+        if (approval) return true;
+        const signed = await db.coreActionEvent.findFirst({
+          where: {
+            organizationId: input.organizationId,
+            kind: 'approval',
+            actionId: input.approvalId,
+          },
+        });
+        return Boolean(signed?.signature && signed.signerSpki && signed.approvalPayload);
+      },
+    },
   });
 
   if (options.drive) await options.drive(host);
   else if (options.once) await host.tick();
-  else await host.runUntilIdle(options.maxTicks ?? 1000);
+  else {
+    const signal = options.signal ?? new AbortController().signal;
+    await host.serve({ signal, pollMs: options.pollMs, maxPolls: options.maxPolls });
+  }
   return host.report();
 }

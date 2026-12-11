@@ -18,4 +18,4 @@ docker compose -f packages/execution-host/docker-compose.yml up --build
 
 The image command is `node dist/cli.js --fixture --once --slots 2`. The compose file caps the container at 4 CPUs and 6 GB of RAM, matching the guest. It does not create the 40 GB disk and it does not set `ROCKET_EXECUTION_DATABASE_URL`.
 
-Live mode is not the default. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`). Put that value in the guest's root-owned `0600` file and export the variable into the process. Do not pass the URL on the command line.
+Live mode is not the default and requires `--worker-id` and `--org`. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Put the value in the guest's root-owned `0600` file and export it into the process. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.

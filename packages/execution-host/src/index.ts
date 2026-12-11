@@ -1,8 +1,14 @@
 export { parseArgs, type HostArgs } from './args.js';
 export { createWakeLock, type WakeLock } from './caffeinate.js';
-export { DATABASE_URL_ENV, assertNoCredentialArgs, databaseUrlFromEnv } from './env.js';
+export {
+  DATABASE_URL_ENV,
+  assertNoCredentialArgs,
+  databaseUrlFromEnv,
+  pathOnlyEnv,
+  takeDatabaseUrl,
+} from './env.js';
 export { createSlotLauncher, type SlotLaunchRequest, type SlotLauncher } from './launcher.js';
-export { intendedOperationKey } from './operation-key.js';
+export { deriveOperationKey, intendedOperationKey } from './operation-key.js';
 export { createPostgresQueue } from './pg-queue.js';
 export { CLAIM_CONTROLS_SQL, CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from './queue.js';
 export { runOnDatabase } from './session.js';

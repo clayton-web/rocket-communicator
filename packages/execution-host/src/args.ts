@@ -18,6 +18,8 @@ export function parseArgs(argv: readonly string[], env: NodeJS.ProcessEnv = proc
   let slots: 1 | 2 | 3 = 2;
   let workerId = 'rocket-execution';
   let organizationId = 'org_fixture';
+  let workerSet = false;
+  let organizationSet = false;
   let databaseUrlEnv = DATABASE_URL_ENV;
   let fixtureFile: string | null = null;
   let root = '';
@@ -33,9 +35,11 @@ export function parseArgs(argv: readonly string[], env: NodeJS.ProcessEnv = proc
       index += 1;
     } else if (arg === '--worker-id' && next) {
       workerId = next;
+      workerSet = true;
       index += 1;
-    } else if (arg === '--organization-id' && next) {
+    } else if ((arg === '--organization-id' || arg === '--org') && next) {
       organizationId = next;
+      organizationSet = true;
       index += 1;
     } else if (arg === '--database-url-env' && next) {
       databaseUrlEnv = next;
@@ -51,5 +55,7 @@ export function parseArgs(argv: readonly string[], env: NodeJS.ProcessEnv = proc
     }
   }
   if (!root && env.ROCKET_EXECUTION_ROOT) root = env.ROCKET_EXECUTION_ROOT;
+  if (mode === 'live' && !workerSet) throw new Error('worker_id_required');
+  if (mode === 'live' && !organizationSet) throw new Error('organization_id_required');
   return { mode, once, slots, workerId, organizationId, databaseUrlEnv, fixtureFile, root };
 }

@@ -40,3 +40,33 @@ export function intendedOperationKey(method: string, url: string): string {
     )
     .digest('hex');
 }
+
+export interface IntendedOperation {
+  readonly actionKind?: string | null;
+  readonly method: string;
+  readonly target: string;
+  readonly recipient?: string | null;
+  readonly thread?: string | null;
+}
+
+function label(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+/**
+ * Host-derived key. A precomputed digest from the queue is not an input.
+ * With no recipient or thread, the key matches the owner writer so an
+ * existing uncertain outcome still blocks the operation. Recipient, form,
+ * and thread are part of the key when they are present. The payload is not.
+ */
+export function deriveOperationKey(input: IntendedOperation): string {
+  const base = intendedOperationKey(input.method, input.target);
+  const kind = label(input.actionKind) || 'consequential';
+  const recipient = label(input.recipient);
+  const thread = label(input.thread);
+  if (kind === 'consequential' && recipient.length === 0 && thread.length === 0) return base;
+  const method = input.method.trim().toUpperCase();
+  return createHash('sha256')
+    .update(`S2-OPERATION-V3\n${kind}\n${method}\n${base}\n${recipient}\n${thread}`, 'utf8')
+    .digest('hex');
+}

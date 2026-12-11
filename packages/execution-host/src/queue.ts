@@ -47,9 +47,15 @@ export interface QueuedTask {
   readonly modelId: string | null;
   readonly turns: readonly ScriptedTurn[];
   readonly baseline: ProgressSignals | null;
+  /** Ignored by the host. The key is derived from the operation fields. */
   readonly operationKey: string | null;
   readonly payloadDigest: string | null;
   readonly scenario: string | null;
+  readonly actionKind: string | null;
+  readonly method: string | null;
+  readonly targetUrl: string | null;
+  readonly recipient: string | null;
+  readonly threadRef: string | null;
   readonly status: QueueStatus;
 }
 
@@ -61,6 +67,7 @@ export interface QueueControl {
   readonly redirectMethod: string | null;
   readonly redirectUrl: string | null;
   readonly redirectDigest: string | null;
+  readonly approvalId: string | null;
 }
 
 export interface EnqueueTask {
@@ -75,6 +82,11 @@ export interface EnqueueTask {
   readonly operationKey?: string | null;
   readonly payloadDigest?: string | null;
   readonly scenario?: string | null;
+  readonly actionKind?: string | null;
+  readonly method?: string | null;
+  readonly targetUrl?: string | null;
+  readonly recipient?: string | null;
+  readonly threadRef?: string | null;
   readonly nowMs: number;
 }
 
@@ -87,6 +99,7 @@ export interface EnqueueControl {
   readonly redirectMethod?: string | null;
   readonly redirectUrl?: string | null;
   readonly redirectDigest?: string | null;
+  readonly approvalId?: string | null;
   readonly nowMs: number;
 }
 
@@ -121,6 +134,8 @@ export interface TaskQueue {
   ): Promise<void>;
   heartbeat(input: HeartbeatInput): Promise<void>;
   sweepLost(nowMs: number): Promise<readonly string[]>;
+  /** Startup: this worker's leftover running rows are not claimed again. */
+  interruptOwnRunning(workerId: string): Promise<readonly string[]>;
   getByTaskId(organizationId: string, taskId: string): Promise<QueuedTask | null>;
 }
 
@@ -136,6 +151,12 @@ interface MemoryRow {
   operationKey: string | null;
   payloadDigest: string | null;
   scenario: string | null;
+  actionKind: string | null;
+  method: string | null;
+  targetUrl: string | null;
+  recipient: string | null;
+  threadRef: string | null;
+  approvalId: string | null;
   status: QueueStatus;
   leaseOwner: string | null;
   leaseExpiresAtMs: number | null;
@@ -185,6 +206,11 @@ function viewTask(row: MemoryRow): QueuedTask {
     operationKey: row.operationKey,
     payloadDigest: row.payloadDigest,
     scenario: row.scenario,
+    actionKind: row.actionKind,
+    method: row.method,
+    targetUrl: row.targetUrl,
+    recipient: row.recipient,
+    threadRef: row.threadRef,
     status: row.status,
   };
 }
@@ -199,6 +225,7 @@ function viewControl(row: MemoryRow): QueueControl {
     redirectMethod: row.redirectMethod,
     redirectUrl: row.redirectUrl,
     redirectDigest: row.redirectDigest,
+    approvalId: row.approvalId,
   };
 }
 
@@ -237,7 +264,10 @@ export function createMemoryQueue(): TaskQueue {
         if (rows.some((row) => row.id === input.id)) throw new Error('queue id');
         if (
           rows.some(
-            (row) => row.organizationId === input.organizationId && row.taskId === input.taskId,
+            (row) =>
+              row.capabilityId !== CONTROL_CAPABILITY &&
+              row.organizationId === input.organizationId &&
+              row.taskId === input.taskId,
           )
         ) {
           throw new Error('task id');
@@ -254,6 +284,12 @@ export function createMemoryQueue(): TaskQueue {
           operationKey: input.operationKey ?? null,
           payloadDigest: input.payloadDigest ?? null,
           scenario: input.scenario ?? null,
+          actionKind: input.actionKind ?? null,
+          method: input.method ?? null,
+          targetUrl: input.targetUrl ?? null,
+          recipient: input.recipient ?? null,
+          threadRef: input.threadRef ?? null,
+          approvalId: null,
           status: 'queued',
           leaseOwner: null,
           leaseExpiresAtMs: null,
@@ -285,6 +321,12 @@ export function createMemoryQueue(): TaskQueue {
           operationKey: null,
           payloadDigest: null,
           scenario: null,
+          actionKind: null,
+          method: null,
+          targetUrl: null,
+          recipient: null,
+          threadRef: null,
+          approvalId: input.approvalId ?? null,
           status: 'queued',
           leaseOwner: null,
           leaseExpiresAtMs: null,
@@ -332,6 +374,20 @@ export function createMemoryQueue(): TaskQueue {
           if (row.status !== 'leased' && row.status !== 'running') continue;
           row.leaseExpiresAtMs = input.nowMs + input.leaseMs;
         }
+      });
+    },
+    interruptOwnRunning(workerId) {
+      return exclusive(() => {
+        const interrupted: string[] = [];
+        for (const row of rows) {
+          if (row.leaseOwner !== workerId || row.status !== 'running') continue;
+          if (row.capabilityId === CONTROL_CAPABILITY) continue;
+          row.status = 'interrupted';
+          row.leaseOwner = null;
+          row.leaseExpiresAtMs = null;
+          interrupted.push(row.taskId);
+        }
+        return interrupted;
       });
     },
     sweepLost(nowMs) {

@@ -3,9 +3,17 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { readConsequentialOutcome, recordS2Event, upsertExecutionLiveness } from '@aicaa/db';
+import {
+  createCoreApproval,
+  createCoreExecution,
+  createCoreRequest,
+  readConsequentialOutcome,
+  recordS2Event,
+  upsertExecutionLiveness,
+} from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { blankSignals, LIVENESS_STALE_MS, type ScriptedTurn } from '@aicaa/rocket-core';
+import { deriveOperationKey } from '../src/operation-key.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { parseArgs } from '../src/args.js';
@@ -150,7 +158,8 @@ describe('durable execution host', () => {
   it('records outcome_uncertain when kill lands between dispatch and confirmation', async () => {
     const stamp = randomBytes(4).toString('hex');
     const org = `orgkill${stamp}`;
-    const operationKey = sha(`kill-${stamp}`);
+    const target = `https://10.88.1.1:8443/kill-${stamp}`;
+    const operationKey = deriveOperationKey({ method: 'POST', target });
     const gatedId = randomBytes(8).toString('hex');
     const preparedId = randomBytes(8).toString('hex');
     await recordPrepared(db, org, preparedId, sha(`other-${stamp}`), `${stamp}p`);
@@ -166,7 +175,9 @@ describe('durable execution host', () => {
       organizationId: org,
       taskId: 'holder',
       capabilityId: 'C1',
-      operationKey,
+      operationKey: sha(`ignored-${stamp}`),
+      method: 'POST',
+      targetUrl: target,
       payloadDigest: sha(`payload-a-${stamp}`),
       turns: [
         {
@@ -201,7 +212,9 @@ describe('durable execution host', () => {
           organizationId: org,
           taskId: 'manual',
           capabilityId: 'C1',
-          operationKey,
+          operationKey: sha(`also-ignored-${stamp}`),
+          method: 'POST',
+          targetUrl: target,
           payloadDigest: sha(`payload-b-${stamp}`),
           turns: [
             {
@@ -333,6 +346,237 @@ describe('durable execution host', () => {
       leaseMs: 1_000,
     });
     expect(reclaimed[0]?.taskId).toBe('task-c');
+  });
+
+  it('enqueues cancel, approve, and redirect beside the task and runs them', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgctl${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-ctl-'));
+    const target = `https://10.88.1.1:8443/form-${stamp}`;
+    const now = Date.now();
+    const task = {
+      organizationId: org,
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: target,
+      turns: [
+        {
+          action: { type: 'click', target: '#go', arguments: '' },
+          signals: turn('hold').signals,
+          consequential: { key: 'ignored-hex' },
+        },
+        { action: null, signals: turn('wait').signals, approval: true },
+        turn('later'),
+        turn('tail'),
+      ],
+      nowMs: now,
+    };
+    await queue.enqueue({ ...task, id: `task${stamp}`, taskId: 'job' });
+    await expect(
+      queue.enqueue({ ...task, id: `dup${stamp}`, taskId: 'job', nowMs: now + 1 }),
+    ).rejects.toThrow();
+    const request = await createCoreRequest(db.prisma, {
+      organizationId: org,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'execution-host approval',
+      workflowId: 'C1',
+      workflowVersion: '1',
+      idempotencyKey: `apr-${stamp}`,
+    });
+    const execution = await createCoreExecution(db.prisma, {
+      requestId: request.record.id,
+      organizationId: org,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(now),
+    });
+    const hex = 'ab'.repeat(32);
+    const approval = await createCoreApproval(db.prisma, {
+      organizationId: org,
+      requestId: request.record.id,
+      executionId: execution.id,
+      stepIndex: 1,
+      actorId: 'owner',
+      actionHash: hex,
+      permissionsHash: hex,
+      actionType: 'click',
+      targetOrigin: 'https://10.88.1.1:8443',
+      targetPath: `/form-${stamp}`,
+      selector: null,
+      elementIdentity: null,
+      accessibleName: null,
+      formAction: null,
+      formMethod: 'POST',
+      payloadHash: hex,
+      summary: 'approve the step',
+      expiresAt: new Date(now + 60_000),
+    });
+    const workerId = `wctl${stamp}`;
+    const first = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId,
+      slots: 1,
+      root,
+      now: () => now,
+      drive: async (host) => {
+        await host.tick();
+        expect(host.report().tasks.find((row) => row.id === 'job')?.status).toBe('running');
+        await queue.enqueueControl({
+          id: `red${stamp}`,
+          organizationId: org,
+          kind: 'redirect',
+          taskId: 'job',
+          redirectStatus: 302,
+          redirectMethod: 'POST',
+          redirectUrl: `${target}?x=1`,
+          redirectDigest: sha(`other-${stamp}`),
+          nowMs: now + 1,
+        });
+        await host.tick();
+        expect(host.report().redirects).toEqual([
+          {
+            taskId: 'job',
+            operationKey: deriveOperationKey({ method: 'POST', target }),
+            digest: sha(`other-${stamp}`),
+          },
+        ]);
+        expect(host.report().tasks.find((row) => row.id === 'job')?.status).toBe(
+          'awaiting_approval',
+        );
+        await queue.enqueueControl({
+          id: `bare${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'job',
+          nowMs: now + 2,
+        });
+        await host.tick();
+        expect(host.report().reasons.job).toBe('approval_unverified');
+        expect(host.report().tasks.find((row) => row.id === 'job')?.status).toBe(
+          'awaiting_approval',
+        );
+        await queue.enqueueControl({
+          id: `ok${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'job',
+          approvalId: approval.id,
+          nowMs: now + 3,
+        });
+        await host.tick();
+        expect(host.report().tasks.find((row) => row.id === 'job')?.status).toBe('running');
+        await queue.enqueueControl({
+          id: `can${stamp}`,
+          organizationId: org,
+          kind: 'cancel',
+          taskId: 'job',
+          nowMs: now + 4,
+        });
+        await host.tick();
+      },
+    });
+    expect(first.tasks.find((row) => row.id === 'job')?.status).toBe('cancelled');
+  });
+
+  it('enables deny-by-default row security on every core and execution table', async () => {
+    const rows = await db.pglite.query<{ relname: string; relrowsecurity: boolean }>(
+      `SELECT c.relname, c.relrowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relkind = 'r'
+         AND (c.relname LIKE 'core\\_%' OR c.relname LIKE 'execution\\_%')`,
+    );
+    const names = rows.rows.map((row) => row.relname);
+    for (const name of [
+      'core_request',
+      'core_execution',
+      'core_usage_record',
+      'core_audit_event',
+      'core_approval',
+      'core_action_event',
+      'execution_host_liveness',
+      'execution_task_run',
+      'execution_task_queue',
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(rows.rows.every((row) => row.relrowsecurity)).toBe(true);
+    const grant = await db.pglite.query<{ allowed: boolean }>(
+      `SELECT has_table_privilege('rocket_runner', 'execution_task_queue', 'SELECT') AS allowed`,
+    );
+    expect(grant.rows[0]?.allowed).toBe(false);
+  });
+
+  it('interrupts this worker stale running rows on startup and does not dispatch them', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgstale${stamp}`;
+    const workerId = `wstale${stamp}`;
+    const gatedId = randomBytes(8).toString('hex');
+    const operationKey = deriveOperationKey({
+      method: 'POST',
+      target: `https://10.88.1.1:8443/stale-${stamp}`,
+    });
+    await recordGate(db, org, gatedId, operationKey, `${stamp}g`);
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    await queue.enqueue({
+      id: `stale${stamp}`,
+      organizationId: org,
+      taskId: 'stale',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: `https://10.88.1.1:8443/stale-${stamp}`,
+      turns: [turn('a'), turn('b')],
+      nowMs: 0,
+    });
+    const claimed = await queue.claim({
+      organizationId: org,
+      workerId,
+      limit: 1,
+      nowMs: 0,
+      leaseMs: 1_000,
+    });
+    await queue.markRunning(claimed[0]?.id ?? '', workerId, 0, 1_000);
+    await upsertExecutionLiveness(db.prisma, {
+      workerId,
+      recordedAt: new Date(0),
+      gracefulStopAt: null,
+      slotCount: 1,
+      busySlots: 1,
+      waitingTasks: 0,
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-stale-'));
+    const report = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId,
+      slots: 1,
+      root,
+      now: () => LIVENESS_STALE_MS + 1,
+      once: true,
+    });
+    expect(await queue.getByTaskId(org, 'stale')).toMatchObject({ status: 'interrupted' });
+    expect(report.dispatches).toEqual([]);
+    expect(await readConsequentialOutcome(db.prisma, org, gatedId)).toBe('outcome_uncertain');
+  });
+
+  it('does not share one PGlite database across two clients, so SKIP LOCKED is not raced here', async () => {
+    const other = await createTestDatabase();
+    try {
+      await db.pglite.exec('CREATE TABLE pglite_session_probe (id int)');
+      const seen = await other.pglite.query<{ name: string | null }>(
+        `SELECT to_regclass('public.pglite_session_probe') AS name`,
+      );
+      expect(seen.rows[0]?.name).toBeNull();
+    } finally {
+      await other.close();
+    }
   });
 
   it('runs the fixture CLI without a database URL', async () => {

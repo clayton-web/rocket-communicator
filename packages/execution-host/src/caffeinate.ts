@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 
+import { pathOnlyEnv } from './env.js';
+
 export interface WakeHandle {
   kill(signal?: NodeJS.Signals): void;
 }
@@ -17,7 +19,11 @@ export interface WakeLock {
  */
 export function createWakeLock(input?: {
   readonly platform?: NodeJS.Platform;
-  readonly spawnProcess?: (command: string, args: readonly string[]) => WakeHandle;
+  readonly spawnProcess?: (
+    command: string,
+    args: readonly string[],
+    env: Readonly<Record<string, string>>,
+  ) => WakeHandle;
 }): WakeLock {
   const platform = input?.platform ?? process.platform;
   const held = new Set<string>();
@@ -25,13 +31,14 @@ export function createWakeLock(input?: {
 
   function start(): void {
     if (platform !== 'darwin' || child) return;
+    const env = pathOnlyEnv(process.env);
     const spawnProcess =
       input?.spawnProcess ??
-      ((command: string, args: readonly string[]) => {
-        const proc = spawn(command, [...args], { stdio: 'ignore' });
+      ((command: string, args: readonly string[], childEnv: Readonly<Record<string, string>>) => {
+        const proc = spawn(command, [...args], { stdio: 'ignore', env: childEnv });
         return { kill: (signal) => proc.kill(signal) };
       });
-    child = spawnProcess('caffeinate', ['-i']);
+    child = spawnProcess('caffeinate', ['-i'], env);
   }
 
   return {
