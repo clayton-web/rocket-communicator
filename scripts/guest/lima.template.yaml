@@ -9,3 +9,15 @@ containerd:
   system: false
   user: false
 networks: []
+# Do not publish guest ports onto the host.
+portForwards:
+  - guestPortRange: [1, 65535]
+    ignore: true
+# Pinned from Debian cloud bookworm SHA512SUMS for debian-12-generic-arm64.qcow2
+# (cloud.debian.org/images/cloud/bookworm/latest, read 2026-12-11).
+# The "latest" URL drifts when Debian publishes a new image. Lima checks the
+# digest and refuses the bytes when they no longer match.
+images:
+  - location: https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2
+    arch: aarch64
+    digest: sha512:8fb40c025a9684d3ab0176e14879f5943384550d10d008f6b6439c16a269109625ebfa26471de76ffef665361467dfac4de0ef79bb52357bd185e9c7006ed169

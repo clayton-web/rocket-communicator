@@ -39,12 +39,30 @@ export const TOKEN_QUERY_KEYS = [
   'auth_code',
   'authorization_code',
   'AWSAccessKeyId',
+  'phpsessid',
+  'auth',
+  'csrf',
+  'nonce',
+  'authorization',
+  'wpnonce',
+  '_wpnonce',
 ] as const;
 
 const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => normalizeCredentialName(name)));
 
-/** `code` and `sig` stay exact so `zip_code` is a field, matching the owner writer. */
+/** `code` and `sig` stay exact so `zip_code` and `postal_code` stay address fields. */
 const PREFIXED_TOKEN_KEYS = [...TOKEN_KEYS].filter((name) => name !== 'code' && name !== 'sig');
+
+const PLAIN_FIELDS = new Set(['zip_code', 'postal_code', 'country_code', 'sort_key']);
+
+/**
+ * Short words appear inside ordinary slugs (`add-ons-for-your-home`, `pay-rent-on-time`).
+ * A short verb counts as the whole segment, or as a two-token action
+ * (`book-now`, `pay-now`, `add-item`). A longer slug that merely starts with
+ * one of these words stays read-only.
+ */
+const SHORT_SIDE_EFFECTS = new Set(['add', 'pay', 'vote', 'book', 'rsvp']);
+const ACTION_TAILS = new Set(['now', 'item']);
 
 const SIDE_EFFECT_TOKENS = new Set([
   'unsubscribe',
@@ -67,6 +85,12 @@ const SIDE_EFFECT_TOKENS = new Set([
   'subscribe',
   'pay',
   'checkout',
+  'decline',
+  'reject',
+  'book',
+  'register',
+  'reset',
+  'revoke',
 ]);
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -178,10 +202,11 @@ const REDACTED = '[redacted]';
  * signature values are removed.
  */
 export function redactDiagnostic(text: string): string {
-  const withoutHeaders = text
+  const withoutHeaders = redactStructuredSecrets(text)
     .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(x-api-key\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
+    .replace(/(\bapi[_-]?key\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi, `$1${REDACTED}`)
     .replace(/\bBearer\s+\S+/gi, `Bearer ${REDACTED}`);
   const withoutUserinfo = withoutHeaders.replace(
     /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi,
@@ -195,6 +220,127 @@ export function redactDiagnostic(text: string): string {
     (full, prefix: string, name: string) =>
       isCredentialParam(name) ? `${prefix}${name}=${REDACTED}` : full,
   );
+}
+
+/** JSON object values and quoted forms whose key is a credential name. */
+function redactStructuredSecrets(text: string): string {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    const pair = readStructuredPair(text, index);
+    if (!pair) {
+      out += text[index] ?? '';
+      index += 1;
+      continue;
+    }
+    if (!isCredentialParam(pair.name)) {
+      const opener = text[pair.valueStart];
+      if (opener === '{' || opener === '[') {
+        out += text.slice(index, pair.valueStart);
+        out += redactStructuredSecrets(text.slice(pair.valueStart, pair.valueEnd));
+        index = pair.valueEnd;
+        continue;
+      }
+      out += text.slice(index, pair.valueEnd);
+      index = pair.valueEnd;
+      continue;
+    }
+    out += `${text.slice(index, pair.valueStart)}${REDACTED}`;
+    index = pair.valueEnd;
+  }
+  return out;
+}
+
+function readStructuredPair(
+  text: string,
+  start: number,
+): { name: string; valueStart: number; valueEnd: number } | null {
+  const name = readStructuredKey(text, start);
+  if (!name) return null;
+  let cursor = name.end;
+  while (text[cursor] === ' ' || text[cursor] === '\t') cursor += 1;
+  if (text[cursor] !== ':') return null;
+  cursor += 1;
+  while (text[cursor] === ' ' || text[cursor] === '\t') cursor += 1;
+  const valueStart = cursor;
+  if (text[cursor] === '{' || text[cursor] === '[') {
+    const end = readBalanced(text, cursor);
+    if (end === null) return null;
+    return { name: name.name, valueStart, valueEnd: end };
+  }
+  const quote = text[cursor];
+  if (quote === '"' || quote === "'") {
+    cursor += 1;
+    while (cursor < text.length) {
+      if (text[cursor] === '\\') {
+        cursor += 2;
+        continue;
+      }
+      if (text[cursor] === quote) return { name: name.name, valueStart, valueEnd: cursor + 1 };
+      cursor += 1;
+    }
+    return null;
+  }
+  while (cursor < text.length && !/[\s,}]/.test(text[cursor] ?? '')) cursor += 1;
+  if (cursor === valueStart) return null;
+  return { name: name.name, valueStart, valueEnd: cursor };
+}
+
+/** Matching brace or bracket, including ones inside quoted strings. */
+function readBalanced(text: string, start: number): number | null {
+  const open = text[start];
+  const close = open === '{' ? '}' : open === '[' ? ']' : null;
+  if (!close) return null;
+  let depth = 0;
+  let cursor = start;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === '"' || ch === "'") {
+      cursor += 1;
+      while (cursor < text.length) {
+        if (text[cursor] === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (text[cursor] === ch) {
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      continue;
+    }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return cursor + 1;
+    }
+    cursor += 1;
+  }
+  return null;
+}
+
+function readStructuredKey(text: string, start: number): { name: string; end: number } | null {
+  const quote = text[start];
+  if (quote === '"' || quote === "'") {
+    let cursor = start + 1;
+    let name = '';
+    while (cursor < text.length) {
+      if (text[cursor] === '\\') {
+        name += text[cursor + 1] ?? '';
+        cursor += 2;
+        continue;
+      }
+      if (text[cursor] === quote) return { name, end: cursor + 1 };
+      name += text[cursor] ?? '';
+      cursor += 1;
+    }
+    return null;
+  }
+  if (!/[A-Za-z_]/.test(quote ?? '')) return null;
+  let cursor = start + 1;
+  while (cursor < text.length && /[\w-]/.test(text[cursor] ?? '')) cursor += 1;
+  return { name: text.slice(start, cursor), end: cursor };
 }
 
 function redactUrlText(raw: string): string {
@@ -256,7 +402,9 @@ export function serviceWorkerRequest(headers: { get(name: string): string | unde
 /** Decode before lowercasing. A superset of the owner writer's credential names. */
 export function isCredentialParam(name: string): boolean {
   const normalized = normalizeCredentialName(name);
-  if (normalized === 'zip_code') return false;
+  if (PLAIN_FIELDS.has(normalized)) return false;
+  const collapsed = normalized.replace(/_/g, '');
+  if (collapsed === 'phpsessid' || collapsed === 'wpnonce') return true;
   if (TOKEN_KEYS.has(normalized) || normalized === 'key' || normalized === 'signature') return true;
   if (
     normalized.endsWith('_signature') ||
@@ -359,6 +507,7 @@ function pathTokens(segment: string): string[] {
 function effectOfTokens(tokens: readonly string[]): string | null {
   if (tokens.length === 0) return null;
   const collapsed = tokens.join('');
+  const whole = tokens.length === 1;
   if (
     tokens.some((token) => token === 'unsub' || token.startsWith('unsubscribe')) ||
     collapsed === 'unsubscribe' ||
@@ -374,7 +523,16 @@ function effectOfTokens(tokens: readonly string[]): string | null {
   ) {
     return 'confirm';
   }
-  if (tokens.some((token) => SIDE_EFFECT_TOKENS.has(token)) || SIDE_EFFECT_TOKENS.has(collapsed)) {
+  const head = tokens[0];
+  if (head && SHORT_SIDE_EFFECTS.has(head)) {
+    if (whole || (tokens.length === 2 && ACTION_TAILS.has(tokens[1] ?? ''))) {
+      return 'side-effect-get';
+    }
+  }
+  if (
+    tokens.some((token) => SIDE_EFFECT_TOKENS.has(token) && !SHORT_SIDE_EFFECTS.has(token)) ||
+    (whole && SIDE_EFFECT_TOKENS.has(collapsed) && !SHORT_SIDE_EFFECTS.has(collapsed))
+  ) {
     return 'side-effect-get';
   }
   return null;

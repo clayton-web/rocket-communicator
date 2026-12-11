@@ -19,6 +19,7 @@ import {
   bridgeHeaders,
   forwardExact,
   issueBridgeTicketFile,
+  loadProhibitedAddresses,
   noteBridgeStop,
   sendToBridge,
 } from './bridge.js';
@@ -31,11 +32,23 @@ import {
   tryParseRequest,
   type ParsedRequest,
 } from './http-message.js';
+import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
 
 const runDir = process.argv[2];
 if (!runDir) throw new Error('gate requires a run directory');
+
+/**
+ * Filled before the first live hop. A lookup failure still leaves the name denied.
+ * The confined harness sets S2_PROHIBITED_DNS=off so its fixture does not resolve public names.
+ */
+const prohibitedReady =
+  process.env.S2_PROHIBITED_DNS === 'off'
+    ? loadProhibitedAddresses(async () => {
+        throw new Error('fixture');
+      })
+    : loadProhibitedAddresses();
 
 const tickets = new Map<string, Ticket>();
 const ca = readFileSync(path.join(runDir, 'certs', 'ca.pem'));
@@ -123,9 +136,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     return;
   }
   const wire = bridgeHeaders(request.headers);
+  const initiator = takeLiveInitiator(runDir, request.method, request.target, request.body);
   const classified = classifyRequest({
     method: request.method,
     url: request.target,
+    initiator,
     fromServiceWorker: wire.fromServiceWorker,
     approved: false,
   });
@@ -208,7 +223,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         method: request.method,
         url: request.target,
         approved,
-        initiator: 'unknown',
+        initiator,
         fromServiceWorker: wire.fromServiceWorker,
         runId,
         ticketId,
@@ -218,6 +233,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         method: request.method,
         url: request.target,
         approved,
+        initiator,
         fromServiceWorker: wire.fromServiceWorker,
         stopFile: stopPath(),
         ticketDir,
@@ -331,7 +347,10 @@ const server = createServer(
         return;
       }
       if (isLiveHttpTarget(request.target)) {
-        handleLive(socket, request);
+        void prohibitedReady.then(
+          () => handleLive(socket, request),
+          () => handleLive(socket, request),
+        );
         return;
       }
       const ignored = applyControls(tickets, loadControls());

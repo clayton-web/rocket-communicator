@@ -11,8 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { subordinateUidBlock } from '@aicaa/rocket-core';
 import { actionDigestFromHashes, hostFromUrl } from './binding.js';
+import { identityMap, readSubid } from './slots.js';
 import { sleepMs } from './sleep.js';
 import { stopFile } from './stop.js';
 
@@ -116,28 +116,18 @@ function distPath(name: string): string {
   return path.resolve(here, here.endsWith(`${path.sep}src`) ? '../dist' : '.', name);
 }
 
-function subuidRange(): { start: number; count: number } {
-  const user = execFileSync('id', ['-un'], { encoding: 'utf8' }).trim();
-  const line = readFileSync('/etc/subuid', 'utf8')
-    .split('\n')
-    .find((entry) => entry.startsWith(`${user}:`));
-  if (!line) throw new Error(`no subuid range for ${user}`);
-  const [, start, count] = line.split(':');
-  return { start: Number(start), count: Number(count) };
-}
-
 /**
- * The default launch keeps the original 4-id map.
- * A worker slot asks for its own block inside a 64-id subordinate range.
+ * Uid and gid maps for one confined launch. The gid block is the same shape as
+ * the uid block, read from /etc/subgid rather than the subuid start.
  */
-function subordinateMap(slotIndex: number | null): { hostStart: number; count: number } {
-  const range = subuidRange();
-  if (slotIndex === null) {
-    if (range.count < 5) throw new Error('subuid range is smaller than 5');
-    return { hostStart: range.start + 1, count: 4 };
-  }
-  const block = subordinateUidBlock(slotIndex, range.start, range.count);
-  return { hostStart: block.hostStart, count: block.count };
+function subordinateMaps(slotIndex: number | null): {
+  uid: { hostStart: number; count: number };
+  gid: { hostStart: number; count: number };
+} {
+  return {
+    uid: identityMap(slotIndex, readSubid('/etc/subuid')),
+    gid: identityMap(slotIndex, readSubid('/etc/subgid')),
+  };
 }
 
 function writeCerts(runDir: string): void {
@@ -407,15 +397,15 @@ function startConfined(
     logs.stderr += chunk.toString();
   });
   const mapped = waitForChild(child.pid ?? 0);
-  const ids = subordinateMap(slotIndex);
+  const ids = subordinateMaps(slotIndex);
   execFileSync('newuidmap', [
     String(mapped),
     '0',
     String(uid),
     '1',
     '1',
-    String(ids.hostStart),
-    String(ids.count),
+    String(ids.uid.hostStart),
+    String(ids.uid.count),
   ]);
   execFileSync('newgidmap', [
     String(mapped),
@@ -423,8 +413,8 @@ function startConfined(
     String(gid),
     '1',
     '1',
-    String(ids.hostStart),
-    String(ids.count),
+    String(ids.gid.hostStart),
+    String(ids.gid.count),
   ]);
   writeFileSync(path.join(runDir, 'go'), '1');
   return { child, logs };

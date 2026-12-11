@@ -29,7 +29,7 @@ export const PROHIBITED_SOURCES: readonly ProhibitedSource[] = [
 export function prohibitedSource(host: string): ProhibitedSource | null {
   const normalized = host
     .toLowerCase()
-    .replace(/\.$/, '')
+    .replace(/\.+$/, '')
     .replace(/^\[|\]$/g, '');
   for (const source of PROHIBITED_SOURCES) {
     for (const suffix of source.suffixes) {

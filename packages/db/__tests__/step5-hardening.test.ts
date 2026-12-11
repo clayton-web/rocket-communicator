@@ -22,6 +22,7 @@ import {
 import { reserveCoreSpend, SPEND_LIMITS_OFF } from '../src/core/agent1-repository.js';
 import { loadOperationEvidence } from '../src/core/consequential-ledger.js';
 import { createDurableExecutionCoordinator } from '../src/core/consequential-port.js';
+import { getExecutionLiveness, upsertExecutionLiveness } from '../src/core/execution-liveness.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import {
   preserveConsequentialOutcome,
@@ -665,6 +666,74 @@ describe('consequential ledger on Postgres', () => {
       await db.close();
     }
   });
+
+  it('a step after a graceful stop does not release a later prepared action', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgstop${stamp}`;
+      const laterId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await host.step(0);
+      await host.stopEverything(10);
+      await recordPrepared(db, org, laterId, sha(`later-${stamp}`), `${stamp}l`);
+      await host.step(LIVENESS_STALE_MS + 1);
+      expect(await releasedRow(db, org, laterId)).toBeNull();
+      expect(await readConsequentialOutcome(db.prisma, org, laterId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not clear graceful_stop_at from any coordinator path', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgkeep${stamp}`;
+      const workerId = `host-${stamp}`;
+      const stoppedAt = new Date('2026-12-10T12:00:00.000Z');
+      await upsertExecutionLiveness(db.prisma, {
+        workerId,
+        recordedAt: stoppedAt,
+        gracefulStopAt: stoppedAt,
+        slotCount: 1,
+        busySlots: 0,
+        waitingTasks: 0,
+      });
+      await upsertExecutionLiveness(db.prisma, {
+        workerId,
+        recordedAt: new Date('2026-12-10T12:01:00.000Z'),
+        gracefulStopAt: null,
+        slotCount: 1,
+        busySlots: 0,
+        waitingTasks: 1,
+      });
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+        workerId,
+      });
+      expect(
+        host.submit({
+          id: 'blocked',
+          capability: 'C1',
+          turns: [{ action: null, signals: blankSignals() }],
+        }).ok,
+      ).toBe(false);
+      await host.step(LIVENESS_STALE_MS + 1);
+      await host.stopEverything(20);
+      await host.kill();
+      await host.run(LIVENESS_STALE_MS + 2);
+      const row = await getExecutionLiveness(db.prisma, workerId);
+      expect(row?.gracefulStopAt?.toISOString()).toBe(stoppedAt.toISOString());
+      expect('resume' in host).toBe(false);
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 describe('usage cost constraint', () => {
@@ -825,6 +894,21 @@ describe('usage cost constraint', () => {
         month.end.toISOString(),
       ]);
       expect(parseDurableSpendRow(owner.rows[0])).toEqual({ ok: false, reason: 'malformed' });
+      await client.exec(`
+        INSERT INTO core_usage_record (
+          id, execution_id, organization_id, kind, unit, cost_amount, measurement_class,
+          commitment_state, recorded_at
+        ) VALUES
+          ('cu_hi1', 'ex_hi', 'org_hi', 'ai_cost_commitment', 'usd', 1e308, 'estimated', 'outstanding', '${at}'),
+          ('cu_hi2', 'ex_hi2', 'org_hi', 'ai_cost_commitment', 'usd', 1e308, 'estimated', 'outstanding', '${at}')
+      `);
+      const overflow = await client.query(durableSpendSql(), [
+        JSON.stringify(['ex_hi', 'ex_hi2']),
+        'org_hi',
+        month.start.toISOString(),
+        month.end.toISOString(),
+      ]);
+      expect(parseDurableSpendRow(overflow.rows[0])).toEqual({ ok: false, reason: 'malformed' });
     } finally {
       await client.close();
     }

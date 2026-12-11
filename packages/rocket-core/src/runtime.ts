@@ -12,7 +12,7 @@ import {
   type SpendNotice,
 } from './anomaly.js';
 import { ACTION_BACKSTOP, ACTIVE_EXECUTION_BACKSTOP_MS } from './execution.js';
-import { NANO_PER_USD, nanoToUsd, priceGpt62Sol } from './pricing.js';
+import { catalogPrice, NANO_PER_USD, nanoToUsd, priceUsage } from './pricing.js';
 import {
   blankSignals,
   progressDecision,
@@ -422,6 +422,8 @@ export interface ExecutionCoordinatorOptions {
   readonly anomaly?: AnomalySettings;
   readonly consequential?: ConsequentialOutcomePort;
   readonly liveness?: (row: LivenessRecord) => void;
+  /** A restored graceful stop. The next step must not be treated as host loss. */
+  readonly gracefulStopAtMs?: number;
 }
 
 interface TaskState {
@@ -530,8 +532,19 @@ export function createExecutionCoordinator(
   const livenessRecords: LivenessRecord[] = [];
   let notices: readonly SpendNotice[] = [];
   let lastLivenessAtMs: number | null = null;
-  let gracefulStopAtMs: number | null = null;
-  let stopped = false;
+  let gracefulStopAtMs: number | null = options.gracefulStopAtMs ?? null;
+  let stopped = options.gracefulStopAtMs !== undefined;
+  if (options.gracefulStopAtMs !== undefined) {
+    lastLivenessAtMs = options.gracefulStopAtMs;
+    livenessRecords.push({
+      workerId,
+      recordedAtMs: options.gracefulStopAtMs,
+      gracefulStopAtMs: options.gracefulStopAtMs,
+      slotCount,
+      busySlots: 0,
+      waitingTasks: 0,
+    });
+  }
   let callSerial = 0;
 
   function busySlots(): number {
@@ -707,7 +720,7 @@ export function createExecutionCoordinator(
   }
 
   function settle(row: MutableLedgerRow, usage: ScriptedUsage): void {
-    const priced = priceGpt62Sol(usage);
+    const priced = priceUsage(row.provider, row.model, usage);
     row.inputTokens = usage.inputTokens;
     row.cachedInputTokens = usage.cachedInputTokens;
     row.outputTokens = usage.outputTokens;
@@ -840,6 +853,10 @@ export function createExecutionCoordinator(
       return;
     }
     const needsCall = Boolean(turn.usage || turn.unknownOutcome || turn.holdOutstanding);
+    if (needsCall && !catalogPrice(task.provider, task.model)) {
+      finish(task, 'failed', 'unpriced');
+      return;
+    }
     let reserved: MutableLedgerRow | null = null;
     if (needsCall) {
       const created = reserve(task, nowMs, turn.activeMs ?? 0);
@@ -1094,6 +1111,12 @@ export function createExecutionCoordinator(
       return { ok: true };
     },
     step(nowMs: number): void {
+      if (gracefulStopAtMs !== null) {
+        if (lastLivenessAtMs === null || nowMs - lastLivenessAtMs >= LIVENESS_INTERVAL_MS) {
+          pulse(nowMs);
+        }
+        return;
+      }
       if (hostGap(nowMs)) {
         interruptRunning('host_lost');
         pulse(nowMs);

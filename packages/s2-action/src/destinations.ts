@@ -35,10 +35,18 @@ export type AddressProblem = 'private-destination' | 'host-gateway' | 'mac-lan' 
 const LOCAL_NAMES = new Set(['localhost', 'localhost.localdomain']);
 
 export function normalizeIp(value: string): { ip: string; family: 'ipv4' | 'ipv6' } | null {
-  const bare = value
+  let bare = value
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/g, '');
+  const dotted = /^::ffff:(?:0:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
+  if (dotted?.[1]) bare = dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bare);
+  if (hex?.[1] && hex[2]) {
+    const high = Number.parseInt(hex[1], 16);
+    const low = Number.parseInt(hex[2], 16);
+    bare = `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+  }
   const family = isIP(bare);
   if (family === 4) return { ip: bare, family: 'ipv4' };
   if (family === 6) return { ip: bare, family: 'ipv6' };
