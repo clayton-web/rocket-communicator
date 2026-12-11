@@ -440,6 +440,7 @@ describe('egress bridge', () => {
 
       const sock = path.join(dir, 'bridge.sock');
       const bridge = await startBridgeServer(sock, {
+        prohibitedResolve: null,
         systemCa: ca.cert,
         resolve: async () => ip,
         proxyEnv: {},

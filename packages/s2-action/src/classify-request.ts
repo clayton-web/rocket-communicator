@@ -39,12 +39,25 @@ export const TOKEN_QUERY_KEYS = [
   'auth_code',
   'authorization_code',
   'AWSAccessKeyId',
+  'phpsessid',
+  'auth',
+  'csrf',
+  'nonce',
 ] as const;
 
 const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => normalizeCredentialName(name)));
 
-/** `code` and `sig` stay exact so `zip_code` is a field, matching the owner writer. */
+/** `code` and `sig` stay exact so `zip_code` and `postal_code` stay address fields. */
 const PREFIXED_TOKEN_KEYS = [...TOKEN_KEYS].filter((name) => name !== 'code' && name !== 'sig');
+
+const ADDRESS_FIELDS = new Set(['zip_code', 'postal_code']);
+
+/**
+ * Short words appear inside ordinary hyphenated slugs (`add-on`, `how-to-book`).
+ * They count only when the whole segment or query value is that word.
+ * Longer action words still count as their own hyphen piece.
+ */
+const SHORT_SIDE_EFFECTS = new Set(['add', 'pay', 'vote', 'book', 'rsvp']);
 
 const SIDE_EFFECT_TOKENS = new Set([
   'unsubscribe',
@@ -67,6 +80,12 @@ const SIDE_EFFECT_TOKENS = new Set([
   'subscribe',
   'pay',
   'checkout',
+  'decline',
+  'reject',
+  'book',
+  'register',
+  'reset',
+  'revoke',
 ]);
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -178,10 +197,11 @@ const REDACTED = '[redacted]';
  * signature values are removed.
  */
 export function redactDiagnostic(text: string): string {
-  const withoutHeaders = text
+  const withoutHeaders = redactStructuredSecrets(text)
     .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(x-api-key\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
+    .replace(/(\bapi[_-]?key\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi, `$1${REDACTED}`)
     .replace(/\bBearer\s+\S+/gi, `Bearer ${REDACTED}`);
   const withoutUserinfo = withoutHeaders.replace(
     /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi,
@@ -194,6 +214,17 @@ export function redactDiagnostic(text: string): string {
     /(^|[?&#;\s&])([^?&#;=\s]+)=([^&#\s]*)/g,
     (full, prefix: string, name: string) =>
       isCredentialParam(name) ? `${prefix}${name}=${REDACTED}` : full,
+  );
+}
+
+/** JSON object values and quoted forms whose key is a credential name. */
+function redactStructuredSecrets(text: string): string {
+  return text.replace(
+    /(["'])([^"'\\]+)\1(\s*:\s*)(["'])([^"'\\]*)\4/g,
+    (full, quote: string, name: string, sep: string, valueQuote: string) =>
+      isCredentialParam(name)
+        ? `${quote}${name}${quote}${sep}${valueQuote}${REDACTED}${valueQuote}`
+        : full,
   );
 }
 
@@ -256,7 +287,7 @@ export function serviceWorkerRequest(headers: { get(name: string): string | unde
 /** Decode before lowercasing. A superset of the owner writer's credential names. */
 export function isCredentialParam(name: string): boolean {
   const normalized = normalizeCredentialName(name);
-  if (normalized === 'zip_code') return false;
+  if (ADDRESS_FIELDS.has(normalized)) return false;
   if (TOKEN_KEYS.has(normalized) || normalized === 'key' || normalized === 'signature') return true;
   if (
     normalized.endsWith('_signature') ||
@@ -359,6 +390,7 @@ function pathTokens(segment: string): string[] {
 function effectOfTokens(tokens: readonly string[]): string | null {
   if (tokens.length === 0) return null;
   const collapsed = tokens.join('');
+  const whole = tokens.length === 1;
   if (
     tokens.some((token) => token === 'unsub' || token.startsWith('unsubscribe')) ||
     collapsed === 'unsubscribe' ||
@@ -374,7 +406,12 @@ function effectOfTokens(tokens: readonly string[]): string | null {
   ) {
     return 'confirm';
   }
-  if (tokens.some((token) => SIDE_EFFECT_TOKENS.has(token)) || SIDE_EFFECT_TOKENS.has(collapsed)) {
+  const head = tokens[0];
+  if (whole && head && SHORT_SIDE_EFFECTS.has(head)) return 'side-effect-get';
+  if (
+    tokens.some((token) => SIDE_EFFECT_TOKENS.has(token) && !SHORT_SIDE_EFFECTS.has(token)) ||
+    (whole && SIDE_EFFECT_TOKENS.has(collapsed) && !SHORT_SIDE_EFFECTS.has(collapsed))
+  ) {
     return 'side-effect-get';
   }
   return null;

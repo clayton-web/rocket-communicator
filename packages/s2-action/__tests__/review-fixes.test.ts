@@ -350,7 +350,7 @@ describe('review regressions', () => {
   it('L1 rejects a malformed bridge frame without reading an unbounded body', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 's2-frame-'));
     const sock = path.join(dir, 'bridge.sock');
-    const bridge = await startBridgeServer(sock, { proxyEnv: {} });
+    const bridge = await startBridgeServer(sock, { proxyEnv: {}, prohibitedResolve: null });
     const answer = await new Promise<string>((resolve, reject) => {
       const socket = connectNet(sock);
       const chunks: Buffer[] = [];
@@ -483,6 +483,7 @@ describe('review regressions', () => {
     const stop = path.join(dir, 'bridge-stop');
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
+      prohibitedResolve: null,
       runs: { host: { stopFile: stop } },
       systemCa: server.ca,
       resolve: async () => '203.0.113.10',
@@ -573,6 +574,7 @@ describe('review regressions', () => {
     const stopFile = path.join(dir, 'bridge-stop');
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
+      prohibitedResolve: null,
       runs: { host: { stopFile, ticketDir } },
       systemCa: server.ca,
       resolve: async () => '203.0.113.10',
@@ -620,6 +622,7 @@ describe('review regressions', () => {
     expect(replay).toMatchObject({ decision: 'refused', reason: 'replayed-ticket' });
     const wrongSock = path.join(dir, 'wrong.sock');
     const wrong = await startBridgeServer(wrongSock, {
+      prohibitedResolve: null,
       runs: { host: { stopFile, ticketDir } },
       gateUid: 0,
       readPeerUid: () => 1,
@@ -651,6 +654,7 @@ describe('review regressions', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 's2-norun-'));
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
+      prohibitedResolve: null,
       runs: { host: { stopFile: path.join(dir, 'bridge-stop') } },
       systemCa: server.ca,
       resolve: async () => {
@@ -680,6 +684,7 @@ describe('review regressions', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 's2-runs-'));
     const sock = path.join(dir, 'bridge.sock');
     const bridge = await startBridgeServer(sock, {
+      prohibitedResolve: null,
       runs: {
         alpha: { stopFile: path.join(dir, 'alpha-stop') },
         beta: { stopFile: path.join(dir, 'beta-stop'), ticketDir: path.join(dir, 'beta-tickets') },

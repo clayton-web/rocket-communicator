@@ -10,6 +10,7 @@ import {
 
 import type { DbClient } from '../client/create-prisma-client.js';
 import { loadOperationEvidence } from './consequential-ledger.js';
+import { getExecutionLiveness } from './execution-liveness.js';
 import { preserveConsequentialOutcome } from './s2-history.js';
 
 /**
@@ -41,7 +42,15 @@ export async function createDurableExecutionCoordinator(
 ): Promise<DurableExecutionCoordinator> {
   const evidence = await loadOperationEvidence(db, organizationId);
   const port = createEvidenceConsequentialPort(evidence, nowMs);
-  const coordinator = createExecutionCoordinator({ ...options, consequential: port });
+  const workerId = options.workerId ?? 'rocket-execution';
+  const storedLiveness = await getExecutionLiveness(db, workerId);
+  const restoredStop = storedLiveness?.gracefulStopAt?.getTime();
+  const coordinator = createExecutionCoordinator({
+    ...options,
+    workerId,
+    consequential: port,
+    ...(restoredStop !== undefined ? { gracefulStopAtMs: restoredStop } : {}),
+  });
 
   async function commit(calls: readonly PreserveCall[]): Promise<void> {
     for (const call of calls) {

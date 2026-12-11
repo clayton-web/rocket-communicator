@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ProgressSignals } from '@aicaa/rocket-core';
+import { SPEND_LIMITS_OFF, type ProgressSignals } from '@aicaa/rocket-core';
 import { startSession } from './support.js';
 
 function click() {
@@ -30,7 +30,7 @@ const page: ProgressSignals = {
 
 describe('operator no-progress signals', () => {
   it('keeps going on a slow page and stops a click loop whose only change is the sub-goal', async () => {
-    const slow = startSession('openai');
+    const slow = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     for (let index = 0; index < 9; index += 1) {
       const result = await slow.operator.step({
         response: click(),
@@ -45,7 +45,7 @@ describe('operator no-progress signals', () => {
     }
     expect(slow.browser.performed).toHaveLength(9);
 
-    const loop = startSession('openai');
+    const loop = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const first = await loop.operator.step({
       response: click(),
       signals: { ...page, url: 'https://fixture.test/moved' },
@@ -64,7 +64,7 @@ describe('operator no-progress signals', () => {
       }
     }
     expect(stopped).toBe(true);
-    expect(loop.browser.performed).toHaveLength(4);
+    expect(loop.browser.performed).toHaveLength(3);
     const again = await loop.operator.step({ response: click(), signals: page });
     expect(again).toMatchObject({ ok: false, reason: 'stopped' });
   });

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { GATE_HOST, GATE_ORIGIN } from './ids.js';
+import { deliverToGate, handleBrowserRoute, LIVE_GATE_DIAL } from './live-browser.js';
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -482,6 +483,38 @@ export class ChromeSession {
   private async onRoute(route: PwRoute): Promise<void> {
     try {
       const request = route.request();
+      const live = handleBrowserRoute({
+        method: request.method(),
+        url: request.url(),
+        headers: request.headers(),
+        body: request.postDataBuffer() ?? Buffer.alloc(0),
+      });
+      if (live.action === 'block') {
+        await route.abort('blockedbyclient');
+        return;
+      }
+      if (live.action === 'bridge') {
+        try {
+          const response = await deliverToGate(live.bytes, {
+            ...LIVE_GATE_DIAL,
+            ca: readFileSync(path.join(this.runDir, 'certs', 'ca.pem')),
+            servername: 'fixture',
+          });
+          const status = liveStatus(response);
+          if (status.code < 200 || status.code >= 300) {
+            await route.abort('blockedbyclient');
+            return;
+          }
+          await route.fulfill({
+            status: status.code,
+            contentType: status.contentType,
+            body: status.body,
+          });
+        } catch {
+          await route.abort('blockedbyclient');
+        }
+        return;
+      }
       const url = new URL(request.url());
       const target = `${url.pathname}${url.search}`;
       if (url.pathname === '/sw.js') {
@@ -574,6 +607,20 @@ export class ChromeSession {
       postData: spec.method === 'GET' || spec.method === 'CONNECT' ? undefined : spec.body,
     });
   }
+}
+
+function liveStatus(buffer: Buffer): { code: number; contentType: string; body: string } {
+  const text = buffer.toString('latin1');
+  const end = text.indexOf('\r\n\r\n');
+  const head = end < 0 ? text : text.slice(0, end);
+  const body = end < 0 ? '' : text.slice(end + 4);
+  const status = /^HTTP\/1\.[01] (\d{3})/.exec(head);
+  const type = /^content-type:\s*(.+)$/im.exec(head);
+  return {
+    code: status ? Number(status[1]) : 502,
+    contentType: type?.[1]?.trim() || 'text/plain',
+    body,
+  };
 }
 
 function isObservation(pathname: string): boolean {

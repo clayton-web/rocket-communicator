@@ -100,18 +100,30 @@ export async function resolveOnce(host: string): Promise<string> {
  */
 const prohibitedIpCache = new Set<string>();
 
-/** Resolve prohibited source names once and remember the addresses. */
+/** Apex names and their www hosts. The suffix check still covers every other subdomain. */
+export function prohibitedLookupNames(): readonly string[] {
+  const names: string[] = [];
+  for (const source of PROHIBITED_SOURCES) {
+    for (const suffix of source.suffixes) {
+      names.push(suffix, `www.${suffix}`);
+    }
+  }
+  return names;
+}
+
+/**
+ * Resolve prohibited source names once and remember the addresses.
+ * A lookup failure does not allow the name: the suffix check still denies it.
+ */
 export async function loadProhibitedAddresses(
   resolve: (host: string) => Promise<string> = resolveOnce,
 ): Promise<readonly string[]> {
-  for (const source of PROHIBITED_SOURCES) {
-    for (const suffix of source.suffixes) {
-      try {
-        const address = await resolve(suffix);
-        if (address) prohibitedIpCache.add(address);
-      } catch {
-        // The name is still denied. A lookup failure does not allow the IP.
-      }
+  for (const name of prohibitedLookupNames()) {
+    try {
+      const address = await resolve(name);
+      if (address) prohibitedIpCache.add(address);
+    } catch {
+      // The name is still denied. A lookup failure does not allow the IP.
     }
   }
   return [...prohibitedIpCache];
@@ -303,6 +315,12 @@ export interface BridgeServerOptions extends Omit<
   readonly ticketDir?: string;
   /** Uid of the gate process, as SO_PEERCRED reports it to this bridge. */
   readonly gateUid?: number;
+  /**
+   * Resolver for the prohibited-destination list. Omit it and the bridge uses
+   * the system resolver. Pass null in a local fixture so the process does not
+   * look up public names.
+   */
+  readonly prohibitedResolve?: ((host: string) => Promise<string>) | null;
   readonly readPeerUid?: (socket: Socket) => number | null;
   /** Stop latch and tickets for each run. One run's stop does not stop another. */
   readonly runs?: Readonly<Record<string, BridgeRun>>;
@@ -324,10 +342,13 @@ function runBinding(
 }
 
 /** Host-side listener. The gate submits the destination out of band and the exact HTTP bytes after it. */
-export function startBridgeServer(
+export async function startBridgeServer(
   socketPath: string,
   options: BridgeServerOptions = {},
 ): Promise<BridgeServer> {
+  if (options.prohibitedResolve !== null) {
+    await loadProhibitedAddresses(options.prohibitedResolve ?? resolveOnce);
+  }
   const stoppedRuns = new Set<string>();
   const gateUid =
     options.gateUid ?? (typeof process.getuid === 'function' ? process.getuid() : null);
@@ -353,10 +374,17 @@ export function startBridgeServer(
           writeFrame(socket, { decision: 'refused', reason: 'stopped', effect: 'stop' });
           return;
         }
-        const { readPeerUid: _peer, runs: _runs, gateUid: _uid, ...forward } = options;
+        const {
+          readPeerUid: _peer,
+          runs: _runs,
+          gateUid: _uid,
+          prohibitedResolve: _names,
+          ...forward
+        } = options;
         void _peer;
         void _runs;
         void _uid;
+        void _names;
         const outcome = await forwardExact({
           ...forward,
           ...frame,

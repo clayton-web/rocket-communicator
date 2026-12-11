@@ -10,8 +10,8 @@ import {
 
 /**
  * Cross-slot proof for the execution runtime's per-task directories and uid blocks.
- * Uid blocks come from subordinateUidBlock. Group blocks are read from /etc/subgid,
- * which launch.ts does not consult: it maps gids from the subuid start.
+ * Uid blocks come from /etc/subuid and gid blocks from /etc/subgid. Each slot's
+ * gid block has the same 16-id shape inside the 64-id range as its uid block.
  */
 export { GUEST_SUBUID_COUNT, SLOT_UID_SPAN };
 
@@ -38,6 +38,22 @@ export function readSubuidRange(user?: string): SubidRange {
 /** Host subordinate id where slot's namespace uid 1 begins. */
 export function slotHostStart(slot: number, range: SubidRange = readSubuidRange()): number {
   return subordinateUidBlock(slot, range.start, range.count).hostStart;
+}
+
+/**
+ * Host start and count for one map. A slot uses its 16-id block. The default
+ * launch (no slot) keeps the original 4-id map, taken from that range's start.
+ */
+export function identityMap(
+  slotIndex: number | null,
+  range: SubidRange,
+): { hostStart: number; count: number } {
+  if (slotIndex === null) {
+    if (range.count < 5) throw new Error('subordinate range is smaller than 5');
+    return { hostStart: range.start + 1, count: 4 };
+  }
+  const block = subordinateUidBlock(slotIndex, range.start, range.count);
+  return { hostStart: block.hostStart, count: block.count };
 }
 
 /** Per-task profile and run directories. Same shape as materializeSlotWorkspace. */

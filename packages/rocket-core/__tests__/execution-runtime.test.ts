@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { unusualSpendNotices, type AnomalySettings } from '../src/anomaly.js';
 import { ACTION_BACKSTOP, ACTIVE_EXECUTION_BACKSTOP_MS } from '../src/execution.js';
-import { NANO_PER_USD, priceGpt62Sol } from '../src/pricing.js';
+import { NANO_PER_USD, priceGpt62Sol, priceUsage } from '../src/pricing.js';
 import type { ProgressSignals } from '../src/progress.js';
 import { parseDurableSpendRow } from '../src/spend-query.js';
 import {
@@ -437,6 +437,56 @@ describe('no-progress detection', () => {
       actions: 3,
     });
 
+    const freshIds = createExecutionCoordinator({ slots: 1 });
+    freshIds.submit({
+      id: 'ids',
+      capability: 'R2',
+      baseline: stable,
+      turns: [0, 1, 2, 3].map((index) => ({
+        action: { type: 'click', target: '#go', arguments: '' },
+        signals: { ...stable, networkResponseIds: [`resp-${index}`] },
+      })),
+    });
+    freshIds.run(0);
+    expect(freshIds.task('ids')).toMatchObject({
+      status: 'failed',
+      stopReason: 'repeated_action',
+      actions: 3,
+    });
+
+    const toggled = createExecutionCoordinator({ slots: 1 });
+    toggled.submit({
+      id: 'toggle',
+      capability: 'R2',
+      baseline: stable,
+      turns: ['A', 'B', 'A', 'B'].map((domText) => ({
+        action: { type: 'click', target: '#go', arguments: '' },
+        signals: { ...stable, domText },
+      })),
+    });
+    toggled.run(0);
+    expect(toggled.task('toggle')).toMatchObject({
+      status: 'failed',
+      stopReason: 'repeated_action',
+    });
+
+    const stuck = createExecutionCoordinator({ slots: 1 });
+    stuck.submit({
+      id: 'stuck',
+      capability: 'R2',
+      baseline: stable,
+      turns: [0, 1, 2, 3].map(() => ({
+        action: { type: 'click', target: '#go', arguments: '' },
+        signals: { ...stable, pendingNetwork: true },
+      })),
+    });
+    stuck.run(0);
+    expect(stuck.task('stuck')).toMatchObject({
+      status: 'failed',
+      stopReason: 'repeated_action',
+      actions: 3,
+    });
+
     const drift = createExecutionCoordinator({ slots: 1 });
     const kinds = ['click', 'type', 'scroll', 'key', 'navigate', 'click', 'type', 'scroll'];
     drift.submit({
@@ -525,6 +575,29 @@ describe('liveness and restart', () => {
     expect(worker.restart('job')).toEqual({ ok: false, reason: 'task' });
     expect(worker.permanentSubAgents()).toEqual([]);
   });
+
+  it('does not treat a step after a graceful stop as host loss', () => {
+    const worker = createExecutionCoordinator({ slots: 1 });
+    worker.submit({ id: 'job', capability: 'R2', turns: [turn(1), turn(2), turn(3)] });
+    worker.step(0);
+    expect(worker.task('job')?.status).toBe('running');
+    worker.stopEverything(10);
+    expect(worker.task('job')).toMatchObject({
+      status: 'cancelled',
+      stopReason: 'stop_everything',
+    });
+    worker.step(LIVENESS_STALE_MS + 10_000);
+    expect(worker.task('job')).toMatchObject({
+      status: 'cancelled',
+      stopReason: 'stop_everything',
+    });
+    const restored = createExecutionCoordinator({ slots: 1, gracefulStopAtMs: 10 });
+    restored.submit({ id: 'later', capability: 'R2', turns: [turn(1)] });
+    expect(restored.submit({ id: 'later', capability: 'R2', turns: [turn(1)] }).ok).toBe(false);
+    restored.step(LIVENESS_STALE_MS + 10);
+    expect(restored.task('later')).toBeNull();
+    expect(restored.liveness().at(-1)?.gracefulStopAtMs).toBe(10);
+  });
 });
 
 describe('accounting', () => {
@@ -551,6 +624,36 @@ describe('accounting', () => {
     expect(atThreshold.nano).toBe(272_000 * 2_000);
     expect(over.longContext).toBe(true);
     expect(over.nano).toBe(272_001 * 4_000 + 10 * 15_000);
+    expect(
+      priceUsage('openai', 'gpt-6.2-sol', { inputTokens: 1, cachedInputTokens: 0, outputTokens: 0 })
+        .provider,
+    ).toBe('openai');
+    expect(() =>
+      priceUsage('other', 'gpt-6.2-sol', { inputTokens: 1, cachedInputTokens: 0, outputTokens: 0 }),
+    ).toThrow(/unpriced/);
+    expect(() =>
+      priceGpt62Sol({ inputTokens: 1e308, cachedInputTokens: 0, outputTokens: 0 }),
+    ).toThrow(/usage/);
+  });
+
+  it('refuses a provider and model that are not in the price table', () => {
+    const worker = createExecutionCoordinator({ slots: 1, limits: SPEND_LIMITS_OFF });
+    worker.submit({
+      id: 'other',
+      capability: 'R2',
+      provider: 'other',
+      model: 'gpt-6.2-sol',
+      turns: [
+        turn(1, {
+          usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        }),
+      ],
+    });
+    worker.run(0);
+    expect(worker.task('other')).toMatchObject({ status: 'failed', stopReason: 'unpriced' });
+    expect(worker.ledger().some((row) => row.provider === 'openai' && row.taskId === 'other')).toBe(
+      false,
+    );
   });
 
   it('attributes every row to one task and keeps outstanding, settled, and uncertain', () => {

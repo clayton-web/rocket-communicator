@@ -665,6 +665,27 @@ describe('consequential ledger on Postgres', () => {
       await db.close();
     }
   });
+
+  it('a step after a graceful stop does not release a later prepared action', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgstop${stamp}`;
+      const laterId = randomBytes(8).toString('hex');
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+      });
+      await host.step(0);
+      await host.stopEverything(10);
+      await recordPrepared(db, org, laterId, sha(`later-${stamp}`), `${stamp}l`);
+      await host.step(LIVENESS_STALE_MS + 1);
+      expect(await releasedRow(db, org, laterId)).toBeNull();
+      expect(await readConsequentialOutcome(db.prisma, org, laterId)).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 describe('usage cost constraint', () => {

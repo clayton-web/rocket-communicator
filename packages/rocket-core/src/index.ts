@@ -141,8 +141,10 @@ export {
 export {
   GPT_62_SOL_PRICING,
   NANO_PER_USD,
+  catalogPrice,
   nanoToUsd,
   priceGpt62Sol,
+  priceUsage,
   usdToNano,
   type PricedUsage,
   type TokenUsage as PricedTokenUsage,

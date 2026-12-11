@@ -24,11 +24,51 @@ function headerFramingBroken(head: Buffer): boolean {
   return false;
 }
 
+const MAX_BODY = 1024 * 1024;
+
+/**
+ * Content-Length is a decimal byte count. `1e308` is not a length: Number()
+ * turns it into a value past the safe integer range and the parser would wait forever.
+ */
+export function decimalContentLength(raw: string): number | null {
+  const text = raw.trim();
+  if (!/^[0-9]+$/.test(text) || text.length > 8) return null;
+  const length = Number(text);
+  if (!Number.isSafeInteger(length) || length < 0 || length > MAX_BODY) return null;
+  return length;
+}
+
+const BYTE_REJECTED = new Set([
+  'x-http-method-override',
+  'upgrade',
+  'transfer-encoding',
+  'authorization',
+  'proxy-authorization',
+]);
+
+/** Raw header lines, before a map can collapse duplicates. */
+export function headerByteProblem(
+  lines: readonly string[],
+): 'rejected-header' | 'content-length' | null {
+  let lengths = 0;
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon < 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    if (BYTE_REJECTED.has(name)) return 'rejected-header';
+    if (name !== 'content-length') continue;
+    lengths += 1;
+    if (lengths > 1) return 'content-length';
+    if (decimalContentLength(line.slice(colon + 1)) === null) return 'content-length';
+  }
+  return null;
+}
+
 /** Incomplete buffers return null. Bodies larger than 1 MiB are rejected. */
 export function tryParseRequest(
   buffer: Buffer,
 ): ParsedRequest | 'too-large' | 'bad-framing' | null {
-  if (buffer.length > 1024 * 1024) return 'too-large';
+  if (buffer.length > MAX_BODY) return 'too-large';
   const end = buffer.indexOf('\r\n\r\n');
   if (end < 0) return null;
   if (headerFramingBroken(buffer.subarray(0, end))) return 'bad-framing';
@@ -36,6 +76,7 @@ export function tryParseRequest(
   const lines = head.split('\r\n');
   const [method, target] = lines[0]?.split(' ') ?? [];
   if (!method || !target) return null;
+  if (headerByteProblem(lines.slice(1))) return 'bad-framing';
   const headers = new Map<string, string>();
   for (const line of lines.slice(1)) {
     const colon = line.indexOf(':');
@@ -48,8 +89,8 @@ export function tryParseRequest(
       headers.set(name, value);
     }
   }
-  const length = Number(headers.get('content-length') ?? '0');
-  if (!Number.isInteger(length) || length < 0) return null;
+  const length = decimalContentLength(headers.get('content-length') ?? '0');
+  if (length === null) return 'bad-framing';
   if (buffer.length < end + 4 + length) return null;
   return { method, target, headers, body: buffer.subarray(end + 4, end + 4 + length) };
 }
@@ -89,18 +130,7 @@ export function requestBytesMatch(bytes: Buffer, method: string, url: string): b
   const headerLines = lines.slice(1);
   const hostLines = headerLines.filter((line) => line.toLowerCase().startsWith('host:'));
   if (hostLines.length !== 1) return false;
-  if (
-    headerLines.some((line) => {
-      const colon = line.indexOf(':');
-      if (colon < 0) return false;
-      const name = line.slice(0, colon).trim().toLowerCase();
-      return (
-        name === 'transfer-encoding' || name === 'authorization' || name === 'proxy-authorization'
-      );
-    })
-  ) {
-    return false;
-  }
+  if (headerByteProblem(headerLines)) return false;
   const hostLine = hostLines[0];
   if (!hostLine) return false;
   const hostValue = hostLine
@@ -116,8 +146,8 @@ export function requestBytesMatch(bytes: Buffer, method: string, url: string): b
     .find((line) => line.toLowerCase().startsWith('content-length:'));
   const body = bytes.subarray(end + 4);
   if (!lengthLine) return body.length === 0;
-  const length = Number(lengthLine.slice(lengthLine.indexOf(':') + 1).trim());
-  return Number.isInteger(length) && length === body.length;
+  const length = decimalContentLength(lengthLine.slice(lengthLine.indexOf(':') + 1));
+  return length !== null && length === body.length;
 }
 
 export function statusLine(buffer: Buffer): string {
