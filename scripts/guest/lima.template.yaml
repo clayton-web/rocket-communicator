@@ -98,25 +98,13 @@ provision:
       install_firewall_files() {
         install -d -m 0755 /usr/local/sbin /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants
         rm -f /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
-        cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
-      #!/bin/bash
-      # Apply the guest drops atomically, then attest them for the rocket user.
-      # The worker does not run iptables. It trusts only this root-owned file.
-      set -euo pipefail
-      tool() {
-        local name="$1"
-        local dir
-        for dir in /usr/sbin /sbin /usr/bin /bin; do
-          if [[ -x "${dir}/${name}" ]]; then
-            printf '%s\n' "${dir}/${name}"
-            return 0
-          fi
-        done
-        echo "missing ${name}" >&2
-        return 1
-      }
-      # rocket-firewall-canon-begin
-      CANON="$(cat <<'CANON'
+        install -d -m 0755 /usr/local/lib/rocket
+        cat > /usr/local/lib/rocket/firewall.v4.rules <<'ENDV4'
+      *filter
+      :INPUT ACCEPT [0:0]
+      :FORWARD ACCEPT [0:0]
+      :OUTPUT ACCEPT [0:0]
+      :ROCKET_GUEST - [0:0]
       -A ROCKET_GUEST -o lo -j RETURN
       -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
       -A ROCKET_GUEST -p udp -d 192.168.5.3 --dport 53 -j RETURN
@@ -138,7 +126,15 @@ provision:
       -A ROCKET_GUEST -d 198.51.100.0/24 -j DROP
       -A ROCKET_GUEST -d 203.0.113.0/24 -j DROP
       -A ROCKET_GUEST -d 240.0.0.0/4 -j DROP
-      ---
+      -A OUTPUT -j ROCKET_GUEST
+      COMMIT
+      ENDV4
+        cat > /usr/local/lib/rocket/firewall.v6.rules <<'ENDV6'
+      *filter
+      :INPUT ACCEPT [0:0]
+      :FORWARD ACCEPT [0:0]
+      :OUTPUT ACCEPT [0:0]
+      :ROCKET_GUEST - [0:0]
       -A ROCKET_GUEST -o lo -j RETURN
       -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
       -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
@@ -147,47 +143,51 @@ provision:
       -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
       -A ROCKET_GUEST -d fc00::/7 -j DROP
       -A ROCKET_GUEST -d fe80::/10 -j DROP
-      CANON
-      )"
-      # rocket-firewall-canon-end
-      V4="${CANON%%---*}"
-      V6="${CANON#*---$'\n'}"
-      restore_family() {
-        local restore="$1"
-        local rules="$2"
-        "$restore" <<EOF
-      *filter
-      :INPUT ACCEPT [0:0]
-      :FORWARD ACCEPT [0:0]
-      :OUTPUT ACCEPT [0:0]
-      :ROCKET_GUEST - [0:0]
-      ${rules}-A OUTPUT -j ROCKET_GUEST
+      -A OUTPUT -j ROCKET_GUEST
       COMMIT
-      EOF
+      ENDV6
+        chmod 0644 /usr/local/lib/rocket/firewall.v4.rules /usr/local/lib/rocket/firewall.v6.rules
+        cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
+      #!/bin/bash
+      # Load the authoritative ruleset, compare the live save to that file, and
+      # attest the hash for the rocket user. The worker does not run iptables.
+      set -euo pipefail
+      V4=/usr/local/lib/rocket/firewall.v4.rules
+      V6=/usr/local/lib/rocket/firewall.v6.rules
+      tool() {
+        local name="$1" dir
+        for dir in /usr/sbin /sbin /usr/bin /bin; do
+          if [[ -x "${dir}/${name}" ]]; then
+            printf '%s\n' "${dir}/${name}"
+            return 0
+          fi
+        done
+        echo "missing ${name}" >&2
+        return 1
       }
-      verify_family() {
-        local save="$1"
-        local expected="$2"
-        local first actual
-        first="$(printf '%s\n' "$save" | awk '/^-A OUTPUT / { print; exit }')"
-        [[ "$first" == "-A OUTPUT -j ROCKET_GUEST" ]] || return 1
-        actual="$(printf '%s\n' "$save" | awk '/^-A ROCKET_GUEST /')"
-        [[ "${actual}"$'\n' == "$expected" ]] || return 1
+      normalize() {
+        grep -v '^#' | sed -E 's/\[[0-9]+:[0-9]+\]/[0:0]/g; s/[[:space:]]+$//' | sed '/^$/d'
       }
-      IPT="$(tool iptables)"
-      IP6="$(tool ip6tables)"
-      RESTORE="$(tool iptables-restore)"
-      RESTORE6="$(tool ip6tables-restore)"
-      restore_family "$RESTORE" "$V4"
-      restore_family "$RESTORE6" "$V6"
-      verify_family "$("$IPT" -S)" "$V4"
-      verify_family "$("$IP6" -S)" "$V6"
+      IPT="$(tool iptables-restore)"
+      IP6="$(tool ip6tables-restore)"
+      SAVE4="$(tool iptables-save)"
+      SAVE6="$(tool ip6tables-save)"
+      "$IPT" <"$V4"
+      "$IP6" <"$V6"
+      live4="$( "$SAVE4" | normalize )"
+      file4="$(normalize <"$V4")"
+      live6="$( "$SAVE6" | normalize )"
+      file6="$(normalize <"$V6")"
+      if [[ "$live4" != "$file4" || "$live6" != "$file6" ]]; then
+        rm -f /run/rocket/guest-firewall
+        echo "live firewall rules differ from the authoritative file" >&2
+        exit 1
+      fi
       install -d -m 0755 /run/rocket
-      digest="$(printf '%s' "$CANON" | sha256sum | awk '{print $1}')"
-      stamp="$(date +%s%3N)"
+      hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
       boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
       tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
-      printf 'boot-id %s\nat %s\ndigest %s\n' "$boot" "$stamp" "$digest" >"$tmp"
+      printf 'boot-id %s\nhash %s\n' "$boot" "$hash" >"$tmp"
       chown root:root "$tmp"
       chmod 0444 "$tmp"
       mv -f "$tmp" /run/rocket/guest-firewall
