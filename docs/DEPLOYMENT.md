@@ -419,7 +419,19 @@ The endpoint has two independently gated phases: a **capture** phase observing c
 
 ### Execution host graceful stop
 
-`stopEverything` records `execution_host_liveness.graceful_stop_at`. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. The owner clears one worker by hand, in `psql` or the SQL editor, after confirming the worker id:
+`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Nothing in the host deletes it.
+
+`stopEverything` also records `execution_host_liveness.graceful_stop_at` for that worker. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. A later process with the same worker id loads the column and refuses tasks until it is cleared. A different worker id does not carry that column.
+
+Resuming after a stop takes both manual steps. Each statement requires a signed owner ruling before it is run. The same statements are in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md).
+
+Delete the organization's stop row:
+
+```sql
+DELETE FROM execution_org_stop WHERE organization_id = '<organization>';
+```
+
+And clear that worker's graceful stop, in `psql` or the SQL editor, after confirming the worker id:
 
 ```sql
 UPDATE execution_host_liveness
@@ -428,7 +440,7 @@ WHERE worker_id = '<worker-id>'
   AND graceful_stop_at IS NOT NULL;
 ```
 
-A new worker process loads the column. Until this statement runs, that worker refuses tasks.
+Starting again under a new worker id takes the place of the second statement. The organization stop row still has to be deleted.
 
 ## Enablement staging
 
