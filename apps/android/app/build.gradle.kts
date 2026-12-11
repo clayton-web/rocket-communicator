@@ -141,12 +141,10 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all(
-                org.gradle.api.Action {
-                    it.systemProperty("robolectric.offline", "true")
-                    it.systemProperty("robolectric.dependency.dir", robolectricDependencyDir)
-                },
-            )
+            all { test ->
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricDependencyDir)
+            }
         }
     }
 
