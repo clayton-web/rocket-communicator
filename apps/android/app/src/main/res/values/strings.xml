@@ -166,7 +166,7 @@
     <string name="session_loading">Checking session…</string>
     <string name="signing_in">Opening Google sign-in…</string>
     <string name="signing_out">Signing out…</string>
-    <string name="error_auth_config">Sign-in is not configured on this build. Set Supabase URL and anon key in local.properties.</string>
+    <string name="error_auth_config">Sign-in is not configured on this build. Set Supabase URL and publishable key in local.properties.</string>
     <string name="error_unauthorized_domain">This Google account is not authorized for this application workspace domain.</string>
     <string name="error_auth_failed">Sign-in failed. Please try again.</string>
     <string name="error_connectivity">Cannot reach Rocket right now. Check your connection and try again.</string>

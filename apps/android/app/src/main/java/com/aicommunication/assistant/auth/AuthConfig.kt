@@ -8,15 +8,21 @@ import com.aicommunication.assistant.BuildConfig
  * Supabase establishes identity. [apiBaseUrl] is the Next.js Owner API host used for
  * `GET /api/v1/session`. Values come from BuildConfig / local.properties — never hard-code
  * production secrets in source.
+ *
+ * [supabasePublishableKey] is the current Supabase publishable key. The legacy anon JWT
+ * is not accepted. The key is public by design; no other credential belongs here.
  */
 data class AuthConfig(
     val apiBaseUrl: String,
     val supabaseUrl: String,
-    val supabaseAnonKey: String,
+    val supabasePublishableKey: String,
     val ownerWorkspaceDomain: String
 ) {
     val isConfigured: Boolean
-        get() = supabaseUrl.isNotBlank() && supabaseAnonKey.isNotBlank() && apiBaseUrl.isNotBlank()
+        get() =
+            supabaseUrl.isNotBlank() &&
+                supabasePublishableKey.isNotBlank() &&
+                apiBaseUrl.isNotBlank()
 
     val normalizedApiBaseUrl: String
         get() = apiBaseUrl.trim().trimEnd('/')
@@ -28,7 +34,7 @@ data class AuthConfig(
         fun fromBuildConfig(): AuthConfig = AuthConfig(
             apiBaseUrl = BuildConfig.API_BASE_URL.trim(),
             supabaseUrl = BuildConfig.SUPABASE_URL.trim(),
-            supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY.trim(),
+            supabasePublishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim(),
             ownerWorkspaceDomain = BuildConfig.OWNER_WORKSPACE_DOMAIN.trim()
         )
     }

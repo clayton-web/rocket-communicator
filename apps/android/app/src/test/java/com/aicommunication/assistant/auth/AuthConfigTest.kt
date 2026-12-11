@@ -12,7 +12,7 @@ class AuthConfigTest {
             AuthConfig(
                 apiBaseUrl = "",
                 supabaseUrl = "https://example.supabase.co",
-                supabaseAnonKey = "anon",
+                supabasePublishableKey = "publishable",
                 ownerWorkspaceDomain = "example.com"
             ).isConfigured
         )
@@ -20,7 +20,15 @@ class AuthConfigTest {
             AuthConfig(
                 apiBaseUrl = "http://10.0.2.2:3000/",
                 supabaseUrl = "https://example.supabase.co",
-                supabaseAnonKey = "anon",
+                supabasePublishableKey = "publishable",
+                ownerWorkspaceDomain = "example.com"
+            ).isConfigured
+        )
+        assertFalse(
+            AuthConfig(
+                apiBaseUrl = "http://10.0.2.2:3000",
+                supabaseUrl = "https://example.supabase.co",
+                supabasePublishableKey = "  ",
                 ownerWorkspaceDomain = "example.com"
             ).isConfigured
         )
@@ -32,7 +40,7 @@ class AuthConfigTest {
             AuthConfig(
                 apiBaseUrl = "https://app.example.com/",
                 supabaseUrl = "https://example.supabase.co",
-                supabaseAnonKey = "anon",
+                supabasePublishableKey = "publishable",
                 ownerWorkspaceDomain = ""
             )
         assertEquals("https://app.example.com", config.normalizedApiBaseUrl)

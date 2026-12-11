@@ -1,0 +1,345 @@
+name: Android release APK
+
+# Stable owner signing. Triggers are trusted only: workflow_dispatch and push to main.
+# pull_request is intentionally absent, including pull requests from forks.
+# Secrets are referenced by name and must never be printed. The keystore is decoded
+# into a temp file and deleted before the job ends. If any signing secret is absent
+# the job records a skip and succeeds, so CI stays green until the owner creates them.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  release-apk:
+    name: Release-signed APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a trusted trigger
+        id: trust
+        run: |
+          set +x
+          set -euo pipefail
+          trusted=false
+          reason=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "pull_request_target" ]; then
+            reason="pull_request is not a trusted trigger for release signing"
+          elif [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            reason="ref ${GITHUB_REF} is not refs/heads/main"
+          elif [ "${GITHUB_REPOSITORY}" != "clayton-web/rocket-communicator" ]; then
+            reason="repository ${GITHUB_REPOSITORY} is not clayton-web/rocket-communicator"
+          else
+            trusted=true
+          fi
+          echo "trusted=${trusted}" >> "$GITHUB_OUTPUT"
+          if [ "$trusted" != "true" ]; then
+            {
+              echo "### Release signing refused"
+              echo
+              echo "This workflow signs only \`workflow_dispatch\` or \`push\` to \`main\` in \`clayton-web/rocket-communicator\`."
+              echo "It does not run for pull requests."
+              echo
+              echo "Reason: ${reason}."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Release signing refused::${reason}."
+          fi
+
+      - name: Check signing secrets
+        id: signing
+        if: success() && steps.trust.outputs.trusted == 'true'
+        env:
+          ROCKET_ANDROID_KEYSTORE_B64: ${{ secrets.ROCKET_ANDROID_KEYSTORE_B64 }}
+          ROCKET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEYSTORE_PASSWORD }}
+          ROCKET_ANDROID_KEY_ALIAS: ${{ secrets.ROCKET_ANDROID_KEY_ALIAS }}
+          ROCKET_ANDROID_KEY_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          missing=""
+          if [ -z "${ROCKET_ANDROID_KEYSTORE_B64}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEYSTORE_B64"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEYSTORE_PASSWORD}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEYSTORE_PASSWORD"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEY_ALIAS}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEY_ALIAS"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEY_PASSWORD}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEY_PASSWORD"
+          fi
+          if [ -n "$missing" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Release signing skipped"
+              echo
+              echo "Stable release signing did not run. These GitHub Actions secrets are absent:${missing}."
+              echo
+              echo "CI stays green. The Android owner test APK workflow is unchanged."
+              echo "Create the secrets named in \`apps/android/README.md\`, then re-run this workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Release signing skipped::Signing secrets are absent (${missing# }). No release APK was built."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Record the built commit
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          echo "built-commit: $(git rev-parse HEAD)"
+
+      - name: Setup pnpm
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore OpenAPI Generator JAR cache (no external fetch)
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/openapi-generator-cli/7.14.0.jar
+          key: openapi-generator-cli-jar-7.14.0-cli2.18.4-${{ hashFiles('packages/contracts/openapi-generator-cli-7.14.0.jar.sha256') }}-${{ runner.os }}-${{ runner.arch }}
+          fail-on-cache-miss: true
+
+      - name: Verify OpenAPI Generator JAR
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: bash packages/contracts/scripts/generator-jar.sh verify
+
+      - name: Generate Kotlin contract models
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: pnpm contracts:generate
+
+      - name: Setup JDK 17
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Setup Android SDK
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Accept Android licenses
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Install Android SDK packages
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode the release keystore
+        id: decode
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        env:
+          ROCKET_ANDROID_KEYSTORE_B64: ${{ secrets.ROCKET_ANDROID_KEYSTORE_B64 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          dir="${RUNNER_TEMP}/rocket-signing"
+          keystore="${dir}/release.keystore"
+          keep=false
+          cleanup() {
+            if [ "$keep" != "true" ] && [ -f "$keystore" ]; then
+              rm -f "$keystore"
+            fi
+          }
+          trap cleanup EXIT
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          chmod 700 "$dir"
+          if ! printf '%s' "$ROCKET_ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$keystore"; then
+            echo "Could not decode ROCKET_ANDROID_KEYSTORE_B64. The secret value was not printed."
+            exit 1
+          fi
+          if [ ! -s "$keystore" ]; then
+            echo "Decoded keystore is empty. The secret value was not printed."
+            exit 1
+          fi
+          magic="$(od -An -t x1 -N 4 "$keystore" | tr -d '[:space:]')"
+          case "$magic" in
+            30*|feedfeed)
+              ;;
+            *)
+              echo "Decoded bytes are not a PKCS12 or JKS keystore. The secret value was not printed."
+              exit 1
+              ;;
+          esac
+          chmod 600 "$keystore"
+          echo "keystore_ready=true" >> "$GITHUB_OUTPUT"
+          keep=true
+
+      - name: Build the signed release APK
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        working-directory: apps/android
+        env:
+          ROCKET_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/rocket-signing/release.keystore
+          ROCKET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEYSTORE_PASSWORD }}
+          ROCKET_ANDROID_KEY_ALIAS: ${{ secrets.ROCKET_ANDROID_KEY_ALIAS }}
+          ROCKET_ANDROID_KEY_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEY_PASSWORD }}
+          AICAA_SUPABASE_PUBLISHABLE_KEY: ${{ vars.AICAA_SUPABASE_PUBLISHABLE_KEY }}
+          AICAA_SUPABASE_URL: ${{ vars.AICAA_SUPABASE_URL }}
+          AICAA_API_BASE_URL: ${{ vars.AICAA_API_BASE_URL }}
+          AICAA_OWNER_WORKSPACE_DOMAIN: ${{ vars.AICAA_OWNER_WORKSPACE_DOMAIN }}
+        run: |
+          set +x
+          set -euo pipefail
+          # --no-daemon so the signing passwords do not stay in a Gradle daemon.
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
+
+      - name: Record APK and certificate SHA-256
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        env:
+          AICAA_SUPABASE_PUBLISHABLE_KEY: ${{ vars.AICAA_SUPABASE_PUBLISHABLE_KEY }}
+          AICAA_SUPABASE_URL: ${{ vars.AICAA_SUPABASE_URL }}
+          AICAA_API_BASE_URL: ${{ vars.AICAA_API_BASE_URL }}
+          AICAA_OWNER_WORKSPACE_DOMAIN: ${{ vars.AICAA_OWNER_WORKSPACE_DOMAIN }}
+        run: |
+          set +x
+          set -euo pipefail
+          signed="apps/android/app/build/outputs/apk/release/app-release.apk"
+          unsigned="apps/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$signed" ] || [ -f "$unsigned" ]; then
+            echo "assembleRelease did not produce a Gradle-signed release APK."
+            exit 1
+          fi
+          found="$(
+            find . \( -name node_modules -o -name .git \) -prune -o \
+              -type f \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' \) -print
+          )"
+          if [ -n "$found" ]; then
+            echo "Refusing to publish: a keystore file is inside the workspace."
+            printf '%s\n' "$found"
+            exit 1
+          fi
+          out="${RUNNER_TEMP}/release-artifact"
+          mkdir -p "$out"
+          cp "$signed" "$out/rocket-release.apk"
+          apk_sha="$(sha256sum "$out/rocket-release.apk" | awk '{print $1}')"
+          apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          cert_report="$("$apksigner" verify --print-certs "$out/rocket-release.apk")"
+          cert_count="$(printf '%s\n' "$cert_report" | grep -c 'certificate SHA-256 digest' || true)"
+          if [ "$cert_count" != "1" ]; then
+            echo "Expected one signing certificate SHA-256 digest, found ${cert_count}."
+            exit 1
+          fi
+          cert_sha="$(
+            printf '%s\n' "$cert_report" |
+              awk -F': ' '/certificate SHA-256 digest/ { print tolower($2); exit }' |
+              tr -d '[:space:]'
+          )"
+          if [ -z "$apk_sha" ] || [ -z "$cert_sha" ]; then
+            echo "APK or certificate SHA-256 was empty."
+            exit 1
+          fi
+          status_line() {
+            # $1 is the label. $2 is "present" or "absent" — never the configured value.
+            printf '%s: %s\n' "$1" "$2"
+          }
+          key_status=absent
+          url_status=absent
+          api_status=absent
+          domain_status=absent
+          if [ -n "${AICAA_SUPABASE_PUBLISHABLE_KEY}" ]; then
+            key_status=present
+          fi
+          if [ -n "${AICAA_SUPABASE_URL}" ]; then
+            url_status=present
+          fi
+          if [ -n "${AICAA_API_BASE_URL}" ]; then
+            api_status=present
+          fi
+          if [ -n "${AICAA_OWNER_WORKSPACE_DOMAIN}" ]; then
+            domain_status=present
+          fi
+          {
+            printf 'built-commit: %s\n' "$(git rev-parse HEAD)"
+            printf 'apk-sha256: %s\n' "$apk_sha"
+            printf 'cert-sha256: %s\n' "$cert_sha"
+            status_line supabase-publishable-key "$key_status"
+            status_line supabase-url "$url_status"
+            status_line api-base-url "$api_status"
+            status_line owner-workspace-domain "$domain_status"
+          } > "$out/fingerprints.txt"
+          {
+            echo "### Android release signing record"
+            echo
+            echo '```'
+            cat "$out/fingerprints.txt"
+            echo '```'
+            echo
+            echo "Copy \`fingerprints.txt\` to the owner-only Drive delivery record."
+            echo "Secret values are not included."
+            if [ -z "${AICAA_SUPABASE_PUBLISHABLE_KEY}" ]; then
+              echo
+              echo "\`AICAA_SUPABASE_PUBLISHABLE_KEY\` is empty, so this APK cannot sign in until the owner supplies the current Supabase publishable key."
+            fi
+            if [ -z "${AICAA_API_BASE_URL}" ]; then
+              echo
+              echo "\`AICAA_API_BASE_URL\` is empty, so this APK keeps the emulator default \`http://10.0.2.2:3000\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the release keystore
+        if: always() && steps.decode.outputs.keystore_ready == 'true'
+        run: |
+          set +x
+          set -euo pipefail
+          keystore="${RUNNER_TEMP}/rocket-signing/release.keystore"
+          if [ -f "$keystore" ]; then
+            rm -f "$keystore"
+          fi
+          if [ -e "$keystore" ]; then
+            echo "Keystore temp file could not be removed."
+            exit 1
+          fi
+          rmdir "${RUNNER_TEMP}/rocket-signing" 2>/dev/null || true
+
+      - name: Upload the release record
+        if: success() && steps.trust.outputs.trusted == 'true' && steps.signing.outputs.skip == 'false'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-release-apk
+          path: ${{ runner.temp }}/release-artifact/
+          retention-days: 7
+          if-no-files-found: error
