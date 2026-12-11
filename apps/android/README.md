@@ -112,6 +112,12 @@ cd apps/android
 
 Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint`.
 
+Unit tests run Robolectric offline. `testOptions` sets `robolectric.offline=true` and `robolectric.dependency.dir` to `~/.cache/robolectric` (or `ROBOLECTRIC_DEPENDENCY_DIR`). CI restores that directory and, on a cache miss, downloads the SDK 31 `android-all-instrumented` jar once before `testDebugUnitTest`. A local run needs the same jar first:
+
+```bash
+bash apps/android/scripts/robolectric-android-all.sh fetch
+```
+
 ## Stable release signing
 
 Release signing is opt-in. `assembleRelease` signs with the stable key only when all four environment variables below are set and the keystore file exists. Otherwise the release APK stays unsigned, which is what the owner test APK workflow still depends on: that workflow builds an unsigned release and signs it with a one-day throwaway key. A partial set fails the build rather than emitting an unsigned APK that looks finished. Passwords and the keystore bytes are not printed.

@@ -473,6 +473,30 @@ jobs:
         working-directory: apps/android
         run: ./gradlew ktlintCheck --no-daemon
 
+      # Robolectric 4.14.1 otherwise downloads android-all from Maven Central
+      # inside the test JVM (MavenArtifactFetcher, one HttpURLConnection, no
+      # retry). Restore the jar, and on a miss fetch it once before tests.
+      - name: Restore Robolectric android-all cache
+        id: robolectric-jars
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/robolectric
+          key: robolectric-android-all-4.14.1-${{ hashFiles('apps/android/robolectric-android-all.sha512') }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch Robolectric android-all (cache miss only, single attempt)
+        if: steps.robolectric-jars.outputs.cache-hit != 'true'
+        run: bash apps/android/scripts/robolectric-android-all.sh fetch
+
+      - name: Verify Robolectric android-all
+        run: bash apps/android/scripts/robolectric-android-all.sh verify
+
+      - name: Save Robolectric android-all cache
+        if: steps.robolectric-jars.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/robolectric
+          key: ${{ steps.robolectric-jars.outputs.cache-primary-key }}
+
       - name: Android unit tests
         working-directory: apps/android
         run: ./gradlew testDebugUnitTest --no-daemon

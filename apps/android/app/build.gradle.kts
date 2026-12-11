@@ -72,6 +72,11 @@ val supabasePublishableKey =
 val ownerWorkspaceDomain =
     configProperty("aicaa.ownerWorkspaceDomain", "", "AICAA_OWNER_WORKSPACE_DOMAIN")
 
+// Same directory the CI cache restores. Tests must not download android-all.
+val robolectricDependencyDir: String =
+    System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")
+        ?: "${System.getProperty("user.home")}/.cache/robolectric"
+
 android {
     namespace = "com.aicommunication.assistant"
     compileSdk = 35
@@ -136,6 +141,12 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all(
+                org.gradle.api.Action {
+                    it.systemProperty("robolectric.offline", "true")
+                    it.systemProperty("robolectric.dependency.dir", robolectricDependencyDir)
+                },
+            )
         }
     }
 
