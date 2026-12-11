@@ -33,6 +33,7 @@ describe('Debian guest build', () => {
     expect(lima).toContain('memory: 6GiB');
     expect(lima).toContain('disk: 40GiB');
     expect(lima).toContain('nestedVirtualization: false');
+    expect(lima).toContain('networkOpts: {hostLoopback: false}');
     expect(lima).toContain('sha512:8fb40c025a9684d3');
     expect(lima).toContain('latest');
     expect(lima).toMatch(/drifts/);
@@ -65,6 +66,7 @@ describe('Debian guest build', () => {
     expect(plan.stdout).toContain('users_mount: absent');
     expect(plan.stdout).toContain('privileged: no');
     expect(plan.stdout).toContain('cap_sys_admin: no');
+    expect(plan.stdout).toContain('host_loopback: false');
     for (const name of ['uidmap', 'openssl', 'useradd', 'newuidmap', 'newgidmap']) {
       expect(guest).toContain(name);
     }

@@ -6,10 +6,22 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 NODE_VERSION=22.14.0
+# From https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
+NODE_SHA256_ARM64=08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050
+NODE_SHA256_X64=69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec
 SUBUID_BASE=100000
 SUBUID_COUNT=64
 SLOT_SPAN=16
 SLOTS=3
+
+if [[ -f /etc/rocket/provisioned ]] \
+  && [[ "$(tr -d '[:space:]' </etc/rocket/provisioned)" == "${NODE_VERSION}" ]] \
+  && node --version 2>/dev/null | grep -q "^v${NODE_VERSION}$" \
+  && test -u /usr/bin/newuidmap \
+  && test -u /usr/bin/newgidmap \
+  && id rocket >/dev/null 2>&1; then
+  exit 0
+fi
 
 PACKAGES=(
   uidmap
@@ -55,8 +67,18 @@ case "${machine}" in
     ;;
 esac
 tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"
+case "${node_arch}" in
+  arm64) expected="${NODE_SHA256_ARM64}" ;;
+  x64) expected="${NODE_SHA256_X64}" ;;
+esac
 tmp="$(mktemp)"
 curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${tarball}" -o "${tmp}"
+actual="$(sha256sum "${tmp}" | awk '{print $1}')"
+if [[ "${actual}" != "${expected}" ]]; then
+  rm -f "${tmp}"
+  echo "node tarball checksum mismatch" >&2
+  exit 1
+fi
 tar -xJf "${tmp}" -C /usr/local --strip-components=1
 rm -f "${tmp}"
 node --version | grep -q "^v${NODE_VERSION}"
@@ -87,3 +109,4 @@ cat >/etc/rocket/network-deny <<EOF
 # gateway <guest-host-gateway>
 # mac-lan <cidr>
 EOF
+printf '%s\n' "${NODE_VERSION}" >/etc/rocket/provisioned

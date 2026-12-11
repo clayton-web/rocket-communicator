@@ -69,7 +69,7 @@ if grep -Eq 'privileged:[[:space:]]*true' "$TEMPLATE"; then
   echo "lima template must not enable privileged mode" >&2
   exit 2
 fi
-for required in 'cpus: 4' 'memory: 6GiB' 'disk: 40GiB' 'nestedVirtualization: false' 'mounts: []'; do
+for required in 'cpus: 4' 'memory: 6GiB' 'disk: 40GiB' 'nestedVirtualization: false' 'mounts: []' 'networkOpts: {hostLoopback: false}'; do
   if ! grep -Fxq "$required" "$TEMPLATE"; then
     echo "lima template missing ${required}" >&2
     exit 2
@@ -98,6 +98,7 @@ host_security: unchanged
 users_mount: absent
 privileged: no
 cap_sys_admin: no
+host_loopback: false
 EOF
 }
 
