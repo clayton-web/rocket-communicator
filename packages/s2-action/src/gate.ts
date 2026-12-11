@@ -32,6 +32,7 @@ import {
   splitHttpRequest,
   type ParsedRequest,
 } from './http-message.js';
+import { readClock } from './clock.js';
 import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
@@ -178,7 +179,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     const decision = decide(tickets, {
       digest: bound.digest,
       nonce: request.headers.get('x-s2-dispatch') ?? null,
-      now: Date.now(),
+      now: readClock(runDir),
     });
     if (!decision.allow || !decision.id) {
       const reason = decision.reason === 'no-ticket' ? 'needs-approval' : decision.reason;
@@ -449,7 +450,7 @@ const server = createServer(
         return;
       }
       const nonce = request.headers.get('x-s2-dispatch') ?? null;
-      const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
+        const decision = decide(tickets, { digest: bound.digest, nonce, now: readClock(runDir) });
       const material = {
         digest: bound.digest,
         method: request.method,

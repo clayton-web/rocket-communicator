@@ -20,7 +20,12 @@ export function bindCheckedSocket(
   handlers: {
     onData: (chunk: Buffer) => void;
     onError: (code: string) => void;
-    /** True once a full response has been queued. A later reset must not discard it. */
+    /**
+     * True once the response bytes are queued. Chromium often RSTs a
+     * close-delimited connection; destroying the socket then drops the
+     * response and the browser reports Failed to fetch. A second request
+     * that was already buffered is answered by the gate before that close.
+     */
     responseCommitted: () => boolean;
   },
 ): void {

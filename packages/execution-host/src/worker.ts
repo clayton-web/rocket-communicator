@@ -72,8 +72,8 @@ export interface ExecutionHostOptions {
   /** Missing claim refuses the approve control. An unsigned row cannot advance a step. */
   readonly approvals?: ApprovalVerifier;
   /**
-   * Live hosts pass this. Absent rules or an unreadable check refuse every
-   * claim and launch. Fixture hosts omit it.
+   * Required. Live hosts read the root attestation. A missing checker is
+   * treated as unverified so a caller cannot skip the check by omission.
    */
   readonly guestFirewall?: () => Promise<GuestFirewallState>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
@@ -368,10 +368,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   async function requireFirewall(): Promise<void> {
-    if (!options.guestFirewall) return;
-    let status: GuestFirewallState;
+    let status: GuestFirewallState = 'unverified';
     try {
-      status = await options.guestFirewall();
+      if (options.guestFirewall) status = await options.guestFirewall();
     } catch {
       status = 'unverified';
     }
@@ -570,19 +569,28 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     async serve(input) {
       const pollMs = input.pollMs ?? POLL_MS;
       let polls = 0;
-      while (!input.signal.aborted) {
-        await tick();
-        polls += 1;
-        if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, pollMs);
-          const stop = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          if (input.signal.aborted) stop();
-          else input.signal.addEventListener('abort', stop, { once: true });
-        });
+      try {
+        while (!input.signal.aborted) {
+          await tick();
+          polls += 1;
+          if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, pollMs);
+            const stop = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            if (input.signal.aborted) stop();
+            else input.signal.addEventListener('abort', stop, { once: true });
+          });
+        }
+      } catch (error) {
+        try {
+          await shutdown(options.now());
+        } catch {
+          // The firewall failure is the error to surface.
+        }
+        throw error;
       }
       await shutdown(options.now());
     },

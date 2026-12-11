@@ -227,6 +227,7 @@ export async function launchScenario(
     signal?: AbortSignal;
     /** Keep the run directory for a caller that still has to read it. */
     retainRunDir?: boolean;
+    onRunDir?: (dir: string) => void;
     onConfined?: (info: { innerPid: number; wrapperPid: number }) => void;
     onAbortSignal?: (signal: NodeJS.Signals, pid: number) => void;
   } = {},
@@ -253,6 +254,7 @@ export async function launchScenario(
   let runDir = '';
   try {
     runDir = mkdtempSync(path.join(root, 'run-'));
+    options.onRunDir?.(runDir);
     writeCerts(runDir);
     writeFileSync(
       path.join(runDir, 'scenario.json'),
@@ -268,11 +270,10 @@ export async function launchScenario(
       options.slotIndex ?? null,
     );
     options.onConfined?.({ innerPid, wrapperPid: child.pid ?? 0 });
-    // unshare does not forward SIGTERM. inner.js is namespace PID 1 and installs
-    // no SIGTERM handler, so the kernel drops that signal and a real scenario
-    // ends on the grace SIGKILL, not on TERM. Signal the inner pid now, before
-    // the caller waits. Killing PID 1 tears the namespace down; the wrapper is
-    // not signaled here, so this wait resolves only after the inner is gone.
+    // inner.js handles SIGTERM only to note the signal. While it is inside
+    // spawnSync that handler does not run, so the grace SIGKILL is what ends
+    // the namespace. Cleanup of subordinate-owned files is done here, after
+    // the process is gone, not from that handler.
     const onAbort = () => {
       abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
     };
@@ -550,18 +551,74 @@ function removeRunDir(dir: string): void {
     for (const target of readFileSync(listed, 'utf8').split('\n')) {
       if (!target.startsWith('/tmp/')) continue;
       spawnSyncQuiet(target);
-      try {
-        rmSync(target, { recursive: true, force: true });
-      } catch {
-        // already gone
-      }
+      const outside = tryRemove(target);
+      if (outside) console.error(`s2 temp cleanup failed: ${target}: ${outside}`);
     }
   }
   spawnSyncQuiet(path.join(dir, 'rootfs'));
+  const failure = tryRemove(dir);
+  if (!failure) return;
+  reclaimSubuidTree(dir);
+  const again = tryRemove(dir);
+  if (again) console.error(`s2 temp cleanup failed: ${dir}: ${again}`);
+}
+
+function tryRemove(dir: string): string | null {
   try {
     rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return existsSync(dir) ? 'still present' : null;
+}
+
+function reclaimSubuidTree(dir: string): void {
+  let uidRange: { start: number; count: number };
+  let gidRange: { start: number; count: number };
+  try {
+    uidRange = readSubid('/etc/subuid');
+    gidRange = readSubid('/etc/subgid');
   } catch {
-    // A killed namespace can leave files owned by a subordinate uid.
+    return;
+  }
+  const uid = Number(execFileSync('id', ['-u'], { encoding: 'utf8' }).trim());
+  const gid = Number(execFileSync('id', ['-g'], { encoding: 'utf8' }).trim());
+  const holder = spawn('unshare', ['--user', '--fork', '--kill-child', 'sleep', '30'], {
+    stdio: 'ignore',
+  });
+  const inner = waitForChild(holder.pid ?? 0);
+  try {
+    execFileSync('newuidmap', [
+      String(inner),
+      '0',
+      String(uid),
+      '1',
+      '1',
+      String(uidRange.start),
+      String(uidRange.count),
+    ]);
+    execFileSync('newgidmap', [
+      String(inner),
+      '0',
+      String(gid),
+      '1',
+      '1',
+      String(gidRange.start),
+      String(gidRange.count),
+    ]);
+    execFileSync('nsenter', ['-t', String(inner), '-U', '--', 'chown', '-R', '0:0', dir]);
+    execFileSync('nsenter', ['-t', String(inner), '-U', '--', 'chmod', '-R', 'u+rwx', dir]);
+  } catch (error) {
+    console.error(
+      `s2 temp reclaim failed: ${dir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    signalPid(inner, 'SIGKILL');
+    try {
+      holder.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
   }
 }
 

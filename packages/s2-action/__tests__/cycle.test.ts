@@ -97,12 +97,13 @@ describe('action cycle', () => {
   });
 
   it('refuses an expired ticket at the executor and at the gate', async () => {
-    const result = await run('expiry', { ttlMs: 400 });
-    expect(result.ok).toBe(true);
+    const result = await run('expiry');
+    expect(result.error, JSON.stringify(result)).toBeUndefined();
+    expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.effects).toBe(0);
-    expect(result.details.abortedCapture, JSON.stringify(result.details)).toBe(true);
-    expect(result.details.executor).toBe('expired');
-    expect(result.details.gate).toBe('expired');
+    expect(result.details.abortedCapture, JSON.stringify(result)).toBe(true);
+    expect(result.details.executor, JSON.stringify(result)).toBe('expired');
+    expect(result.details.gate, JSON.stringify(result)).toBe('expired');
   });
 
   it('refuses a revoked ticket', async () => {

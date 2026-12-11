@@ -55,6 +55,7 @@ function harness(now: () => number, slots: 1 | 2 | 3 = 2, approvals?: ApprovalVe
     workerId: 'host-1',
   });
   const host = createExecutionHost({
+    guestFirewall: async () => 'present',
     coordinator,
     queue,
     organizationId: 'org_test',
@@ -215,6 +216,7 @@ describe('execution host worker', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-ext-latch-'));
     const queue = createMemoryQueue();
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -284,6 +286,7 @@ describe('execution host worker', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-read-'));
     const queue = createMemoryQueue();
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -698,6 +701,7 @@ describe('execution host worker', () => {
       const queue = createMemoryQueue();
       const logged: string[] = [];
       const host = createExecutionHost({
+        guestFirewall: async () => 'present',
         coordinator: createExecutionCoordinator({
           slots: 1,
           root,
@@ -1020,6 +1024,7 @@ describe('host loop', () => {
       },
     };
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -1124,6 +1129,7 @@ describe('host loop', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fail-'));
     const queue = createMemoryQueue();
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -1159,6 +1165,7 @@ describe('host loop', () => {
       return heartbeat(input);
     };
     const closing = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -1207,6 +1214,7 @@ describe('host loop', () => {
       release = resolve;
     });
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,

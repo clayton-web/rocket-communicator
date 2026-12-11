@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { confineMountCommands, nodeLivesUnderUsr } from '../src/confine-mount.js';
 import { resolveTool } from '../src/tool-path.js';
@@ -17,6 +18,29 @@ describe('confined mount order', () => {
     expect(readonly.indexOf('remount,bind,ro "$NODEDIR"')).toBeLessThan(
       readonly.indexOf('remount,bind,ro /usr'),
     );
+  });
+});
+
+describe('confine script tools', () => {
+  it('runs sbin tools by absolute path when PATH has no sbin', () => {
+    const pivot = resolveTool('pivot_root');
+    const mount = resolveTool('mount');
+    const commands = confineMountCommands({
+      mount,
+      mountpoint: resolveTool('mountpoint'),
+    });
+    const script = ['#!/bin/bash', 'set -euo pipefail', ...commands.remount, `${pivot} . old`].join(
+      '\n',
+    );
+    expect(script).toContain(`${pivot} . old`);
+    expect(script).not.toMatch(/(^|\n)pivot_root /);
+    const result = spawnSync('bash', ['-c', script], {
+      env: { PATH: '/usr/bin:/bin' },
+      encoding: 'utf8',
+    });
+    const text = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    expect(text).not.toMatch(/command not found/);
+    expect(result.status).not.toBe(127);
   });
 });
 

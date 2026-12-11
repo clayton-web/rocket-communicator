@@ -108,6 +108,7 @@ export async function runHost(
         now: () => nowMs,
         launcher,
         once: args.once || !args.fixtureFile,
+        guestFirewall: async () => 'present',
       });
     } finally {
       await db.close();

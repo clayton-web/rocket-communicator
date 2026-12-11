@@ -48,18 +48,18 @@ rocket_path() {
   if [[ -f "$file" ]] && grep -q '/usr/sbin' "$file"; then
     return 0
   fi
+  # Login shells only. A service does not read this file; its unit must set PATH.
   printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"' 'export PATH' >>"$file"
   chown rocket:rocket "$file" || true
 }
 
 install_firewall_files() {
-  install -d -m 0755 /usr/local/sbin /etc/systemd/system/network-pre.target.wants
-  cat >/usr/local/sbin/rocket-guest-firewall <<'EOF'
+  install -d -m 0755 /usr/local/sbin /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants
+  rm -f /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
+  cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
 #!/bin/bash
-# Drop new guest-originated traffic to private, link-local, CGNAT, and the
-# Lima usernet gateway. Public internet stays open so provisioning can fetch
-# packages. Established replies, including limactl shell, are allowed.
-# A confined unshare network namespace starts empty and does not inherit this.
+# Apply the guest drops atomically, then attest them for the rocket user.
+# The worker does not run iptables. It trusts only this root-owned file.
 set -euo pipefail
 tool() {
   local name="$1"
@@ -73,35 +73,83 @@ tool() {
   echo "missing ${name}" >&2
   return 1
 }
+# rocket-firewall-canon-begin
+CANON="$(cat <<'CANON'
+-A ROCKET_GUEST -o lo -j RETURN
+-A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.3 --dport 53 -j RETURN
+-A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
+-A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
+-A ROCKET_GUEST -p udp --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp --dport 68 -j RETURN
+-A ROCKET_GUEST -d 0.0.0.0/8 -j DROP
+-A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
+-A ROCKET_GUEST -d 127.0.0.0/8 -j DROP
+-A ROCKET_GUEST -d 100.64.0.0/10 -j DROP
+-A ROCKET_GUEST -d 169.254.0.0/16 -j DROP
+-A ROCKET_GUEST -d 172.16.0.0/12 -j DROP
+-A ROCKET_GUEST -d 192.0.0.0/24 -j DROP
+-A ROCKET_GUEST -d 192.0.2.0/24 -j DROP
+-A ROCKET_GUEST -d 192.168.0.0/16 -j DROP
+-A ROCKET_GUEST -d 198.18.0.0/15 -j DROP
+-A ROCKET_GUEST -d 198.51.100.0/24 -j DROP
+-A ROCKET_GUEST -d 203.0.113.0/24 -j DROP
+-A ROCKET_GUEST -d 240.0.0.0/4 -j DROP
+---
+-A ROCKET_GUEST -o lo -j RETURN
+-A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 134 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 135 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
+-A ROCKET_GUEST -d fc00::/7 -j DROP
+-A ROCKET_GUEST -d fe80::/10 -j DROP
+CANON
+)"
+# rocket-firewall-canon-end
+V4="${CANON%%---*}"
+V6="${CANON#*---$'\n'}"
+restore_family() {
+  local restore="$1"
+  local rules="$2"
+  "$restore" <<EOF
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:ROCKET_GUEST - [0:0]
+${rules}-A OUTPUT -j ROCKET_GUEST
+COMMIT
+EOF
+}
+verify_family() {
+  local save="$1"
+  local expected="$2"
+  local first actual
+  first="$(printf '%s\n' "$save" | awk '/^-A OUTPUT / { print; exit }')"
+  [[ "$first" == "-A OUTPUT -j ROCKET_GUEST" ]] || return 1
+  actual="$(printf '%s\n' "$save" | awk '/^-A ROCKET_GUEST /')"
+  [[ "${actual}"$'\n' == "$expected" ]] || return 1
+}
 IPT="$(tool iptables)"
 IP6="$(tool ip6tables)"
-"$IPT" -N ROCKET_GUEST 2>/dev/null || "$IPT" -F ROCKET_GUEST
-"$IPT" -C OUTPUT -j ROCKET_GUEST 2>/dev/null || "$IPT" -I OUTPUT 1 -j ROCKET_GUEST
-"$IPT" -F ROCKET_GUEST
-"$IPT" -A ROCKET_GUEST -o lo -j RETURN
-"$IPT" -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-"$IPT" -A ROCKET_GUEST -p udp -d 192.168.5.3 --dport 53 -j RETURN
-"$IPT" -A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
-"$IPT" -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
-"$IPT" -A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
-"$IPT" -A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
-"$IPT" -A ROCKET_GUEST -d 172.16.0.0/12 -j DROP
-"$IPT" -A ROCKET_GUEST -d 192.168.0.0/16 -j DROP
-"$IPT" -A ROCKET_GUEST -d 169.254.0.0/16 -j DROP
-"$IPT" -A ROCKET_GUEST -d 100.64.0.0/10 -j DROP
-"$IPT" -A ROCKET_GUEST -d 192.168.5.2 -j DROP
-"$IP6" -N ROCKET_GUEST 2>/dev/null || "$IP6" -F ROCKET_GUEST
-"$IP6" -C OUTPUT -j ROCKET_GUEST 2>/dev/null || "$IP6" -I OUTPUT 1 -j ROCKET_GUEST
-"$IP6" -F ROCKET_GUEST
-"$IP6" -A ROCKET_GUEST -o lo -j RETURN
-"$IP6" -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-"$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
-"$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 134 -j RETURN
-"$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 135 -j RETURN
-"$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
-"$IP6" -A ROCKET_GUEST -d fe80::/10 -j DROP
-"$IP6" -A ROCKET_GUEST -d fc00::/7 -j DROP
-EOF
+RESTORE="$(tool iptables-restore)"
+RESTORE6="$(tool ip6tables-restore)"
+restore_family "$RESTORE" "$V4"
+restore_family "$RESTORE6" "$V6"
+verify_family "$("$IPT" -S)" "$V4"
+verify_family "$("$IP6" -S)" "$V6"
+install -d -m 0755 /run/rocket
+digest="$(printf '%s' "$CANON" | sha256sum | awk '{print $1}')"
+stamp="$(date +%s%3N)"
+boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
+tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
+printf 'boot-id %s\nat %s\ndigest %s\n' "$boot" "$stamp" "$digest" >"$tmp"
+chown root:root "$tmp"
+chmod 0444 "$tmp"
+mv -f "$tmp" /run/rocket/guest-firewall
+FIREWALL
   chmod 0755 /usr/local/sbin/rocket-guest-firewall
   cat >/etc/systemd/system/rocket-guest-firewall.service <<'EOF'
 [Unit]
@@ -109,7 +157,7 @@ Description=Drop guest traffic to private addresses and the Lima host gateway
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
-Wants=network-pre.target
+Before=sysinit.target
 
 [Service]
 Type=oneshot
@@ -117,10 +165,13 @@ RemainAfterExit=yes
 ExecStart=/usr/local/sbin/rocket-guest-firewall
 
 [Install]
-WantedBy=network-pre.target
+WantedBy=sysinit.target
+WantedBy=multi-user.target
 EOF
   ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
-    /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
+    /etc/systemd/system/sysinit.target.wants/rocket-guest-firewall.service
+  ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
+    /etc/systemd/system/multi-user.target.wants/rocket-guest-firewall.service
 }
 
 install_firewall_files

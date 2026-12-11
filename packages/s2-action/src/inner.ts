@@ -455,7 +455,13 @@ function confineBrowser(): void {
   const nodeDir = path.dirname(process.execPath);
   const rootfs = path.join(runDir, 'rootfs');
   rootfsPath = rootfs;
-  const mounts = confineMountCommands();
+  const mountBin = resolveTool('mount');
+  const mounts = confineMountCommands({
+    mount: mountBin,
+    mountpoint: resolveTool('mountpoint'),
+  });
+  const pivotRoot = resolveTool('pivot_root');
+  const umountBin = resolveTool('umount');
   const q = (value: string) => JSON.stringify(value);
   writeFileSync(
     script,
@@ -467,40 +473,43 @@ STAGE=${q(stageDir)}
 NODEDIR=${q(nodeDir)}
 PW=${q(playwrightDir)}
 CHROME=${q(chromeDir)}
+M=${q(mountBin)}
+U=${q(umountBin)}
+P=${q(pivotRoot)}
 rm -rf "$RF"
 mkdir -p "$RF"
-mount --bind "$RF" "$RF"
+"$M" --bind "$RF" "$RF"
 mkdir -p "$RF"/{usr,lib,bin,proc,tmp,run,var/tmp,dev/shm,opt/sand-managed,dev,old}
 ${mounts.setup.join('\n')}
 touch "$RF/dev/null" "$RF/dev/urandom" "$RF/dev/zero"
-mount --bind /dev/null "$RF/dev/null"
-mount --bind /dev/urandom "$RF/dev/urandom"
-mount --bind /dev/zero "$RF/dev/zero"
-mount -t proc -o nosuid,nodev,hidepid=2 proc "$RF/proc"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/tmp"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/run"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/var/tmp"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/dev/shm"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/opt/sand-managed"
+"$M" --bind /dev/null "$RF/dev/null"
+"$M" --bind /dev/urandom "$RF/dev/urandom"
+"$M" --bind /dev/zero "$RF/dev/zero"
+"$M" -t proc -o nosuid,nodev,hidepid=2 proc "$RF/proc"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/tmp"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/run"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/var/tmp"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/dev/shm"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/opt/sand-managed"
 mkdir -p "$RF$STAGE"
-mount --bind "$STAGE" "$RF$STAGE"
+"$M" --bind "$STAGE" "$RF$STAGE"
 for dir in actions inbox executor control; do
   mkdir -p "$RF$RUN/$dir"
-  mount --bind "$RUN/$dir" "$RF$RUN/$dir"
+  "$M" --bind "$RUN/$dir" "$RF$RUN/$dir"
 done
 mkdir -p "$RF$RUN/certs"
-mount --bind "$RUN/certs" "$RF$RUN/certs"
+"$M" --bind "$RUN/certs" "$RF$RUN/certs"
 touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json"
-mount --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
-mount --bind "$RUN/proof.json" "$RF$RUN/proof.json"
+"$M" --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
+"$M" --bind "$RUN/proof.json" "$RF$RUN/proof.json"
 cd "$RF"
-pivot_root . old
+"$P" . old
 ${mounts.remount.join('\n')}
-mount -o remount,bind,ro "$STAGE"
-mount -o remount,bind,ro "$RUN/certs"
-mount -o remount,bind,ro "$RUN/scenario.json"
-mount -o remount,bind,ro "$RUN/proof.json"
-umount -l /old
+"$M" -o remount,bind,ro "$STAGE"
+"$M" -o remount,bind,ro "$RUN/certs"
+"$M" -o remount,bind,ro "$RUN/scenario.json"
+"$M" -o remount,bind,ro "$RUN/proof.json"
+"$U" -l /old
 if [ -e /old/etc/passwd ]; then
   echo "old root is still mounted" >&2
   exit 1
@@ -1037,7 +1046,8 @@ function runScenario(): Finished {
     };
   }
   if (scenario === 'expiry') {
-    sleepMs(700);
+    const expiresAt = Number(readFileSync(path.join(runDir, 'executor', 'expires-at'), 'utf8'));
+    writeFileSync(path.join(runDir, 'clock'), `${expiresAt + 1}\n`, { mode: 0o644 });
     const checked = driver('dispatch', 'normal');
     const forced = driver('dispatch', 'force');
     reasons.push(checked.reason, forced.reason);

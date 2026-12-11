@@ -6,6 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { actionDigest, sha256 } from './binding.js';
+import { readClock } from './clock.js';
 import { withChrome, type SendSpec } from './chrome-session.js';
 import {
   ACTION_TTL_MS,
@@ -320,6 +321,9 @@ async function prepare(): Promise<PhaseResult> {
     const idFile = path.join(runDir, 'executor', 'current-id');
     writeFileSync(idFile, id, { mode: 0o644 });
     chmodSync(idFile, 0o644);
+    const expiresFile = path.join(runDir, 'executor', 'expires-at');
+    writeFileSync(expiresFile, `${action.expiresAt}\n`, { mode: 0o644 });
+    chmodSync(expiresFile, 0o644);
     if (scenario().adapter === true) {
       const visible = path.join(runDir, 'executor', 'prepared-public.json');
       writeFileSync(
@@ -360,7 +364,7 @@ async function dispatch(): Promise<PhaseResult> {
   if (!force && action.status === 'invalidated') {
     return { phase, reason: 'invalidated', effects: effectCount(), id };
   }
-  if (!force && Date.now() > action.expiresAt) {
+  if (!force && readClock(runDir) > action.expiresAt) {
     return { phase, reason: 'expired', effects: effectCount(), id };
   }
   const cookie = readJar();

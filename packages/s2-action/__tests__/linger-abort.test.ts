@@ -1,5 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { GATE_HOST, GATE_PORT } from '../src/ids.js';
 import { ABORT_GRACE_MS, launchScenario } from '../src/launch.js';
 
 function tool(name: string): boolean {
@@ -58,9 +61,13 @@ describe('linger abort', () => {
       const signals: { signal: string; at: number }[] = [];
       let innerPid = 0;
       let wrapperPid = 0;
+      let runDir = '';
       const controller = new AbortController();
       const running = launchScenario('linger', {
         signal: controller.signal,
+        onRunDir: (dir) => {
+          runDir = dir;
+        },
         onConfined: (info) => {
           innerPid = info.innerPid;
           wrapperPid = info.wrapperPid;
@@ -69,13 +76,21 @@ describe('linger abort', () => {
           signals.push({ signal, at: Date.now() });
         },
       });
+      const gateProbe = `const net=require('net');const s=net.connect(${GATE_PORT},'${GATE_HOST}',()=>{s.end();process.exit(0)});s.setTimeout(2000,()=>process.exit(3));s.on('error',()=>process.exit(2));`;
       try {
         const readyAt = Date.now();
-        while (Date.now() - readyAt < 90_000) {
-          if (innerPid > 0 && descendants(innerPid).length > 2) break;
+        while (runDir === '' || !existsSync(path.join(runDir, 'executor', 'linger-ready'))) {
+          if (Date.now() - readyAt > 90_000) break;
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
+        expect(existsSync(path.join(runDir, 'executor', 'linger-ready'))).toBe(true);
         expect(innerPid).toBeGreaterThan(0);
+        const open = execFileSync(
+          'nsenter',
+          ['-t', String(innerPid), '-n', 'node', '-e', gateProbe],
+          { encoding: 'utf8' },
+        );
+        expect(open).toBe('');
         const before = [...descendants(wrapperPid), ...descendants(innerPid)];
         expect(before.length).toBeGreaterThan(2);
         const abortedAt = Date.now();
@@ -93,11 +108,12 @@ describe('linger abort', () => {
         expect(alive(wrapperPid)).toBe(false);
         expect(result.effects).toBe(0);
         expect(result.ok).toBe(false);
-        const follow = await launchScenario('authorized', { signal: AbortSignal.abort() });
-        expect(follow.effects).toBe(0);
-        expect(follow.refused).toBe(true);
-        expect(follow.ok).toBe(false);
-        expect(follow.error).toContain('stopped');
+        expect(() =>
+          execFileSync('nsenter', ['-t', String(innerPid), '-n', 'node', '-e', gateProbe], {
+            encoding: 'utf8',
+          }),
+        ).toThrow();
+        expect(existsSync(runDir)).toBe(false);
       } finally {
         if (!controller.signal.aborted) controller.abort();
         await running.catch(() => undefined);
