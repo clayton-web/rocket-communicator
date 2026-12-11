@@ -41,7 +41,7 @@ export async function upsertExecutionLiveness(db: DbClient, input: ExecutionLive
     },
     update: {
       recordedAt: input.recordedAt,
-      gracefulStopAt: input.gracefulStopAt,
+      ...(input.gracefulStopAt ? { gracefulStopAt: input.gracefulStopAt } : {}),
       slotCount: input.slotCount,
       busySlots: input.busySlots,
       waitingTasks: input.waitingTasks,

@@ -773,6 +773,7 @@ describe('host loop', () => {
     expect(host.report().reasons.slow).toBe('launch_failed');
 
     let open = true;
+    let stoppedScenario = false;
     const held = new Promise<{ ok: boolean; effects: number }>((resolve) => {
       release = () => {
         open = false;
@@ -780,6 +781,12 @@ describe('host loop', () => {
       };
     });
     const secondQueue = createMemoryQueue();
+    let beats = 0;
+    const heartbeat = secondQueue.heartbeat.bind(secondQueue);
+    secondQueue.heartbeat = (input) => {
+      beats += 1;
+      return heartbeat(input);
+    };
     const closing = createExecutionHost({
       coordinator: createExecutionCoordinator({
         slots: 1,
@@ -790,19 +797,28 @@ describe('host loop', () => {
       queue: secondQueue,
       organizationId: 'org_test',
       workerId: 'host-3',
-      launcher: { launch: () => held },
+      launcher: {
+        launch: () => held,
+        stop() {
+          stoppedScenario = true;
+        },
+      },
       wake: createWakeLock({ platform: 'linux' }),
       now: () => 7,
     });
     await enqueue(secondQueue, { taskId: 'live', turns: [turn('a'), turn('b')] });
     await closing.tick();
+    const beatsAtStop = beats;
     let closed = false;
     const stopping = closing.shutdown(8).then(() => {
       closed = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(closed).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(stoppedScenario).toBe(true);
     expect(open).toBe(true);
+    expect(closed).toBe(false);
+    expect(beats).toBeGreaterThan(beatsAtStop);
+    expect(await secondQueue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'running' });
     release({ ok: true, effects: 0 });
     await stopping;
     expect(closed).toBe(true);

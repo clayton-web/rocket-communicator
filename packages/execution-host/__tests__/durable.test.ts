@@ -8,6 +8,7 @@ import {
   createCoreRequest,
   readConsequentialOutcome,
   recordS2Event,
+  getExecutionLiveness,
   upsertExecutionLiveness,
 } from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
@@ -232,7 +233,8 @@ describe('durable execution host', () => {
     expect(await releasedCount(db, org, gatedId)).toBe(0);
     expect(await releasedCount(db, org, preparedId)).toBe(1);
     expect(report.dispatches).toEqual([{ taskId: 'holder', key: operationKey }]);
-    expect(report.tasks.find((task) => task.id === 'manual')?.stopReason).toBe('uncertain_open');
+    expect(report.tasks.find((task) => task.id === 'manual')).toBeUndefined();
+    expect(await queue.getByTaskId(org, 'manual')).toMatchObject({ status: 'queued' });
     const rows = await db.prisma.coreUsageRecord.findMany({ where: { organizationId: org } });
     expect(rows.length).toBeGreaterThan(0);
     expect(
@@ -505,6 +507,7 @@ describe('durable execution host', () => {
       'execution_host_liveness',
       'execution_task_run',
       'execution_task_queue',
+      'execution_org_stop',
     ]) {
       expect(names).toContain(name);
     }
@@ -773,6 +776,105 @@ describe('durable execution host', () => {
     expect(report.tasks.find((row) => row.id === 'task-b')?.status).toBe('awaiting_approval');
     const stored = await db.prisma.coreApproval.findFirst({ where: { id: decided.id } });
     expect(stored?.hostClaimedTaskId).toBe('task-a');
+  });
+
+  it('keeps stop, kill, and shutdown from claiming work until the owner deletes the latch', async () => {
+    const cases = ['stop_everything', 'kill', 'shutdown'] as const;
+    for (const reason of cases) {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `org${reason.slice(0, 4)}${stamp}`;
+      const workerA = `wa${reason.slice(0, 3)}${stamp}`;
+      const workerB = `wb${reason.slice(0, 3)}${stamp}`;
+      const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+      const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-'));
+      const target = `https://10.88.1.1:8443/${reason}-${stamp}`;
+      await runOnDatabase(db.prisma, {
+        organizationId: org,
+        queue,
+        workerId: workerA,
+        slots: 1,
+        root,
+        now: () => 1,
+        drive: async (host) => {
+          if (reason === 'shutdown') {
+            await host.shutdown(1);
+            return;
+          }
+          await queue.enqueueControl({
+            id: `c${reason.slice(0, 3)}${stamp}`,
+            organizationId: org,
+            kind: reason,
+            nowMs: 1,
+          });
+          await host.tick();
+        },
+      });
+      const latched = await db.prisma.$queryRawUnsafe<Array<{ reason: string }>>(
+        `SELECT "reason" FROM "execution_org_stop" WHERE "organization_id" = $1`,
+        org,
+      );
+      expect(latched.map((row) => row.reason)).toEqual([reason]);
+      if (reason !== 'kill') {
+        expect((await getExecutionLiveness(db.prisma, workerA))?.gracefulStopAt).not.toBeNull();
+      }
+      await queue.enqueue({
+        id: `n${reason.slice(0, 3)}${stamp}`,
+        organizationId: org,
+        taskId: 'next',
+        capabilityId: 'C1',
+        method: 'POST',
+        targetUrl: target,
+        turns: [
+          {
+            action: { type: 'click', target: '#go', arguments: '' },
+            signals: { ...blankSignals(), url: target, domText: 'ready' },
+            consequential: { key: sha(`next-${stamp}`) },
+          },
+        ],
+        nowMs: 2,
+      });
+      for (const workerId of [workerA, workerB]) {
+        const restarted = await runOnDatabase(db.prisma, {
+          organizationId: org,
+          queue,
+          workerId,
+          slots: 1,
+          root,
+          now: () => 3,
+          once: true,
+        });
+        expect(restarted.dispatches).toEqual([]);
+        expect(restarted.launches).toEqual([]);
+        expect(await queue.getByTaskId(org, 'next')).toMatchObject({ status: 'queued' });
+      }
+      if (reason !== 'kill') {
+        const pulse = await getExecutionLiveness(db.prisma, workerA);
+        expect(pulse?.gracefulStopAt).not.toBeNull();
+      }
+      const still = await db.prisma.$queryRawUnsafe<Array<{ reason: string }>>(
+        `SELECT "reason" FROM "execution_org_stop" WHERE "organization_id" = $1`,
+        org,
+      );
+      expect(still.map((row) => row.reason)).toEqual([reason]);
+      await db.prisma.$executeRawUnsafe(
+        `DELETE FROM "execution_org_stop" WHERE "organization_id" = $1`,
+        org,
+      );
+      const resumed = await runOnDatabase(db.prisma, {
+        organizationId: org,
+        queue,
+        workerId: workerB,
+        slots: 1,
+        root,
+        now: () => 4,
+        once: true,
+      });
+      expect(resumed.dispatches).toEqual([
+        { taskId: 'next', key: deriveOperationKey({ method: 'POST', target }) },
+      ]);
+      expect(resumed.launches.map((launch) => launch.taskId)).toEqual(['next']);
+      expect((await queue.getByTaskId(org, 'next'))?.status).not.toBe('queued');
+    }
   });
 
   it('runs the fixture CLI without a database URL', async () => {

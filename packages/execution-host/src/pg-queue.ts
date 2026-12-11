@@ -270,7 +270,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
           ) VALUES ($1, $2::timestamptz, $3::timestamptz, $4, $5, $6)
           ON CONFLICT ("worker_id") DO UPDATE SET
             "recorded_at" = EXCLUDED."recorded_at",
-            "graceful_stop_at" = EXCLUDED."graceful_stop_at",
+            "graceful_stop_at" = COALESCE("execution_host_liveness"."graceful_stop_at", EXCLUDED."graceful_stop_at"),
             "slot_count" = EXCLUDED."slot_count",
             "busy_slots" = EXCLUDED."busy_slots",
             "waiting_tasks" = EXCLUDED."waiting_tasks"

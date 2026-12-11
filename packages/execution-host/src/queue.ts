@@ -368,7 +368,8 @@ export function createMemoryQueue(): TaskQueue {
       return exclusive(() => {
         liveness.set(input.workerId, {
           recordedAtMs: input.nowMs,
-          gracefulStopAtMs: input.gracefulStopAtMs,
+          gracefulStopAtMs:
+            liveness.get(input.workerId)?.gracefulStopAtMs ?? input.gracefulStopAtMs,
         });
         for (const row of rows) {
           if (row.leaseOwner !== input.workerId) continue;

@@ -21,6 +21,8 @@ import { createWakeLock, type WakeLock } from './caffeinate.js';
 import { createSlotLauncher, type SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
 import { claimHostApproval } from './approval-claim.js';
+import type { OrgStopReason } from './org-stop.js';
+import { readOrgStop, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 
@@ -150,6 +152,12 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     afterTick,
     approvals: {
       claim: (input, commit) => claimHostApproval(db, input, commit),
+    },
+    orgStop: {
+      isSet: async () => (await readOrgStop(db, options.organizationId)) !== null,
+      set: async (reason: OrgStopReason, atMs: number) => {
+        await setOrgStop(db, options.organizationId, reason, new Date(atMs));
+      },
     },
   });
 

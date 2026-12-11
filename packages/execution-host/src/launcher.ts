@@ -17,12 +17,18 @@ export interface SlotLaunchResult {
 
 export interface SlotLauncher {
   launch(request: SlotLaunchRequest): Promise<SlotLaunchResult>;
+  /** Ask in-flight scenarios to end. Shutdown calls this before it waits. */
+  stop?(): void;
 }
 
 export interface ScenarioLaunch {
   (
     scenario: string,
-    options: { readonly slotIndex?: number; readonly evidenceRoot?: string },
+    options: {
+      readonly slotIndex?: number;
+      readonly evidenceRoot?: string;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<Pick<LaunchResult, 'ok' | 'effects'>>;
 }
 
@@ -35,17 +41,31 @@ export function createSlotLauncher(input: {
   readonly launch?: ScenarioLaunch;
 }): SlotLauncher & { readonly calls: SlotLaunchRequest[] } {
   const calls: SlotLaunchRequest[] = [];
+  const running = new Set<AbortController>();
+  let stopped = false;
   return {
     calls,
+    stop() {
+      stopped = true;
+      for (const controller of running) controller.abort();
+    },
     async launch(request) {
+      if (stopped) return { ok: false, effects: 0 };
       materializeSlotWorkspace(input.root, request.slotIndex, request.taskId);
       calls.push(request);
       if (input.launch && request.scenario) {
-        const result = await input.launch(request.scenario, {
-          slotIndex: request.slotIndex,
-          evidenceRoot: request.runDir,
-        });
-        return { ok: result.ok, effects: result.effects };
+        const controller = new AbortController();
+        running.add(controller);
+        try {
+          const result = await input.launch(request.scenario, {
+            slotIndex: request.slotIndex,
+            evidenceRoot: request.runDir,
+            signal: controller.signal,
+          });
+          return { ok: result.ok, effects: result.effects };
+        } finally {
+          running.delete(controller);
+        }
       }
       return { ok: true, effects: 0 };
     },

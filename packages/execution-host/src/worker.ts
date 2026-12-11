@@ -68,8 +68,13 @@ export interface ExecutionHostOptions {
   readonly durable?: boolean;
   readonly beforeStep?: () => Promise<void>;
   readonly afterTick?: () => Promise<void>;
-  /** Missing or false refuses the approve control. An unsigned row cannot advance a step. */
+  /** Missing claim refuses the approve control. An unsigned row cannot advance a step. */
   readonly approvals?: ApprovalVerifier;
+  /** Organization stop latch. While set, consequential work is not claimed or launched. */
+  readonly orgStop?: {
+    isSet(): Promise<boolean>;
+    set(reason: 'stop_everything' | 'kill' | 'shutdown', atMs: number): Promise<void>;
+  };
 }
 
 export interface HostedRedirect {
@@ -211,12 +216,17 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
 
   async function applyControl(control: QueueControl, now: number): Promise<void> {
     if (control.kind === 'stop_everything') {
-      await coordinator.stopEverything(now);
+      await options.orgStop?.set('stop_everything', now);
       halted = true;
       graceful = true;
+      await coordinator.stopEverything(now);
       return;
     }
     if (control.kind === 'kill') {
+      if (options.orgStop) {
+        await options.orgStop.set('kill', now);
+        halted = true;
+      }
       await coordinator.kill();
       return;
     }
@@ -414,14 +424,23 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   async function shutdown(nowMs: number): Promise<void> {
-    await Promise.allSettled([...inflight.values()]);
+    await options.orgStop?.set('shutdown', nowMs);
+    halted = true;
+    options.launcher.stop?.();
     if (!graceful) {
       await coordinator.stopEverything(nowMs);
-      halted = true;
       graceful = true;
     }
+    await heartbeat(options.now());
+    while (inflight.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...inflight.values()]),
+        new Promise<void>((resolve) => setTimeout(resolve, 20)),
+      ]);
+      await heartbeat(options.now());
+    }
     await finishTerminal();
-    await heartbeat(nowMs);
+    await heartbeat(options.now());
     await options.afterTick?.();
   }
 
@@ -441,11 +460,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(control.id, options.workerId, 'finished');
     }
     await expireApprovals(now);
+    if (await options.orgStop?.isSet()) halted = true;
     if (!halted) await claimTasks(now);
     await options.beforeStep?.();
     await coordinator.step(now);
     trackApprovals(now);
-    launchAssigned();
+    if (!halted) launchAssigned();
     await syncUsage();
     await finishTerminal();
     releaseWake();

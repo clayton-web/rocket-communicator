@@ -1564,3 +1564,12 @@ model ExecutionTaskQueue {
   @@index([organizationId, status, leaseExpiresAt], map: "execution_task_queue_claim_idx")
   @@map("execution_task_queue")
 }
+
+/// A stop that outlives the worker. The host never deletes this row.
+model ExecutionOrgStop {
+  organizationId String   @id @map("organization_id") @db.VarChar(64)
+  reason         String   @db.VarChar(32)
+  setAt          DateTime @map("set_at") @db.Timestamptz(3)
+
+  @@map("execution_org_stop")
+}

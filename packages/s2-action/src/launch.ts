@@ -232,6 +232,8 @@ export async function launchScenario(
     scenarioFile?: Record<string, string | number>;
     /** Set to use that slot's subordinate uid block. Omit to keep the 4-id map. */
     slotIndex?: number;
+    /** Aborting stops the confined scenario so shutdown can finish the launch. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<LaunchResult> {
   if (options.evidenceRoot && existsSync(stopFile(options.evidenceRoot))) {
@@ -259,13 +261,26 @@ export async function launchScenario(
     path.join(runDir, 'scenario.json'),
     JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
   );
+  if (options.signal?.aborted) {
+    return fail(scenario, 'stopped');
+  }
   const { child, logs } = startConfined(
     runDir,
     scenario,
     options.evidenceRoot ?? '',
     options.slotIndex ?? null,
   );
-  const finished = await waitExit(child, 180_000);
+  const onAbort = () => {
+    child.kill('SIGTERM');
+  };
+  if (options.signal?.aborted) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  let finished = false;
+  try {
+    finished = await waitExit(child, 180_000);
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
+  }
   if (!finished) {
     child.kill('SIGKILL');
     return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
