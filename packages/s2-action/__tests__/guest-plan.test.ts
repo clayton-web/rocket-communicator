@@ -15,6 +15,8 @@ describe('Debian guest build', () => {
     expect(lima).toContain('mounts: []');
     expect(lima).toContain('ignore: true');
     expect(lima).toContain('sha512:8fb40c025a9684d3');
+    expect(lima).toContain('latest');
+    expect(lima).toMatch(/drifts/);
     expect(lima).not.toContain('/Users');
     expect(source).not.toContain('limactl');
     expect(source).not.toContain('brew install');

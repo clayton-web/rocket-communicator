@@ -1,4 +1,3 @@
-import { authorizeGracefulResume } from '@aicaa/s2-action';
 import {
   createEvidenceConsequentialPort,
   createExecutionCoordinator,
@@ -33,12 +32,6 @@ export type DurableExecutionCoordinator = Omit<
   kill(): Promise<void>;
   step(nowMs: number): Promise<void>;
   run(startMs: number): Promise<number>;
-  resume(input: {
-    readonly payload: string;
-    readonly signature: Buffer;
-    readonly publicKeyPem: string;
-    readonly now?: number;
-  }): Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 
 export async function createDurableExecutionCoordinator(
@@ -128,25 +121,6 @@ export async function createDurableExecutionCoordinator(
       coordinator.step(nowMs);
       if (loseHost) planLoaded('emergency_stop');
       await commit(port.pending().slice(start));
-    },
-    async resume(input) {
-      const now = input.now ?? Date.now();
-      const decision = authorizeGracefulResume({
-        payload: input.payload,
-        signature: input.signature,
-        publicKeyPem: input.publicKeyPem,
-        workerId,
-        now,
-      });
-      if (!decision.ok) return decision;
-      const row = await getExecutionLiveness(db, workerId);
-      if (!row?.gracefulStopAt) return { ok: false, reason: 'not-stopped' };
-      await db.executionHostLiveness.update({
-        where: { workerId },
-        data: { gracefulStopAt: null },
-      });
-      coordinator.clearGracefulStop();
-      return { ok: true };
     },
     async run(startMs: number) {
       await reload();

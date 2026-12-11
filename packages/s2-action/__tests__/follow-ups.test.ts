@@ -140,6 +140,9 @@ describe('egress follow-ups', () => {
     expect(addressProblem('::ffff:cb00:713c', { prohibitedIps: ['203.0.113.60'] })).toBe(
       'prohibited-ip',
     );
+    expect(addressProblem('::ffff:0:203.0.113.60', { prohibitedIps: ['203.0.113.60'] })).toBe(
+      'prohibited-ip',
+    );
     let dialed = 0;
     const outcome = await forwardExact({
       bytes: Buffer.from('GET / HTTP/1.1\r\nhost: pinned.example\r\n\r\n'),
@@ -159,6 +162,10 @@ describe('egress follow-ups', () => {
   it('keeps hyphenated slugs and postal_code readable, and holds the new action words', () => {
     for (const url of [
       'https://example.com/add-on',
+      'https://example.com/add-ons-for-your-home',
+      'https://example.com/pay-rent-on-time',
+      'https://example.com/vote-for-best-cafe',
+      'https://example.com/events/rsvp-list',
       'https://example.com/how-to-book',
       'https://example.com/best-practices',
       'https://example.com/form?postal_code=94107',
@@ -213,6 +220,11 @@ describe('egress follow-ups', () => {
     );
     expect(scrubbed).not.toContain(secret);
     expect(scrubbed).toContain('94107');
+    const nested = redactDiagnostic('{"data":{"password":"SEKRET1"}}');
+    expect(nested).not.toContain('SEKRET1');
+    const listed = redactDiagnostic('{"items":[{"api_key":"SEKRET2"},{"note":"keep-me"}]}');
+    expect(listed).not.toContain('SEKRET2');
+    expect(listed).toContain('keep-me');
   });
 
   it('rejects method override, upgrade, duplicate content-length, and 1e308 at the bytes', () => {

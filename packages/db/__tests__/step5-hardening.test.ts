@@ -1,7 +1,7 @@
 /**
  * Durable spend SQL and the operation-key ledger on in-process Postgres.
  */
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,11 +19,10 @@ import {
   createEvidenceConsequentialPort,
 } from '@aicaa/rocket-core';
 
-import { gracefulResumePayload, signApproval } from '@aicaa/s2-action';
 import { reserveCoreSpend, SPEND_LIMITS_OFF } from '../src/core/agent1-repository.js';
 import { loadOperationEvidence } from '../src/core/consequential-ledger.js';
 import { createDurableExecutionCoordinator } from '../src/core/consequential-port.js';
-import { upsertExecutionLiveness } from '../src/core/execution-liveness.js';
+import { getExecutionLiveness, upsertExecutionLiveness } from '../src/core/execution-liveness.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import {
   preserveConsequentialOutcome,
@@ -689,19 +688,28 @@ describe('consequential ledger on Postgres', () => {
     }
   });
 
-  it('clears a graceful stop only for a verified owner signature', async () => {
+  it('does not clear graceful_stop_at from any coordinator path', async () => {
     const db = await createTestDatabase();
     try {
       const stamp = randomBytes(4).toString('hex');
-      const org = `orgresume${stamp}`;
+      const org = `orgkeep${stamp}`;
       const workerId = `host-${stamp}`;
+      const stoppedAt = new Date('2026-12-10T12:00:00.000Z');
       await upsertExecutionLiveness(db.prisma, {
         workerId,
-        recordedAt: new Date(),
-        gracefulStopAt: new Date(),
+        recordedAt: stoppedAt,
+        gracefulStopAt: stoppedAt,
         slotCount: 1,
         busySlots: 0,
         waitingTasks: 0,
+      });
+      await upsertExecutionLiveness(db.prisma, {
+        workerId,
+        recordedAt: new Date('2026-12-10T12:01:00.000Z'),
+        gracefulStopAt: null,
+        slotCount: 1,
+        busySlots: 0,
+        waitingTasks: 1,
       });
       const host = await createDurableExecutionCoordinator(db.prisma, org, {
         slots: 1,
@@ -715,38 +723,13 @@ describe('consequential ledger on Postgres', () => {
           turns: [{ action: null, signals: blankSignals() }],
         }).ok,
       ).toBe(false);
-      const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-      const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-      const payload = gracefulResumePayload(workerId, Date.now() + 60_000, 'ab'.repeat(16));
-      const forged = await host.resume({
-        payload,
-        signature: Buffer.from('forged'),
-        publicKeyPem,
-        now: Date.now(),
-      });
-      expect(forged.ok).toBe(false);
-      expect(
-        host.submit({
-          id: 'still-stopped',
-          capability: 'C1',
-          turns: [{ action: null, signals: blankSignals() }],
-        }).ok,
-      ).toBe(false);
-      const signed = await host.resume({
-        payload,
-        signature: signApproval(privateKeyPem, payload),
-        publicKeyPem,
-        now: Date.now(),
-      });
-      expect(signed).toEqual({ ok: true });
-      expect(
-        host.submit({
-          id: 'after',
-          capability: 'C1',
-          turns: [{ action: null, signals: blankSignals() }],
-        }).ok,
-      ).toBe(true);
+      await host.step(LIVENESS_STALE_MS + 1);
+      await host.stopEverything(20);
+      await host.kill();
+      await host.run(LIVENESS_STALE_MS + 2);
+      const row = await getExecutionLiveness(db.prisma, workerId);
+      expect(row?.gracefulStopAt?.toISOString()).toBe(stoppedAt.toISOString());
+      expect('resume' in host).toBe(false);
     } finally {
       await db.close();
     }

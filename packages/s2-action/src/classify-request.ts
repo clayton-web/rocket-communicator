@@ -56,13 +56,13 @@ const PREFIXED_TOKEN_KEYS = [...TOKEN_KEYS].filter((name) => name !== 'code' && 
 const PLAIN_FIELDS = new Set(['zip_code', 'postal_code', 'country_code', 'sort_key']);
 
 /**
- * Short words appear inside ordinary slugs (`add-on`, `how-to-book`).
- * A short verb still counts as the whole segment, and as the first token of an
- * action compound (`book-now`, `pay-now`, `add-item`). A slug particle such as
- * `on` does not make `add-on` an action.
+ * Short words appear inside ordinary slugs (`add-ons-for-your-home`, `pay-rent-on-time`).
+ * A short verb counts as the whole segment, or as a two-token action
+ * (`book-now`, `pay-now`, `add-item`). A longer slug that merely starts with
+ * one of these words stays read-only.
  */
 const SHORT_SIDE_EFFECTS = new Set(['add', 'pay', 'vote', 'book', 'rsvp']);
-const SLUG_PARTICLES = new Set(['on', 'off', 'up', 'of', 'the', 'and']);
+const ACTION_TAILS = new Set(['now', 'item']);
 
 const SIDE_EFFECT_TOKENS = new Set([
   'unsubscribe',
@@ -234,6 +234,13 @@ function redactStructuredSecrets(text: string): string {
       continue;
     }
     if (!isCredentialParam(pair.name)) {
+      const opener = text[pair.valueStart];
+      if (opener === '{' || opener === '[') {
+        out += text.slice(index, pair.valueStart);
+        out += redactStructuredSecrets(text.slice(pair.valueStart, pair.valueEnd));
+        index = pair.valueEnd;
+        continue;
+      }
       out += text.slice(index, pair.valueEnd);
       index = pair.valueEnd;
       continue;
@@ -256,6 +263,11 @@ function readStructuredPair(
   cursor += 1;
   while (text[cursor] === ' ' || text[cursor] === '\t') cursor += 1;
   const valueStart = cursor;
+  if (text[cursor] === '{' || text[cursor] === '[') {
+    const end = readBalanced(text, cursor);
+    if (end === null) return null;
+    return { name: name.name, valueStart, valueEnd: end };
+  }
   const quote = text[cursor];
   if (quote === '"' || quote === "'") {
     cursor += 1;
@@ -272,6 +284,40 @@ function readStructuredPair(
   while (cursor < text.length && !/[\s,}]/.test(text[cursor] ?? '')) cursor += 1;
   if (cursor === valueStart) return null;
   return { name: name.name, valueStart, valueEnd: cursor };
+}
+
+/** Matching brace or bracket, including ones inside quoted strings. */
+function readBalanced(text: string, start: number): number | null {
+  const open = text[start];
+  const close = open === '{' ? '}' : open === '[' ? ']' : null;
+  if (!close) return null;
+  let depth = 0;
+  let cursor = start;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === '"' || ch === "'") {
+      cursor += 1;
+      while (cursor < text.length) {
+        if (text[cursor] === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (text[cursor] === ch) {
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      continue;
+    }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return cursor + 1;
+    }
+    cursor += 1;
+  }
+  return null;
 }
 
 function readStructuredKey(text: string, start: number): { name: string; end: number } | null {
@@ -478,8 +524,10 @@ function effectOfTokens(tokens: readonly string[]): string | null {
     return 'confirm';
   }
   const head = tokens[0];
-  if (head && SHORT_SIDE_EFFECTS.has(head) && (whole || !SLUG_PARTICLES.has(tokens[1] ?? ''))) {
-    return 'side-effect-get';
+  if (head && SHORT_SIDE_EFFECTS.has(head)) {
+    if (whole || (tokens.length === 2 && ACTION_TAILS.has(tokens[1] ?? ''))) {
+      return 'side-effect-get';
+    }
   }
   if (
     tokens.some((token) => SIDE_EFFECT_TOKENS.has(token) && !SHORT_SIDE_EFFECTS.has(token)) ||

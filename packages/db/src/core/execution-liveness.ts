@@ -27,8 +27,17 @@ export interface ExecutionTaskRunInput {
   updatedAt: Date;
 }
 
-/** Upsert the single liveness row for a worker. A later pulse replaces the clock. */
+/**
+ * Upsert the single liveness row for a worker. A later pulse replaces the clock.
+ * A recorded graceful stop is kept. Nothing in this process sets it back to null.
+ * The owner clears `graceful_stop_at` with the SQL in docs/DEPLOYMENT.md.
+ */
 export async function upsertExecutionLiveness(db: DbClient, input: ExecutionLivenessInput) {
+  const existing = await db.executionHostLiveness.findUnique({
+    where: { workerId: input.workerId },
+    select: { gracefulStopAt: true },
+  });
+  const gracefulStopAt = existing?.gracefulStopAt ?? input.gracefulStopAt;
   return db.executionHostLiveness.upsert({
     where: { workerId: input.workerId },
     create: {
@@ -41,7 +50,7 @@ export async function upsertExecutionLiveness(db: DbClient, input: ExecutionLive
     },
     update: {
       recordedAt: input.recordedAt,
-      gracefulStopAt: input.gracefulStopAt,
+      gracefulStopAt,
       slotCount: input.slotCount,
       busySlots: input.busySlots,
       waitingTasks: input.waitingTasks,
