@@ -22,13 +22,16 @@ Live mode is not the default and requires `--worker-id` and `--org`. The process
 
 `stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it.
 
-Resuming after a stop takes both manual steps, and either clear requires a signed owner ruling. Delete the organization's stop row:
+Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`.
+
+1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
+2. Delete the organization's stop row:
 
 ```sql
 DELETE FROM execution_org_stop WHERE organization_id = '<organization>';
 ```
 
-And clear that worker's `graceful_stop_at`, the statement in `docs/DEPLOYMENT.md`:
+3. Clear that worker's `graceful_stop_at`:
 
 ```sql
 UPDATE execution_host_liveness
@@ -37,4 +40,6 @@ WHERE worker_id = '<worker-id>'
   AND graceful_stop_at IS NOT NULL;
 ```
 
-Starting again under a new worker id takes the place of the second statement. The organization stop row still has to be deleted.
+Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
+
+4. Start the worker.
