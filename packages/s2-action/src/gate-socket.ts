@@ -19,15 +19,16 @@ export function releaseEffect(slot: EffectSlot, allowed: boolean): boolean {
 export type QueuedRequest = ParsedRequest | 'too-large' | 'bad-framing';
 
 /**
- * Read requests off one connection. An empty buffer after a response is not
- * the end of the connection: Chromium can send the page's POST after the
- * form response has already been forwarded. Closing there drops that POST
- * and the browser reports Failed to fetch. Close only once the client has
- * finished sending and every buffered request has been answered.
+ * Read requests off one connection. Closing in the same turn as the response
+ * drops a POST Chromium has already written, and the browser reports Failed
+ * to fetch. The close waits until the next turn. Bytes that arrive before
+ * that, and every request already buffered, are answered first. The socket
+ * then closes, which is what a one-request probe waits for.
  */
 export function createRequestQueue(handlers: {
   onRequest: (request: QueuedRequest, done: () => void) => void;
   onClose: () => void;
+  schedule?: (run: () => void) => void;
 }): {
   push(chunk: Buffer): void;
   /** The client has half-closed. Remaining buffered requests are still answered. */
@@ -39,6 +40,20 @@ export function createRequestQueue(handlers: {
   let busy = false;
   let sealed = false;
   let clientEnded = false;
+  let generation = 0;
+  const schedule = handlers.schedule ?? setImmediate;
+  const armClose = (): void => {
+    const token = ++generation;
+    schedule(() => {
+      if (token !== generation || sealed || busy) return;
+      if (buffer.length > 0) {
+        pump();
+        return;
+      }
+      sealed = true;
+      handlers.onClose();
+    });
+  };
   const finish = (): void => {
     busy = false;
     if (sealed) return;
@@ -49,7 +64,9 @@ export function createRequestQueue(handlers: {
     if (clientEnded) {
       sealed = true;
       handlers.onClose();
+      return;
     }
+    armClose();
   };
   const pump = (): void => {
     if (busy || sealed) return;
@@ -62,11 +79,13 @@ export function createRequestQueue(handlers: {
   return {
     push(chunk: Buffer): void {
       if (sealed) return;
+      generation += 1;
       buffer = Buffer.concat([buffer, chunk]);
       pump();
     },
     clientEnded(): void {
       clientEnded = true;
+      generation += 1;
       if (!busy && buffer.length === 0 && !sealed) {
         sealed = true;
         handlers.onClose();
@@ -74,6 +93,7 @@ export function createRequestQueue(handlers: {
     },
     seal(): void {
       sealed = true;
+      generation += 1;
     },
   };
 }

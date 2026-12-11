@@ -31,6 +31,55 @@ describe('pipelined gate requests', () => {
     expect(next?.rest.length).toBe(0);
   });
 
+  it('closes on the next turn, after a request that was already queued', () => {
+    const seen: string[] = [];
+    let closed = false;
+    const pending: Array<() => void> = [];
+    const queue = createRequestQueue({
+      schedule: (run) => {
+        pending.push(run);
+      },
+      onRequest: (request, done) => {
+        if (request === 'too-large' || request === 'bad-framing') return;
+        seen.push(request.target);
+        done();
+      },
+      onClose: () => {
+        closed = true;
+      },
+    });
+    queue.push(
+      Buffer.from('GET /form HTTP/1.1\r\nHost: gate\r\nContent-Length: 0\r\n\r\n', 'latin1'),
+    );
+    expect(closed).toBe(false);
+    pending.shift()?.();
+    expect(closed).toBe(true);
+    closed = false;
+    const later = createRequestQueue({
+      schedule: (run) => {
+        pending.push(run);
+      },
+      onRequest: (request, done) => {
+        if (request === 'too-large' || request === 'bad-framing') return;
+        seen.push(request.target);
+        done();
+      },
+      onClose: () => {
+        closed = true;
+      },
+    });
+    later.push(
+      Buffer.from('GET /form HTTP/1.1\r\nHost: gate\r\nContent-Length: 0\r\n\r\n', 'latin1'),
+    );
+    later.push(
+      Buffer.from('POST /submit HTTP/1.1\r\nHost: gate\r\nContent-Length: 4\r\n\r\nbody', 'latin1'),
+    );
+    expect(seen).toEqual(['/form', '/form', '/submit']);
+    expect(closed).toBe(false);
+    while (pending.length > 0) pending.shift()?.();
+    expect(closed).toBe(true);
+  });
+
   it('answers a request that arrives after the previous response', () => {
     const seen: string[] = [];
     let closed = false;
