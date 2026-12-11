@@ -117,13 +117,14 @@ export function prohibitedLookupNames(): readonly string[] {
  */
 export async function loadProhibitedAddresses(
   resolve: (host: string) => Promise<string> = resolveOnce,
+  timeoutMs = 2_000,
 ): Promise<readonly string[]> {
   for (const name of prohibitedLookupNames()) {
     try {
-      const address = await resolve(name);
+      const address = await withTimeout(resolve(name), timeoutMs);
       if (address) prohibitedIpCache.add(address);
     } catch {
-      // The name is still denied. A lookup failure does not allow the IP.
+      // The name is still denied. A lookup failure or timeout does not allow the IP.
     }
   }
   return [...prohibitedIpCache];

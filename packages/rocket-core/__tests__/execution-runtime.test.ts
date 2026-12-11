@@ -459,7 +459,7 @@ describe('no-progress detection', () => {
       id: 'toggle',
       capability: 'R2',
       baseline: stable,
-      turns: ['A', 'B', 'A', 'B'].map((domText) => ({
+      turns: ['A', 'B', 'A', 'B', 'A'].map((domText) => ({
         action: { type: 'click', target: '#go', arguments: '' },
         signals: { ...stable, domText },
       })),
@@ -468,6 +468,28 @@ describe('no-progress detection', () => {
     expect(toggled.task('toggle')).toMatchObject({
       status: 'failed',
       stopReason: 'repeated_action',
+    });
+
+    const pages = createExecutionCoordinator({ slots: 1 });
+    pages.submit({
+      id: 'next',
+      capability: 'R2',
+      baseline: stable,
+      turns: [1, 2, 3, 4, 5].map((index) => ({
+        action: { type: 'click', target: '#next', arguments: '' },
+        signals: {
+          ...stable,
+          url: `https://public.example/page/${index}`,
+          domText: `page ${index}`,
+          extractedData: `row ${index}`,
+        },
+      })),
+    });
+    pages.run(0);
+    expect(pages.task('next')).toMatchObject({
+      status: 'completed',
+      stopReason: null,
+      actions: 5,
     });
 
     const stuck = createExecutionCoordinator({ slots: 1 });

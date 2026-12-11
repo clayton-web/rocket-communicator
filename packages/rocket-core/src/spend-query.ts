@@ -146,6 +146,14 @@ const MALFORMED_COST = `(
             OR cost_amount >= 'Infinity'::double precision
           )`;
 
+/** Sum in numeric so a pair of finite 1e308 rows becomes NULL instead of Infinity. */
+function overflowSafeSum(filter: string): string {
+  return `CASE
+      WHEN COALESCE(SUM(cost_amount::numeric) FILTER (WHERE ${filter}), 0) > 1e308::numeric THEN NULL
+      ELSE COALESCE(SUM(cost_amount::numeric) FILTER (WHERE ${filter}), 0)::float8
+    END`;
+}
+
 /**
  * One row of task, organization-month, and global-month totals from core_usage_record.
  * $1 is a JSON array of execution ids. $2 is the organization id.
@@ -168,24 +176,24 @@ export function durableSpendSql(): string {
             )
           )
       )::int AS malformed_count,
-      COALESCE(SUM(cost_amount) FILTER (
-        WHERE ${COUNTED_KIND}
+      ${overflowSafeSum(`
+          ${COUNTED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
-      ), 0)::float8 AS task_usd,
-      COALESCE(SUM(cost_amount) FILTER (
-        WHERE ${COUNTED_KIND}
+      `)} AS task_usd,
+      ${overflowSafeSum(`
+          ${COUNTED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND organization_id = $2
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
-      ), 0)::float8 AS organization_month_usd,
-      COALESCE(SUM(cost_amount) FILTER (
-        WHERE ${COUNTED_KIND}
+      `)} AS organization_month_usd,
+      ${overflowSafeSum(`
+          ${COUNTED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
-      ), 0)::float8 AS global_month_usd
+      `)} AS global_month_usd
     FROM core_usage_record
   `;
 }
@@ -194,7 +202,14 @@ export function durableSpendSql(): string {
 export function durableSpendByModelSql(): string {
   return `
     SELECT e.model_provider AS provider, e.model_id AS model,
-           COALESCE(SUM(u.cost_amount), 0)::float8 AS total
+           ${overflowSafeSum(`
+             u.kind = 'ai_cost_commitment'
+             AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+             AND u.cost_amount >= 0
+             AND u.cost_amount < 'Infinity'::double precision
+             AND u.recorded_at >= $1::timestamptz
+             AND u.recorded_at < $2::timestamptz
+           `)} AS total
     FROM core_usage_record AS u
     JOIN core_execution AS e ON e.id = u.execution_id
     WHERE u.kind = 'ai_cost_commitment'
@@ -211,7 +226,14 @@ export function durableSpendByModelSql(): string {
 export function durableSpendByCapabilitySql(): string {
   return `
     SELECT r.workflow_id AS capability,
-           COALESCE(SUM(u.cost_amount), 0)::float8 AS total
+           ${overflowSafeSum(`
+             u.kind = 'ai_cost_commitment'
+             AND u.commitment_state IN ('outstanding', 'settled', 'uncertain')
+             AND u.cost_amount >= 0
+             AND u.cost_amount < 'Infinity'::double precision
+             AND u.recorded_at >= $1::timestamptz
+             AND u.recorded_at < $2::timestamptz
+           `)} AS total
     FROM core_usage_record AS u
     JOIN core_execution AS e ON e.id = u.execution_id
     JOIN core_request AS r ON r.id = e.request_id

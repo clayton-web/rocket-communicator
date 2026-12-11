@@ -50,6 +50,12 @@ export function blankSignals(): ProgressSignals {
  * URL and extracted data are progress. A DOM string already seen is a toggle, not progress.
  * A new network response id alone is not progress: a click loop can mint one per click.
  */
+export function signalsShowProgress(previous: ProgressSignals, next: ProgressSignals): boolean {
+  const seen = new Set<string>();
+  if (previous.domText !== null) seen.add(previous.domText);
+  return evidenceChanged(previous, next, seen);
+}
+
 function evidenceChanged(
   previous: ProgressSignals,
   next: ProgressSignals,
@@ -105,7 +111,12 @@ export function progressDecision(
       }
       continue;
     }
-    if (changed) stall = 0;
+    if (changed) {
+      stall = 0;
+      repeats = 0;
+      lastAction = null;
+      continue;
+    }
     stall += 1;
     if (step.action && lastAction && sameAction(step.action, lastAction)) {
       repeats += 1;

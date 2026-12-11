@@ -37,7 +37,10 @@ export { ACTION_TTL_MS, isActionId } from './ids.js';
 export { CREDENTIAL_URL_CASES, type CredentialUrlCase } from './credential-url-fixtures.js';
 export {
   approvalPayload,
+  authorizeGracefulResume,
+  gracefulResumePayload,
   parseApprovalPayload,
+  signApproval,
   verifyApproval,
   type ApprovalClaims,
 } from './owner-crypto.js';

@@ -106,3 +106,31 @@ export function deliverToGate(bytes: Buffer, dial: GateDial, timeoutMs = 1_500):
 }
 
 export const LIVE_GATE_DIAL = { host: GATE_HOST, port: GATE_PORT } as const;
+
+const RENDER_HEADERS = new Set([
+  'content-type',
+  'content-encoding',
+  'content-language',
+  'content-disposition',
+]);
+
+/** Response bytes stay bytes. Only headers the page needs to render are kept. */
+export function liveResponse(buffer: Buffer): {
+  code: number;
+  headers: Record<string, string>;
+  body: Buffer;
+} {
+  const end = buffer.indexOf('\r\n\r\n');
+  const head = (end < 0 ? buffer : buffer.subarray(0, end)).toString('latin1');
+  const body = end < 0 ? Buffer.alloc(0) : buffer.subarray(end + 4);
+  const status = /^HTTP\/1\.[01] (\d{3})/.exec(head);
+  const headers: Record<string, string> = {};
+  for (const line of head.split('\r\n').slice(1)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    if (!RENDER_HEADERS.has(name)) continue;
+    headers[name] = line.slice(colon + 1).trim();
+  }
+  return { code: status?.[1] ? Number(status[1]) : 502, headers, body };
+}

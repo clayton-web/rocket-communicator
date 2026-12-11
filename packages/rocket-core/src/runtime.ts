@@ -381,6 +381,8 @@ export interface ExecutionCoordinator {
   ): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
   cancel(taskId: string): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
   stopEverything(nowMs: number): { readonly cancelled: readonly string[] };
+  /** Clears a graceful stop. Callers must verify an owner signature first. */
+  clearGracefulStop(): void;
   approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string };
   restart(taskId: string): { ok: true; taskId: string } | { ok: false; reason: string };
   kill(): void;
@@ -1047,6 +1049,10 @@ export function createExecutionCoordinator(
       gracefulStopAtMs = nowMs;
       pulse(nowMs);
       return { cancelled };
+    },
+    clearGracefulStop(): void {
+      gracefulStopAtMs = null;
+      stopped = false;
     },
     approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string } {
       const task = tasks.get(taskId);

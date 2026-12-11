@@ -155,6 +155,7 @@ export {
   REPEATED_ACTION_LIMIT,
   blankSignals,
   progressDecision,
+  signalsShowProgress,
   type ProgressAction,
   type ProgressSignals,
   type ProgressStep,

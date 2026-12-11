@@ -40,6 +40,8 @@ export function decimalContentLength(raw: string): number | null {
 
 const BYTE_REJECTED = new Set([
   'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
   'upgrade',
   'transfer-encoding',
   'authorization',
@@ -55,7 +57,7 @@ export function headerByteProblem(
     const colon = line.indexOf(':');
     if (colon < 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
-    if (BYTE_REJECTED.has(name)) return 'rejected-header';
+    if (name === '' || BYTE_REJECTED.has(name)) return 'rejected-header';
     if (name !== 'content-length') continue;
     lengths += 1;
     if (lengths > 1) return 'content-length';

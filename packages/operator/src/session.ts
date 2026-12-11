@@ -5,6 +5,7 @@ import {
   calculatedCostUsd,
   originAllowed,
   progressDecision,
+  signalsShowProgress,
   type ModelPrice,
   type ProgressAction,
   type ProgressSignals,
@@ -257,12 +258,11 @@ export function createOperator(options: OperatorOptions): Operator {
     const recorded = meaningful.length > 0 ? meaningful : [null];
     const previous = progressHistory.at(-1)?.signals ?? blankSignals();
     const snapshot = signals ?? previous;
-    recorded.forEach((action, index) => {
-      progressHistory.push({
-        action,
-        signals: index === recorded.length - 1 ? snapshot : previous,
-      });
-    });
+    if (signals !== undefined && signalsShowProgress(previous, snapshot)) {
+      progressHistory.push({ action: recorded[0] ?? null, signals: snapshot });
+    } else {
+      for (const action of recorded) progressHistory.push({ action, signals: previous });
+    }
     const decision = progressDecision(blankSignals(), progressHistory);
     if (!decision.stop) return null;
     stopReason = decision.reason;

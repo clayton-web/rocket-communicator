@@ -1,7 +1,7 @@
 /**
  * Durable spend SQL and the operation-key ledger on in-process Postgres.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,9 +19,11 @@ import {
   createEvidenceConsequentialPort,
 } from '@aicaa/rocket-core';
 
+import { gracefulResumePayload, signApproval } from '@aicaa/s2-action';
 import { reserveCoreSpend, SPEND_LIMITS_OFF } from '../src/core/agent1-repository.js';
 import { loadOperationEvidence } from '../src/core/consequential-ledger.js';
 import { createDurableExecutionCoordinator } from '../src/core/consequential-port.js';
+import { upsertExecutionLiveness } from '../src/core/execution-liveness.js';
 import { createCoreExecution, createCoreRequest } from '../src/core/core-repository.js';
 import {
   preserveConsequentialOutcome,
@@ -686,6 +688,69 @@ describe('consequential ledger on Postgres', () => {
       await db.close();
     }
   });
+
+  it('clears a graceful stop only for a verified owner signature', async () => {
+    const db = await createTestDatabase();
+    try {
+      const stamp = randomBytes(4).toString('hex');
+      const org = `orgresume${stamp}`;
+      const workerId = `host-${stamp}`;
+      await upsertExecutionLiveness(db.prisma, {
+        workerId,
+        recordedAt: new Date(),
+        gracefulStopAt: new Date(),
+        slotCount: 1,
+        busySlots: 0,
+        waitingTasks: 0,
+      });
+      const host = await createDurableExecutionCoordinator(db.prisma, org, {
+        slots: 1,
+        limits: SPEND_LIMITS_OFF,
+        workerId,
+      });
+      expect(
+        host.submit({
+          id: 'blocked',
+          capability: 'C1',
+          turns: [{ action: null, signals: blankSignals() }],
+        }).ok,
+      ).toBe(false);
+      const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+      const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+      const payload = gracefulResumePayload(workerId, Date.now() + 60_000, 'ab'.repeat(16));
+      const forged = await host.resume({
+        payload,
+        signature: Buffer.from('forged'),
+        publicKeyPem,
+        now: Date.now(),
+      });
+      expect(forged.ok).toBe(false);
+      expect(
+        host.submit({
+          id: 'still-stopped',
+          capability: 'C1',
+          turns: [{ action: null, signals: blankSignals() }],
+        }).ok,
+      ).toBe(false);
+      const signed = await host.resume({
+        payload,
+        signature: signApproval(privateKeyPem, payload),
+        publicKeyPem,
+        now: Date.now(),
+      });
+      expect(signed).toEqual({ ok: true });
+      expect(
+        host.submit({
+          id: 'after',
+          capability: 'C1',
+          turns: [{ action: null, signals: blankSignals() }],
+        }).ok,
+      ).toBe(true);
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 describe('usage cost constraint', () => {
@@ -846,6 +911,21 @@ describe('usage cost constraint', () => {
         month.end.toISOString(),
       ]);
       expect(parseDurableSpendRow(owner.rows[0])).toEqual({ ok: false, reason: 'malformed' });
+      await client.exec(`
+        INSERT INTO core_usage_record (
+          id, execution_id, organization_id, kind, unit, cost_amount, measurement_class,
+          commitment_state, recorded_at
+        ) VALUES
+          ('cu_hi1', 'ex_hi', 'org_hi', 'ai_cost_commitment', 'usd', 1e308, 'estimated', 'outstanding', '${at}'),
+          ('cu_hi2', 'ex_hi2', 'org_hi', 'ai_cost_commitment', 'usd', 1e308, 'estimated', 'outstanding', '${at}')
+      `);
+      const overflow = await client.query(durableSpendSql(), [
+        JSON.stringify(['ex_hi', 'ex_hi2']),
+        'org_hi',
+        month.start.toISOString(),
+        month.end.toISOString(),
+      ]);
+      expect(parseDurableSpendRow(overflow.rows[0])).toEqual({ ok: false, reason: 'malformed' });
     } finally {
       await client.close();
     }

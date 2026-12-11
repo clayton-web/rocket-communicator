@@ -64,7 +64,29 @@ describe('operator no-progress signals', () => {
       }
     }
     expect(stopped).toBe(true);
-    expect(loop.browser.performed).toHaveLength(3);
+    expect(loop.browser.performed).toHaveLength(4);
+
+    const batch = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
+    const three = {
+      output: [0, 1, 2].map((index) => ({
+        type: 'computer_call',
+        call_id: `call_${index}`,
+        status: 'completed',
+        pending_safety_checks: [],
+        actions: [{ type: 'click', button: 'left', x: 10, y: 15 }],
+      })),
+      usage: { input_tokens: 1, output_tokens: 1 },
+    };
+    const moved = await batch.operator.step({
+      response: three,
+      signals: { ...page, url: 'https://fixture.test/page/2', domText: 'next page' },
+    });
+    expect(moved.ok).toBe(true);
+    expect(batch.browser.performed).toHaveLength(3);
+    const flat = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
+    expect((await flat.operator.step({ response: click(), signals: page })).ok).toBe(true);
+    const stalled = await flat.operator.step({ response: three, signals: page });
+    expect(stalled).toMatchObject({ ok: false, reason: 'repeated_action' });
     const again = await loop.operator.step({ response: click(), signals: page });
     expect(again).toMatchObject({ ok: false, reason: 'stopped' });
   });

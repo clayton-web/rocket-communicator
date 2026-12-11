@@ -32,6 +32,7 @@ import {
   tryParseRequest,
   type ParsedRequest,
 } from './http-message.js';
+import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
 
@@ -135,8 +136,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     return;
   }
   const wire = bridgeHeaders(request.headers);
-  const method = request.method.toUpperCase();
-  const initiator = method === 'GET' || method === 'HEAD' ? 'navigation' : 'unknown';
+  const initiator = takeLiveInitiator(runDir, request.method, request.target, request.body);
   const classified = classifyRequest({
     method: request.method,
     url: request.target,
@@ -240,13 +240,6 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         ticketId,
         runId,
         timeoutMs: 2_000,
-        ...(process.env.S2_PROHIBITED_DNS === 'off'
-          ? {
-              resolve: async () => {
-                throw new Error('fixture');
-              },
-            }
-          : {}),
       });
   void pending.then(
     (result) => {

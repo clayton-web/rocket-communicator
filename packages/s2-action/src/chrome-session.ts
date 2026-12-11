@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { GATE_HOST, GATE_ORIGIN } from './ids.js';
-import { deliverToGate, handleBrowserRoute, LIVE_GATE_DIAL } from './live-browser.js';
+import { deliverToGate, handleBrowserRoute, LIVE_GATE_DIAL, liveResponse } from './live-browser.js';
+import { initiatorFromDriver, writeLiveInitiator } from './live-initiator.js';
+import type { RequestInitiator } from './classify-request.js';
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -77,6 +79,7 @@ interface PwRequest {
   headers(): Record<string, string>;
   postDataBuffer(): Buffer | null;
   resourceType(): string;
+  isNavigationRequest?(): boolean;
 }
 
 interface PwRoute {
@@ -88,7 +91,12 @@ interface PwRoute {
     headers?: Record<string, string>;
     postData?: Buffer;
   }): Promise<void>;
-  fulfill(options: { status: number; contentType: string; body: string }): Promise<void>;
+  fulfill(options: {
+    status: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+    body: string | Buffer;
+  }): Promise<void>;
 }
 
 interface PwResponse {
@@ -229,6 +237,7 @@ export class ChromeSession {
   private readonly context: PwContext;
   private readonly page: PwPage;
   private readonly runDir: string;
+  private driverInitiator: RequestInitiator | null = null;
 
   private constructor(runDir: string, browser: PwBrowser, context: PwContext, page: PwPage) {
     this.runDir = runDir;
@@ -275,7 +284,7 @@ export class ChromeSession {
     });
     const context = await browser.newContext({
       ignoreHTTPSErrors: false,
-      serviceWorkers: 'allow',
+      serviceWorkers: 'block',
     });
     const session = new ChromeSession(runDir, browser, context, await context.newPage());
     await context.route('**/*', (route) => session.onRoute(route));
@@ -495,19 +504,28 @@ export class ChromeSession {
       }
       if (live.action === 'bridge') {
         try {
+          const body = request.postDataBuffer() ?? Buffer.alloc(0);
+          const initiator = initiatorFromDriver({
+            recorded: this.driverInitiator,
+            isNavigationRequest: request.isNavigationRequest?.() === true,
+            resourceType: request.resourceType(),
+          });
+          if (initiator !== 'unknown' && initiator !== 'service-worker') {
+            writeLiveInitiator(this.runDir, request.method(), request.url(), body, initiator);
+          }
           const response = await deliverToGate(live.bytes, {
             ...LIVE_GATE_DIAL,
             ca: readFileSync(path.join(this.runDir, 'certs', 'ca.pem')),
             servername: 'fixture',
           });
-          const status = liveStatus(response);
+          const status = liveResponse(response);
           if (status.code < 200 || status.code >= 300) {
             await route.abort('blockedbyclient');
             return;
           }
           await route.fulfill({
             status: status.code,
-            contentType: status.contentType,
+            headers: status.headers,
             body: status.body,
           });
         } catch {
@@ -607,20 +625,6 @@ export class ChromeSession {
       postData: spec.method === 'GET' || spec.method === 'CONNECT' ? undefined : spec.body,
     });
   }
-}
-
-function liveStatus(buffer: Buffer): { code: number; contentType: string; body: string } {
-  const text = buffer.toString('latin1');
-  const end = text.indexOf('\r\n\r\n');
-  const head = end < 0 ? text : text.slice(0, end);
-  const body = end < 0 ? '' : text.slice(end + 4);
-  const status = /^HTTP\/1\.[01] (\d{3})/.exec(head);
-  const type = /^content-type:\s*(.+)$/im.exec(head);
-  return {
-    code: status ? Number(status[1]) : 502,
-    contentType: type?.[1]?.trim() || 'text/plain',
-    body,
-  };
 }
 
 function isObservation(pathname: string): boolean {

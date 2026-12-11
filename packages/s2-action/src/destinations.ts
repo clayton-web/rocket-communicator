@@ -39,8 +39,14 @@ export function normalizeIp(value: string): { ip: string; family: 'ipv4' | 'ipv6
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/g, '');
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
-  if (mapped?.[1]) bare = mapped[1];
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
+  if (dotted?.[1]) bare = dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bare);
+  if (hex?.[1] && hex[2]) {
+    const high = Number.parseInt(hex[1], 16);
+    const low = Number.parseInt(hex[2], 16);
+    bare = `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+  }
   const family = isIP(bare);
   if (family === 4) return { ip: bare, family: 'ipv4' };
   if (family === 6) return { ip: bare, family: 'ipv6' };

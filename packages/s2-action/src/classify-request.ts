@@ -43,6 +43,9 @@ export const TOKEN_QUERY_KEYS = [
   'auth',
   'csrf',
   'nonce',
+  'authorization',
+  'wpnonce',
+  '_wpnonce',
 ] as const;
 
 const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => normalizeCredentialName(name)));
@@ -50,14 +53,16 @@ const TOKEN_KEYS = new Set<string>(TOKEN_QUERY_KEYS.map((name) => normalizeCrede
 /** `code` and `sig` stay exact so `zip_code` and `postal_code` stay address fields. */
 const PREFIXED_TOKEN_KEYS = [...TOKEN_KEYS].filter((name) => name !== 'code' && name !== 'sig');
 
-const ADDRESS_FIELDS = new Set(['zip_code', 'postal_code']);
+const PLAIN_FIELDS = new Set(['zip_code', 'postal_code', 'country_code', 'sort_key']);
 
 /**
- * Short words appear inside ordinary hyphenated slugs (`add-on`, `how-to-book`).
- * They count only when the whole segment or query value is that word.
- * Longer action words still count as their own hyphen piece.
+ * Short words appear inside ordinary slugs (`add-on`, `how-to-book`).
+ * A short verb still counts as the whole segment, and as the first token of an
+ * action compound (`book-now`, `pay-now`, `add-item`). A slug particle such as
+ * `on` does not make `add-on` an action.
  */
 const SHORT_SIDE_EFFECTS = new Set(['add', 'pay', 'vote', 'book', 'rsvp']);
+const SLUG_PARTICLES = new Set(['on', 'off', 'up', 'of', 'the', 'and']);
 
 const SIDE_EFFECT_TOKENS = new Set([
   'unsubscribe',
@@ -219,13 +224,77 @@ export function redactDiagnostic(text: string): string {
 
 /** JSON object values and quoted forms whose key is a credential name. */
 function redactStructuredSecrets(text: string): string {
-  return text.replace(
-    /(["'])([^"'\\]+)\1(\s*:\s*)(["'])([^"'\\]*)\4/g,
-    (full, quote: string, name: string, sep: string, valueQuote: string) =>
-      isCredentialParam(name)
-        ? `${quote}${name}${quote}${sep}${valueQuote}${REDACTED}${valueQuote}`
-        : full,
-  );
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    const pair = readStructuredPair(text, index);
+    if (!pair) {
+      out += text[index] ?? '';
+      index += 1;
+      continue;
+    }
+    if (!isCredentialParam(pair.name)) {
+      out += text.slice(index, pair.valueEnd);
+      index = pair.valueEnd;
+      continue;
+    }
+    out += `${text.slice(index, pair.valueStart)}${REDACTED}`;
+    index = pair.valueEnd;
+  }
+  return out;
+}
+
+function readStructuredPair(
+  text: string,
+  start: number,
+): { name: string; valueStart: number; valueEnd: number } | null {
+  const name = readStructuredKey(text, start);
+  if (!name) return null;
+  let cursor = name.end;
+  while (text[cursor] === ' ' || text[cursor] === '\t') cursor += 1;
+  if (text[cursor] !== ':') return null;
+  cursor += 1;
+  while (text[cursor] === ' ' || text[cursor] === '\t') cursor += 1;
+  const valueStart = cursor;
+  const quote = text[cursor];
+  if (quote === '"' || quote === "'") {
+    cursor += 1;
+    while (cursor < text.length) {
+      if (text[cursor] === '\\') {
+        cursor += 2;
+        continue;
+      }
+      if (text[cursor] === quote) return { name: name.name, valueStart, valueEnd: cursor + 1 };
+      cursor += 1;
+    }
+    return null;
+  }
+  while (cursor < text.length && !/[\s,}]/.test(text[cursor] ?? '')) cursor += 1;
+  if (cursor === valueStart) return null;
+  return { name: name.name, valueStart, valueEnd: cursor };
+}
+
+function readStructuredKey(text: string, start: number): { name: string; end: number } | null {
+  const quote = text[start];
+  if (quote === '"' || quote === "'") {
+    let cursor = start + 1;
+    let name = '';
+    while (cursor < text.length) {
+      if (text[cursor] === '\\') {
+        name += text[cursor + 1] ?? '';
+        cursor += 2;
+        continue;
+      }
+      if (text[cursor] === quote) return { name, end: cursor + 1 };
+      name += text[cursor] ?? '';
+      cursor += 1;
+    }
+    return null;
+  }
+  if (!/[A-Za-z_]/.test(quote ?? '')) return null;
+  let cursor = start + 1;
+  while (cursor < text.length && /[\w-]/.test(text[cursor] ?? '')) cursor += 1;
+  return { name: text.slice(start, cursor), end: cursor };
 }
 
 function redactUrlText(raw: string): string {
@@ -287,7 +356,9 @@ export function serviceWorkerRequest(headers: { get(name: string): string | unde
 /** Decode before lowercasing. A superset of the owner writer's credential names. */
 export function isCredentialParam(name: string): boolean {
   const normalized = normalizeCredentialName(name);
-  if (ADDRESS_FIELDS.has(normalized)) return false;
+  if (PLAIN_FIELDS.has(normalized)) return false;
+  const collapsed = normalized.replace(/_/g, '');
+  if (collapsed === 'phpsessid' || collapsed === 'wpnonce') return true;
   if (TOKEN_KEYS.has(normalized) || normalized === 'key' || normalized === 'signature') return true;
   if (
     normalized.endsWith('_signature') ||
@@ -407,7 +478,9 @@ function effectOfTokens(tokens: readonly string[]): string | null {
     return 'confirm';
   }
   const head = tokens[0];
-  if (whole && head && SHORT_SIDE_EFFECTS.has(head)) return 'side-effect-get';
+  if (head && SHORT_SIDE_EFFECTS.has(head) && (whole || !SLUG_PARTICLES.has(tokens[1] ?? ''))) {
+    return 'side-effect-get';
+  }
   if (
     tokens.some((token) => SIDE_EFFECT_TOKENS.has(token) && !SHORT_SIDE_EFFECTS.has(token)) ||
     (whole && SIDE_EFFECT_TOKENS.has(collapsed) && !SHORT_SIDE_EFFECTS.has(collapsed))

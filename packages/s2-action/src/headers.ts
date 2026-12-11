@@ -7,6 +7,8 @@ export const REJECTED_HEADERS = [
   'authorization',
   'proxy-authorization',
   'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
 ] as const;
 
 export const FORWARDED_HEADERS = ['host', 'content-type', 'content-length', 'cookie'] as const;
