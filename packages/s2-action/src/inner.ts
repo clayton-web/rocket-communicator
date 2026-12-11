@@ -605,7 +605,10 @@ function setup(): void {
         path.join(distDir, script),
         runDir,
       ],
-      { stdio: ['ignore', 'ignore', openSync(path.join(runDir, `${script}.err`), 'w')] },
+      {
+        stdio: ['ignore', 'ignore', openSync(path.join(runDir, `${script}.err`), 'w')],
+        env: { ...process.env, S2_PROHIBITED_DNS: 'off' },
+      },
     );
     children.push(child);
   }

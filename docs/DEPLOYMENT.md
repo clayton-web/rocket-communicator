@@ -417,6 +417,19 @@ The endpoint has two independently gated phases: a **capture** phase observing c
 
 **Nothing schedules the capture phase.** The sweep is invoked by this endpoint and by nothing else, and no cron job invokes this endpoint. **Do not describe capability expiry as scheduled.** With capture absent, expiry is observed only when a Recipient presents a lapsed link.
 
+### Execution host graceful stop
+
+`stopEverything` records `execution_host_liveness.graceful_stop_at`. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. The owner clears one worker by hand, in `psql` or the SQL editor, after confirming the worker id:
+
+```sql
+UPDATE execution_host_liveness
+SET graceful_stop_at = NULL
+WHERE worker_id = '<worker-id>'
+  AND graceful_stop_at IS NOT NULL;
+```
+
+A new worker process loads the column. Until this statement runs, that worker refuses tasks.
+
 ## Enablement staging
 
 Enablement is staged by flag, and each stage needs its own authorization. **Every stage presupposes that the code is deployed against the full migration set.**

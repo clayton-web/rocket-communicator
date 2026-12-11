@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { S2_BUDGET } from '@aicaa/s2-action';
 import { createOperator } from '../src/index.js';
 import { scriptedBrowser, signPrepared, startSession } from './support.js';
@@ -22,11 +23,16 @@ const CONFIGURED = { taskLimitUsd: 0.5, monthLimitUsd: 50 };
 
 describe('spend controls', () => {
   it('leaves dollar limits off unless a test configures them', () => {
-    const open = startSession('openai', scriptedBrowser(), {
-      taskUsd: 25,
-      organizationMonthUsd: 80,
-      globalMonthUsd: 80,
-    });
+    const open = startSession(
+      'openai',
+      scriptedBrowser(),
+      {
+        taskUsd: 25,
+        organizationMonthUsd: 80,
+        globalMonthUsd: 80,
+      },
+      SPEND_LIMITS_OFF,
+    );
     expect(open.operator.usage().ok).toBe(true);
     const atCap = startSession(
       'openai',
@@ -79,11 +85,16 @@ describe('spend controls', () => {
         publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n',
       }),
     ).toEqual({ ok: false, reason: 'organization_month' });
-    const unset = startSession('openai', scriptedBrowser(), {
-      taskUsd: 0.51,
-      organizationMonthUsd: 50.01,
-      globalMonthUsd: 0,
-    });
+    const unset = startSession(
+      'openai',
+      scriptedBrowser(),
+      {
+        taskUsd: 0.51,
+        organizationMonthUsd: 50.01,
+        globalMonthUsd: 0,
+      },
+      SPEND_LIMITS_OFF,
+    );
     expect(unset.operator.usage().ok).toBe(true);
   });
 
@@ -100,7 +111,7 @@ describe('spend controls', () => {
     );
     const ok = await under.operator.step({ response: shot({ input_tokens: 0, output_tokens: 0 }) });
     expect(ok).toMatchObject({ ok: true, disposition: 'read_only' });
-    const billed = startSession('openai');
+    const billed = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const refused = await billed.operator.step({
       response: shot({ input_tokens: 10, output_tokens: 2 }, 0.2),
     });
@@ -115,7 +126,7 @@ describe('spend controls', () => {
   });
 
   it('stops at the step ceiling and the duration ceiling without a further action', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     for (let index = 0; index < S2_BUDGET.maxSteps; index += 1) {
       const result = await session.operator.step({
         response: shot({ input_tokens: 0, output_tokens: 0 }),
@@ -129,7 +140,7 @@ describe('spend controls', () => {
     expect(session.browser.performed).toHaveLength(S2_BUDGET.maxSteps);
     expect(session.browser.dispatched).toEqual([]);
 
-    const slow = startSession('gemini');
+    const slow = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     slow.advance(S2_BUDGET.maxDurationMs + 1);
     const timed = await slow.operator.step({
       response: {
@@ -142,7 +153,7 @@ describe('spend controls', () => {
   });
 
   it('records a large token count instead of enforcing a token ceiling', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const result = await session.operator.step({
       response: shot({
         input_tokens: 5_000_000,
@@ -161,7 +172,7 @@ describe('spend controls', () => {
   });
 
   it('does not count owner-approval wait toward the active-execution backstop', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     session.advance(S2_BUDGET.maxDurationMs - 1_000);
     const waiting = await session.operator.step({
       response: {

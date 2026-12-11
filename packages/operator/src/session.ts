@@ -5,6 +5,7 @@ import {
   calculatedCostUsd,
   originAllowed,
   progressDecision,
+  signalsShowProgress,
   type ModelPrice,
   type ProgressAction,
   type ProgressSignals,
@@ -248,13 +249,20 @@ export function createOperator(options: OperatorOptions): Operator {
 
   const noteProgress = (
     actions: readonly ComputerAction[],
-    signals: ProgressSignals,
+    signals: ProgressSignals | undefined,
   ): string | null => {
     const meaningful = actions
       .map(progressAction)
       .filter((item): item is ProgressAction => item !== null);
+    if (meaningful.length === 0 && signals === undefined) return null;
     const recorded = meaningful.length > 0 ? meaningful : [null];
-    for (const action of recorded) progressHistory.push({ action, signals });
+    const previous = progressHistory.at(-1)?.signals ?? blankSignals();
+    const snapshot = signals ?? previous;
+    if (signals !== undefined && signalsShowProgress(previous, snapshot)) {
+      progressHistory.push({ action: recorded[0] ?? null, signals: snapshot });
+    } else {
+      for (const action of recorded) progressHistory.push({ action, signals: previous });
+    }
     const decision = progressDecision(blankSignals(), progressHistory);
     if (!decision.stop) return null;
     stopReason = decision.reason;
@@ -453,10 +461,8 @@ export function createOperator(options: OperatorOptions): Operator {
         }
         note(action.kind, 'read_only');
       }
-      if ('signals' in input && input.signals) {
-        const stalled = noteProgress(parsed.actions, input.signals);
-        if (stalled) return refused(stalled);
-      }
+      const stalled = noteProgress(parsed.actions, 'signals' in input ? input.signals : undefined);
+      if (stalled) return refused(stalled);
       return { ok: true, disposition: 'read_only', steps };
     },
 

@@ -141,8 +141,10 @@ export {
 export {
   GPT_62_SOL_PRICING,
   NANO_PER_USD,
+  catalogPrice,
   nanoToUsd,
   priceGpt62Sol,
+  priceUsage,
   usdToNano,
   type PricedUsage,
   type TokenUsage as PricedTokenUsage,
@@ -153,6 +155,7 @@ export {
   REPEATED_ACTION_LIMIT,
   blankSignals,
   progressDecision,
+  signalsShowProgress,
   type ProgressAction,
   type ProgressSignals,
   type ProgressStep,

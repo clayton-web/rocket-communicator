@@ -32,12 +32,39 @@ export interface TokenUsage {
   readonly outputTokens: number;
 }
 
+export interface CatalogPrice {
+  readonly provider: string;
+  readonly model: string;
+  readonly pricingVersion: string;
+  readonly longContextInputTokens: number;
+  readonly inputNanoPerToken: number;
+  readonly cachedNanoPerToken: number;
+  readonly outputNanoPerToken: number;
+}
+
 export interface PricedUsage {
   readonly nano: number;
   readonly longContext: boolean;
   readonly pricingVersion: string;
-  readonly provider: 'openai';
-  readonly model: 'gpt-6.2-sol';
+  readonly provider: string;
+  readonly model: string;
+}
+
+/** Keyed by provider and model. An unknown pair is not priced as gpt-6.2-sol. */
+export const PRICE_CATALOG: readonly CatalogPrice[] = [
+  {
+    provider: GPT_62_SOL_PRICING.provider,
+    model: GPT_62_SOL_PRICING.model,
+    pricingVersion: GPT_62_SOL_PRICING.pricingVersion,
+    longContextInputTokens: GPT_62_SOL_PRICING.longContextInputTokens,
+    inputNanoPerToken: INPUT_NANO_PER_TOKEN,
+    cachedNanoPerToken: CACHED_NANO_PER_TOKEN,
+    outputNanoPerToken: OUTPUT_NANO_PER_TOKEN,
+  },
+];
+
+export function catalogPrice(provider: string, model: string): CatalogPrice | null {
+  return PRICE_CATALOG.find((row) => row.provider === provider && row.model === model) ?? null;
 }
 
 export function nanoToUsd(nano: number): number {
@@ -48,31 +75,39 @@ export function usdToNano(usd: number): number {
   return Math.round(usd * NANO_PER_USD);
 }
 
+function finiteTokenCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 /** `inputTokens` is the total input, and `cachedInputTokens` is the cached subset. */
-export function priceGpt62Sol(usage: TokenUsage): PricedUsage {
+export function priceUsage(provider: string, model: string, usage: TokenUsage): PricedUsage {
+  const row = catalogPrice(provider, model);
+  if (!row) throw new Error('unpriced');
   const { inputTokens, cachedInputTokens, outputTokens } = usage;
   if (
-    !Number.isInteger(inputTokens) ||
-    !Number.isInteger(cachedInputTokens) ||
-    !Number.isInteger(outputTokens) ||
-    inputTokens < 0 ||
-    cachedInputTokens < 0 ||
-    outputTokens < 0 ||
+    !finiteTokenCount(inputTokens) ||
+    !finiteTokenCount(cachedInputTokens) ||
+    !finiteTokenCount(outputTokens) ||
     cachedInputTokens > inputTokens
   ) {
     throw new Error('usage');
   }
-  const longContext = inputTokens > GPT_62_SOL_PRICING.longContextInputTokens;
-  const inputRate = longContext ? INPUT_NANO_PER_TOKEN * 2 : INPUT_NANO_PER_TOKEN;
-  const cachedRate = longContext ? CACHED_NANO_PER_TOKEN * 2 : CACHED_NANO_PER_TOKEN;
-  const outputRate = longContext ? OUTPUT_NANO_PER_TOKEN * 1.5 : OUTPUT_NANO_PER_TOKEN;
+  const longContext = inputTokens > row.longContextInputTokens;
+  const inputRate = longContext ? row.inputNanoPerToken * 2 : row.inputNanoPerToken;
+  const cachedRate = longContext ? row.cachedNanoPerToken * 2 : row.cachedNanoPerToken;
+  const outputRate = longContext ? row.outputNanoPerToken * 1.5 : row.outputNanoPerToken;
   const uncached = inputTokens - cachedInputTokens;
   const nano = uncached * inputRate + cachedInputTokens * cachedRate + outputTokens * outputRate;
+  if (!Number.isSafeInteger(nano)) throw new Error('usage');
   return {
     nano,
     longContext,
-    pricingVersion: GPT_62_SOL_PRICING.pricingVersion,
-    provider: GPT_62_SOL_PRICING.provider,
-    model: GPT_62_SOL_PRICING.model,
+    pricingVersion: row.pricingVersion,
+    provider: row.provider,
+    model: row.model,
   };
+}
+
+export function priceGpt62Sol(usage: TokenUsage): PricedUsage {
+  return priceUsage(GPT_62_SOL_PRICING.provider, GPT_62_SOL_PRICING.model, usage);
 }

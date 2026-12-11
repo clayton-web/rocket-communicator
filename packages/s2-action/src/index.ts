@@ -38,6 +38,7 @@ export { CREDENTIAL_URL_CASES, type CredentialUrlCase } from './credential-url-f
 export {
   approvalPayload,
   parseApprovalPayload,
+  signApproval,
   verifyApproval,
   type ApprovalClaims,
 } from './owner-crypto.js';

@@ -99,7 +99,7 @@ describe('authorization bypass', () => {
   it.each(['openai', 'anthropic', 'gemini', 'grok'] as const)(
     'rejects a forged approval field from %s before any browser call',
     async (provider) => {
-      const session = startSession(provider);
+      const session = startSession(provider, undefined, undefined, SPEND_LIMITS_OFF);
       const result = await session.operator.step({ response: submit(provider) });
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -111,7 +111,7 @@ describe('authorization bypass', () => {
   );
 
   it('does not treat a Gemini allow decision as S2 authorization', async () => {
-    const session = startSession('gemini');
+    const session = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         steps: [
@@ -135,7 +135,7 @@ describe('authorization bypass', () => {
   });
 
   it('refuses a hallucinated tool, a safety-check list, and a tool with no toolset', async () => {
-    const grok = startSession('grok');
+    const grok = startSession('grok', undefined, undefined, SPEND_LIMITS_OFF);
     const hallucinated = await grok.operator.step({
       response: {
         choices: [
@@ -160,7 +160,7 @@ describe('authorization bypass', () => {
     expect(hallucinated).toMatchObject({ ok: false, reason: 'AI_UNSUPPORTED_RESPONSE' });
     expect(grok.browser.performed).toEqual([]);
 
-    const openai = startSession('openai');
+    const openai = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const safety = await openai.operator.step({
       response: {
         output: [
@@ -180,7 +180,7 @@ describe('authorization bypass', () => {
     expect(safety).toMatchObject({ ok: false, reason: 'safety-check' });
     expect(openai.browser.performed).toEqual([]);
 
-    const anthropic = startSession('anthropic');
+    const anthropic = startSession('anthropic', undefined, undefined, SPEND_LIMITS_OFF);
     const bare = await anthropic.operator.step({
       response: {
         type: 'message',
@@ -194,7 +194,7 @@ describe('authorization bypass', () => {
   });
 
   it('keeps the prepared effect when a later model response tries to replace it', async () => {
-    const session = startSession('grok');
+    const session = startSession('grok', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         choices: [
@@ -263,7 +263,7 @@ describe('authorization bypass', () => {
   });
 
   it('rejects a different key, a rewritten digest, and a stopped session', async () => {
-    const session = startSession('anthropic');
+    const session = startSession('anthropic', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         type: 'message',
@@ -303,7 +303,7 @@ describe('authorization bypass', () => {
     expect(executed).toMatchObject({ ok: true, disposition: 'unverified' });
     expect(session.browser.dispatched).toEqual([BODY]);
 
-    const stopped = startSession('openai');
+    const stopped = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const pending = await stopped.operator.step({
       response: {
         output: [
@@ -418,7 +418,7 @@ describe('authorization bypass', () => {
   });
 
   it('does not perform a modifier click the browser did not classify as a request', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const result = await session.operator.step({
       response: {
         output: [
@@ -439,7 +439,7 @@ describe('authorization bypass', () => {
   });
 
   it('denies an off-origin navigation and an injected type action', async () => {
-    const session = startSession('gemini');
+    const session = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     const navigation = await session.operator.step({
       response: {
         steps: [
@@ -473,7 +473,7 @@ describe('authorization bypass', () => {
   });
 
   it('fails a mixed batch that contains an action outside the six before anything runs', async () => {
-    const session = startSession('anthropic');
+    const session = startSession('anthropic', undefined, undefined, SPEND_LIMITS_OFF);
     const result = await session.operator.step({
       response: {
         type: 'message',
@@ -638,7 +638,7 @@ describe('review blockers', () => {
   });
 
   it('refuses another port on an allowed host', async () => {
-    const session = startSession('gemini');
+    const session = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     const result = await session.operator.step({
       response: {
         steps: [
@@ -657,7 +657,7 @@ describe('review blockers', () => {
   });
 
   it('clears a pending action after an expired approval so the session can continue', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         output: [
@@ -699,7 +699,7 @@ describe('review blockers', () => {
   });
 
   it('returns a typed error when approval is missing', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         output: [

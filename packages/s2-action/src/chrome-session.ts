@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { GATE_HOST, GATE_ORIGIN } from './ids.js';
+import { deliverToGate, handleBrowserRoute, LIVE_GATE_DIAL, liveResponse } from './live-browser.js';
+import { initiatorFromDriver, writeLiveInitiator } from './live-initiator.js';
+import type { RequestInitiator } from './classify-request.js';
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -76,6 +79,7 @@ interface PwRequest {
   headers(): Record<string, string>;
   postDataBuffer(): Buffer | null;
   resourceType(): string;
+  isNavigationRequest?(): boolean;
 }
 
 interface PwRoute {
@@ -87,7 +91,12 @@ interface PwRoute {
     headers?: Record<string, string>;
     postData?: Buffer;
   }): Promise<void>;
-  fulfill(options: { status: number; contentType: string; body: string }): Promise<void>;
+  fulfill(options: {
+    status: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+    body: string | Buffer;
+  }): Promise<void>;
 }
 
 interface PwResponse {
@@ -228,6 +237,7 @@ export class ChromeSession {
   private readonly context: PwContext;
   private readonly page: PwPage;
   private readonly runDir: string;
+  private driverInitiator: RequestInitiator | null = null;
 
   private constructor(runDir: string, browser: PwBrowser, context: PwContext, page: PwPage) {
     this.runDir = runDir;
@@ -274,7 +284,7 @@ export class ChromeSession {
     });
     const context = await browser.newContext({
       ignoreHTTPSErrors: false,
-      serviceWorkers: 'allow',
+      serviceWorkers: 'block',
     });
     const session = new ChromeSession(runDir, browser, context, await context.newPage());
     await context.route('**/*', (route) => session.onRoute(route));
@@ -417,22 +427,31 @@ export class ChromeSession {
           new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 2_000)),
         ]);
         probes.pageWorker = await new Promise((resolve) => {
-          const timer = setTimeout(() => resolve('timeout'), 4_000);
-          page.navigator.serviceWorker.addEventListener('message', (event) => {
+          const timer = setTimeout(() => resolve('refused'), 4_000);
+          const done = (value: string) => {
             clearTimeout(timer);
-            resolve(String(event.data));
-          });
-          page.navigator.serviceWorker
-            .register('/sw.js')
-            .then(async (registration) => {
-              await page.navigator.serviceWorker.ready;
-              const active = registration.active ?? page.navigator.serviceWorker.controller;
-              active?.postMessage('go');
-            })
-            .catch(() => {
-              clearTimeout(timer);
-              resolve('aborted');
+            resolve(value);
+          };
+          try {
+            const workers = page.navigator.serviceWorker;
+            if (!workers) {
+              done('refused');
+              return;
+            }
+            workers.addEventListener('message', (event) => {
+              done(String(event.data));
             });
+            workers
+              .register('/sw.js')
+              .then(async (registration) => {
+                await workers.ready;
+                const active = registration.active ?? workers.controller;
+                active?.postMessage('go');
+              })
+              .catch(() => done('aborted'));
+          } catch {
+            done('refused');
+          }
         });
         return probes;
       })
@@ -482,6 +501,47 @@ export class ChromeSession {
   private async onRoute(route: PwRoute): Promise<void> {
     try {
       const request = route.request();
+      const live = handleBrowserRoute({
+        method: request.method(),
+        url: request.url(),
+        headers: request.headers(),
+        body: request.postDataBuffer() ?? Buffer.alloc(0),
+      });
+      if (live.action === 'block') {
+        await route.abort('blockedbyclient');
+        return;
+      }
+      if (live.action === 'bridge') {
+        try {
+          const body = request.postDataBuffer() ?? Buffer.alloc(0);
+          const initiator = initiatorFromDriver({
+            recorded: this.driverInitiator,
+            isNavigationRequest: request.isNavigationRequest?.() === true,
+            resourceType: request.resourceType(),
+          });
+          if (initiator !== 'unknown' && initiator !== 'service-worker') {
+            writeLiveInitiator(this.runDir, request.method(), request.url(), body, initiator);
+          }
+          const response = await deliverToGate(live.bytes, {
+            ...LIVE_GATE_DIAL,
+            ca: readFileSync(path.join(this.runDir, 'certs', 'ca.pem')),
+            servername: 'fixture',
+          });
+          const status = liveResponse(response);
+          if (status.code < 200 || status.code >= 300) {
+            await route.abort('blockedbyclient');
+            return;
+          }
+          await route.fulfill({
+            status: status.code,
+            headers: status.headers,
+            body: status.body,
+          });
+        } catch {
+          await route.abort('blockedbyclient');
+        }
+        return;
+      }
       const url = new URL(request.url());
       const target = `${url.pathname}${url.search}`;
       if (url.pathname === '/sw.js') {

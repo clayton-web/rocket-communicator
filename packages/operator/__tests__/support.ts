@@ -113,8 +113,11 @@ export function startSession(
     organizationMonthUsd: 0,
     globalMonthUsd: 0,
   },
-  limits: SpendLimitConfig = SPEND_LIMITS_OFF,
+  limits?: SpendLimitConfig,
 ): Running {
+  if (limits === undefined) {
+    throw new Error('pass SPEND_LIMITS_OFF explicitly');
+  }
   const keys = ownerKeys();
   let now = 1_700_000_000_000;
   const operator = createOperator({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TASK_LIMIT_USD } from '@aicaa/rocket-core';
+import { SPEND_LIMITS_OFF, TASK_LIMIT_USD } from '@aicaa/rocket-core';
 import anthropicFixture from './fixtures/anthropic-browser.json';
 import geminiFixture from './fixtures/gemini-interactions.json';
 import grokFixture from './fixtures/grok-tools.json';
@@ -15,7 +15,7 @@ describe('operator session', () => {
       ['grok', grokFixture],
     ] as const;
     for (const [provider, fixture] of cases) {
-      const session = startSession(provider, scriptedBrowser());
+      const session = startSession(provider, scriptedBrowser(), undefined, SPEND_LIMITS_OFF);
       const result = await session.operator.step({ response: fixture });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -30,7 +30,7 @@ describe('operator session', () => {
   });
 
   it('accounts reported tokens at zero cost with no task cap configured', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     await session.operator.step({ response: openaiFixture });
     const usage = session.operator.usage();
     expect(usage.ok).toBe(true);
@@ -56,7 +56,7 @@ describe('operator session', () => {
   });
 
   it('keeps page text and request bodies out of the checkpoint', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     await session.operator.step({ response: openaiFixture });
     const checkpoint = session.operator.checkpoint();
     expect(checkpoint.ok).toBe(true);
@@ -70,7 +70,7 @@ describe('operator session', () => {
   });
 
   it('prepares a consequential click and dispatches it once after the owner signs', async () => {
-    const session = startSession('openai');
+    const session = startSession('openai', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         output: [
@@ -108,7 +108,7 @@ describe('operator session', () => {
   });
 
   it('treats Gemini type_text_at as a submit when press_enter is omitted', async () => {
-    const session = startSession('gemini');
+    const session = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     const waiting = await session.operator.step({
       response: {
         candidates: [
@@ -131,7 +131,7 @@ describe('operator session', () => {
     expect(waiting).toMatchObject({ ok: true, disposition: 'awaiting_approval' });
     expect(session.browser.performed).toEqual([]);
     expect(session.browser.dispatched).toEqual([]);
-    const typed = startSession('gemini');
+    const typed = startSession('gemini', undefined, undefined, SPEND_LIMITS_OFF);
     const readOnly = await typed.operator.step({
       response: {
         steps: [
