@@ -8,11 +8,14 @@ export function stopFile(dir: string): string {
 
 /** Append-only. An existing marker is left untouched. */
 export function writeStop(dir: string, reason: string): void {
+  let safe = '[redacted]';
   try {
-    writeFileSync(stopFile(dir), `security ${redactDiagnostic(reason)}\n`, {
-      flag: 'wx',
-      mode: 0o644,
-    });
+    safe = redactDiagnostic(reason);
+  } catch {
+    safe = '[redacted]';
+  }
+  try {
+    writeFileSync(stopFile(dir), `security ${safe}\n`, { flag: 'wx', mode: 0o644 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }

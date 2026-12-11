@@ -195,14 +195,25 @@ export function redactedUrl(url: string): { host: string; urlSha256: string } {
 }
 
 const REDACTED = '[redacted]';
+/** Nested diagnostics past this are replaced whole. Deeper walks blow the stack. */
+const MAX_STRUCTURE_DEPTH = 32;
 
 /**
  * One scrubber for logs, errors, stop files, and other diagnostic text.
  * Credential names come from isCredentialParam. Authorization, Cookie, and
- * signature values are removed.
+ * signature values are removed. Any failure, including a nesting overflow,
+ * replaces the whole value. The input is not returned.
  */
 export function redactDiagnostic(text: string): string {
-  const withoutHeaders = redactStructuredSecrets(text)
+  try {
+    return scrubDiagnostic(text);
+  } catch {
+    return REDACTED;
+  }
+}
+
+function scrubDiagnostic(text: string): string {
+  const withoutHeaders = redactStructuredSecrets(text, 0)
     .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(x-api-key\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
@@ -223,7 +234,8 @@ export function redactDiagnostic(text: string): string {
 }
 
 /** JSON object values and quoted forms whose key is a credential name. */
-function redactStructuredSecrets(text: string): string {
+function redactStructuredSecrets(text: string, depth: number): string {
+  if (depth > MAX_STRUCTURE_DEPTH) throw new Error('redaction-depth');
   let out = '';
   let index = 0;
   while (index < text.length) {
@@ -237,7 +249,7 @@ function redactStructuredSecrets(text: string): string {
       const opener = text[pair.valueStart];
       if (opener === '{' || opener === '[') {
         out += text.slice(index, pair.valueStart);
-        out += redactStructuredSecrets(text.slice(pair.valueStart, pair.valueEnd));
+        out += redactStructuredSecrets(text.slice(pair.valueStart, pair.valueEnd), depth + 1);
         index = pair.valueEnd;
         continue;
       }
