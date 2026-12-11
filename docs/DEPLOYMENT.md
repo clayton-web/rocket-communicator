@@ -442,6 +442,10 @@ WHERE worker_id = '<worker-id>'
 
 Starting again under a new worker id takes the place of the second statement. The organization stop row still has to be deleted.
 
+### Multiple execution hosts
+
+The planned operation is a single host. Enabling more than one host has a mandatory prerequisite: fix the leased-cancel race. If worker A has leased a row and worker B cancels it, A must not submit or launch. For example, `markRunning` reports whether it updated a row, and A cancels when it did not. That fix needs regression tests, and it must be verified before a second host is enabled.
+
 ## Enablement staging
 
 Enablement is staged by flag, and each stage needs its own authorization. **Every stage presupposes that the code is deployed against the full migration set.**
