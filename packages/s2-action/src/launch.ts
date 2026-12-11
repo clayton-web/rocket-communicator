@@ -222,6 +222,8 @@ export async function launchScenario(
     scenarioFile?: Record<string, string | number>;
     /** Set to use that slot's subordinate uid block. Omit to keep the 4-id map. */
     slotIndex?: number;
+    /** Aborting stops the confined scenario so shutdown can finish the launch. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<LaunchResult> {
   if (options.evidenceRoot && existsSync(stopFile(options.evidenceRoot))) {
@@ -249,13 +251,26 @@ export async function launchScenario(
     path.join(runDir, 'scenario.json'),
     JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
   );
+  if (options.signal?.aborted) {
+    return fail(scenario, 'stopped');
+  }
   const { child, logs } = startConfined(
     runDir,
     scenario,
     options.evidenceRoot ?? '',
     options.slotIndex ?? null,
   );
-  const finished = await waitExit(child, 180_000);
+  const onAbort = () => {
+    child.kill('SIGTERM');
+  };
+  if (options.signal?.aborted) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  let finished = false;
+  try {
+    finished = await waitExit(child, 180_000);
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
+  }
   if (!finished) {
     child.kill('SIGKILL');
     return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
@@ -362,6 +377,27 @@ export async function withAdapterRun(
   return { ...parsed, runDir };
 }
 
+/** The confined process receives only the variables it needs to start. */
+const CHILD_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+];
+
+export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    const value = source[key];
+    if (typeof value === 'string' && value.length > 0) env[key] = value;
+  }
+  return env;
+}
+
 function startConfined(
   runDir: string,
   scenario: string,
@@ -388,7 +424,7 @@ function startConfined(
       scenario,
       evidenceRoot,
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { stdio: ['ignore', 'pipe', 'pipe'], env: confinedEnv() },
   );
   child.stdout?.on('data', (chunk: Buffer) => {
     logs.stdout += chunk.toString();

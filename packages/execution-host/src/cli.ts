@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { createPrismaClient } from '@aicaa/db';
+import { createTestDatabase } from '@aicaa/db/testing';
+import type { ScriptedTurn } from '@aicaa/rocket-core';
+
+import { parseArgs, type HostArgs } from './args.js';
+import { takeDatabaseUrl } from './env.js';
+import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
+import { createPostgresQueue, type SqlClient } from './pg-queue.js';
+import { createMemoryQueue, type EnqueueTask } from './queue.js';
+import { runOnDatabase } from './session.js';
+import type { HostReport } from './worker.js';
+
+interface FixtureTask {
+  id?: string;
+  taskId: string;
+  capabilityId: string;
+  provider?: string | null;
+  modelId?: string | null;
+  turns: ScriptedTurn[];
+  operationKey?: string | null;
+  payloadDigest?: string | null;
+  scenario?: string | null;
+  actionKind?: string | null;
+  method?: string | null;
+  targetUrl?: string | null;
+  recipient?: string | null;
+  threadRef?: string | null;
+}
+
+const KNOWN_ERRORS = new Set([
+  'credentials_on_argv',
+  'credentials_in_fixture',
+  'database_url_env_name',
+  'database_url_missing',
+  'database_connection_failed',
+  'slot_count',
+  'usage_cost',
+  'usage_missing',
+  'reconcile_dispatched',
+  'worker_id_required',
+  'organization_id_required',
+]);
+
+function loadFixture(file: string, organizationId: string, nowMs: number): EnqueueTask[] {
+  const text = readFileSync(file, 'utf8');
+  if (/postgres(ql)?:\/\//i.test(text) || text.includes('eyJ'))
+    throw new Error('credentials_in_fixture');
+  const parsed = JSON.parse(text) as { tasks?: FixtureTask[] };
+  return (parsed.tasks ?? []).map((task) => ({
+    id: task.id ?? task.taskId,
+    organizationId,
+    taskId: task.taskId,
+    capabilityId: task.capabilityId,
+    provider: task.provider ?? null,
+    modelId: task.modelId ?? null,
+    turns: task.turns,
+    operationKey: task.operationKey ?? null,
+    payloadDigest: task.payloadDigest ?? null,
+    scenario: task.scenario ?? null,
+    actionKind: task.actionKind ?? null,
+    method: task.method ?? null,
+    targetUrl: task.targetUrl ?? null,
+    recipient: task.recipient ?? null,
+    threadRef: task.threadRef ?? null,
+    nowMs,
+  }));
+}
+
+export async function runHost(
+  args: HostArgs,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<HostReport> {
+  const root = args.root || mkdtempSync(path.join(tmpdir(), 'rocket-execution-'));
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const nowMs = Date.now();
+  const launch: ScenarioLaunch | undefined =
+    args.mode === 'live'
+      ? async (scenario, options) => {
+          const { launchScenario } = await import('@aicaa/s2-action');
+          return launchScenario(scenario, options);
+        }
+      : undefined;
+  const launcher = createSlotLauncher({ root, launch });
+  if (args.mode === 'fixture') {
+    const db = await createTestDatabase();
+    try {
+      const queue = createMemoryQueue();
+      if (args.fixtureFile) {
+        for (const task of loadFixture(args.fixtureFile, args.organizationId, nowMs)) {
+          await queue.enqueue(task);
+        }
+      }
+      return await runOnDatabase(db.prisma, {
+        organizationId: args.organizationId,
+        queue,
+        workerId: args.workerId,
+        slots: args.slots,
+        root,
+        now: () => nowMs,
+        launcher,
+        once: args.once || !args.fixtureFile,
+      });
+    } finally {
+      await db.close();
+    }
+  }
+  const url = takeDatabaseUrl(env, args.databaseUrlEnv);
+  const stop = new AbortController();
+  const onStop = () => stop.abort();
+  process.on('SIGTERM', onStop);
+  process.on('SIGINT', onStop);
+  let prisma: ReturnType<typeof createPrismaClient>;
+  try {
+    prisma = createPrismaClient(url);
+    await prisma.$connect();
+  } catch {
+    throw new Error('database_connection_failed');
+  }
+  try {
+    return await runOnDatabase(prisma, {
+      organizationId: args.organizationId,
+      queue: createPostgresQueue(prisma as unknown as SqlClient),
+      workerId: args.workerId,
+      slots: args.slots,
+      root,
+      now: () => Date.now(),
+      launcher,
+      once: args.once,
+      signal: stop.signal,
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+function publicReport(report: HostReport) {
+  return {
+    mode: report.durable ? 'durable' : 'memory',
+    slots: report.slots,
+    halted: report.halted,
+    graceful: report.graceful,
+    tasks: report.tasks.map((task) => ({
+      id: task.id,
+      status: task.status,
+      stopReason: report.reasons[task.id] ?? task.stopReason,
+      slotIndex: task.slotIndex,
+      actions: task.actions,
+    })),
+    launches: report.launches.map((launch) => ({
+      taskId: launch.taskId,
+      slotIndex: launch.slotIndex,
+      uidStart: launch.uidStart,
+      uidCount: launch.uidCount,
+    })),
+    usage: report.usage.map((row) => ({
+      taskId: row.taskId,
+      callSequence: row.callSequence,
+      state: row.state,
+      costNano: row.costNano,
+    })),
+    dispatches: report.dispatches.length,
+    redirects: report.redirects.length,
+  };
+}
+
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+  try {
+    const report = await runHost(parseArgs(argv));
+    process.stdout.write(`${JSON.stringify(publicReport(report))}\n`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    process.stderr.write(`${KNOWN_ERRORS.has(message) ? message : 'execution_host_failed'}\n`);
+    process.exitCode = 1;
+  }
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) void main();

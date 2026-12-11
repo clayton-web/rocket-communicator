@@ -1,0 +1,18 @@
+# Local fixture run of the execution host.
+# Does not set a database URL and does not provision credentials.
+# Live mode is a different command: the operator exports
+# ROCKET_EXECUTION_DATABASE_URL from the guest's root-owned 0600 file
+# and passes --live --database-url-env ROCKET_EXECUTION_DATABASE_URL.
+# The owner's guest is 4 CPUs, 6 GB RAM, and 40 GB disk. Compose sets the
+# CPU and memory caps. The 40 GB disk is the guest volume, not a file here.
+services:
+  execution-host:
+    build:
+      context: ../..
+      dockerfile: packages/execution-host/Dockerfile
+    command: ['node', 'dist/cli.js', '--fixture', '--once', '--slots', '2']
+    cpus: 4
+    mem_limit: 6g
+    read_only: false
+    tmpfs:
+      - /tmp

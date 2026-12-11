@@ -1,0 +1,11 @@
+.git
+**/.env
+**/.env.*
+node_modules
+**/node_modules
+**/dist
+**/.next
+apps/android
+apps/web
+coverage
+*.log

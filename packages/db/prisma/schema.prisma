@@ -1428,8 +1428,10 @@ model CoreApproval {
   decision        String    @db.VarChar(16)
   expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
   decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
-  consumedAt      DateTime? @map("consumed_at") @db.Timestamptz(3)
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  consumedAt        DateTime? @map("consumed_at") @db.Timestamptz(3)
+  /// Set once when the host advances one task with this owner decision.
+  hostClaimedTaskId String?   @map("host_claimed_task_id") @db.VarChar(64)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([organizationId, requestId], map: "core_approval_org_request_idx")
   @@map("core_approval")
@@ -1523,4 +1525,51 @@ model ExecutionTaskRun {
 
   @@index([workerId, status], map: "execution_task_run_worker_status_idx")
   @@map("execution_task_run")
+}
+
+/// Work waiting for the execution host. Claimed with FOR UPDATE SKIP LOCKED.
+/// A lease expires when the host stops heartbeating through execution_host_liveness.
+model ExecutionTaskQueue {
+  id             String    @id @db.VarChar(64)
+  organizationId String    @map("organization_id") @db.VarChar(64)
+  taskId         String    @map("task_id") @db.VarChar(64)
+  capabilityId   String    @map("capability_id") @db.VarChar(128)
+  provider       String?   @db.VarChar(64)
+  modelId        String?   @map("model_id") @db.VarChar(128)
+  turns          Json
+  baseline       Json?
+  operationKey   String?   @map("operation_key") @db.VarChar(64)
+  payloadDigest  String?   @map("payload_digest") @db.VarChar(64)
+  scenario       String?   @db.VarChar(64)
+  status         String    @db.VarChar(32)
+  leaseOwner     String?   @map("lease_owner") @db.VarChar(64)
+  leaseExpiresAt DateTime? @map("lease_expires_at") @db.Timestamptz(3)
+  control        String?   @db.VarChar(32)
+  redirectStatus Int?      @map("redirect_status")
+  redirectMethod String?   @map("redirect_method") @db.VarChar(16)
+  redirectUrl    String?   @map("redirect_url") @db.VarChar(512)
+  redirectDigest String?   @map("redirect_digest") @db.VarChar(64)
+  /// Intended operation. The host derives the key. A stored hex digest is not trusted.
+  actionKind     String?   @map("action_kind") @db.VarChar(32)
+  httpMethod     String?   @map("http_method") @db.VarChar(16)
+  targetUrl      String?   @map("target_url") @db.VarChar(512)
+  recipient      String?   @db.VarChar(256)
+  threadRef      String?   @map("thread_ref") @db.VarChar(256)
+  /// Owner approval id required before an approve control can advance a step.
+  approvalId     String?   @map("approval_id") @db.VarChar(64)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @map("updated_at") @db.Timestamptz(3)
+
+  /// Partial unique index: task rows only. Controls are excluded in SQL.
+  @@index([organizationId, status, leaseExpiresAt], map: "execution_task_queue_claim_idx")
+  @@map("execution_task_queue")
+}
+
+/// A stop that outlives the worker. The host never deletes this row.
+model ExecutionOrgStop {
+  organizationId String   @id @map("organization_id") @db.VarChar(64)
+  reason         String   @db.VarChar(32)
+  setAt          DateTime @map("set_at") @db.Timestamptz(3)
+
+  @@map("execution_org_stop")
 }
