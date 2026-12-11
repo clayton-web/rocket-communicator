@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -48,6 +48,15 @@ function script(body: string): string {
     'echo READY > "$marker.ready"',
     'while true; do sleep 30 & wait || true; done',
   ].join('\n');
+}
+
+async function untilGone(pid: number, timeoutMs: number): Promise<number> {
+  const started = Date.now();
+  while (alive(pid)) {
+    if (Date.now() - started > timeoutMs) throw new Error(`pid ${pid} still alive`);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return Date.now() - started;
 }
 
 async function until(file: string): Promise<void> {
@@ -113,15 +122,13 @@ describe('confined abort', () => {
         await until(`${marker}.ready`);
         const started = Date.now();
         abortConfined(child, innerPid, grace);
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        expect(alive(innerPid)).toBe(true);
+        await until(`${marker}`);
         expect(readFileSync(marker, 'utf8')).toContain('IGNORED');
-        await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        await untilGone(innerPid, grace + 3_000);
         const elapsed = Date.now() - started;
         expect(elapsed).toBeGreaterThanOrEqual(grace - 250);
         expect(elapsed).toBeLessThan(grace + 3_000);
-        expect(alive(child.pid)).toBe(false);
-        expect(alive(innerPid)).toBe(false);
+        await untilGone(child.pid ?? 0, 3_000);
         expect(childrenOf(child.pid)).toBe('');
         expect(childrenOf(innerPid)).toBe('');
       } finally {
@@ -129,4 +136,58 @@ describe('confined abort', () => {
       }
     },
   );
+
+  it.skipIf(!canConfine)(
+    'a handler-less node inner is gone only after the grace SIGKILL',
+    async () => {
+      const grace = 1_500;
+      const { child, innerPid } = spawnConfined(process.execPath, [
+        '-e',
+        'setInterval(() => {}, 1000)',
+      ]);
+      child.stdout?.resume();
+      child.stderr?.resume();
+      try {
+        expect(innerPid).not.toBe(child.pid);
+        const started = Date.now();
+        abortConfined(child, innerPid, grace);
+        const elapsed = await untilGone(innerPid, grace + 3_000);
+        expect(elapsed).toBeGreaterThanOrEqual(grace - 250);
+        expect(elapsed).toBeLessThan(grace + 3_000);
+        await untilGone(child.pid ?? 0, 3_000);
+        expect(childrenOf(child.pid)).toBe('');
+        expect(childrenOf(innerPid)).toBe('');
+      } finally {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already gone
+        }
+      }
+    },
+  );
+});
+
+describe('late abort', () => {
+  it('does not signal a pid after the wrapper has exited', async () => {
+    const bystander = spawn('sleep', ['30'], { stdio: 'ignore' });
+    const exited = {
+      exitCode: 0,
+      signalCode: null,
+      once() {
+        return this;
+      },
+    };
+    try {
+      abortConfined(exited, bystander.pid ?? 0, 60_000);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(alive(bystander.pid)).toBe(true);
+    } finally {
+      try {
+        bystander.kill('SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
 });

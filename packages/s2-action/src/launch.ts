@@ -260,8 +260,11 @@ export async function launchScenario(
     options.evidenceRoot ?? '',
     options.slotIndex ?? null,
   );
-  // unshare does not forward SIGTERM to the forked child. Signal the inner pid
-  // now, before the caller waits, and force it closed after a short grace.
+  // unshare does not forward SIGTERM. inner.js is namespace PID 1 and installs
+  // no SIGTERM handler, so the kernel drops that signal and a real scenario
+  // ends on the grace SIGKILL, not on TERM. Signal the inner pid now, before
+  // the caller waits. Killing PID 1 tears the namespace down; the wrapper is
+  // not signaled here, so this wait resolves only after the inner is gone.
   const onAbort = () => {
     abortConfined(child, innerPid);
   };
@@ -405,26 +408,28 @@ export const ABORT_GRACE_MS = 8_000;
 
 /**
  * SIGTERM the inner process. util-linux unshare does not forward that signal.
- * SIGKILL follows if it is still alive after the grace period. Returns immediately
- * so a stop can be recorded before anyone waits for the process.
+ * The real inner.js is namespace PID 1 with no SIGTERM handler, so the kernel
+ * drops TERM and the grace SIGKILL is what ends it. SIGKILL of that pid tears
+ * the namespace down; the wrapper is left to exit on its own.
+ * Returns immediately so a stop can be recorded before anyone waits.
+ * A late call, after the wrapper has exited, does nothing: it must not arm a
+ * timer or signal a pid that may have been reused.
  */
 export function abortConfined(
   holder: {
-    kill(signal?: NodeJS.Signals): boolean;
     once(event: 'exit', listener: () => void): unknown;
+    readonly exitCode: number | null;
+    readonly signalCode: NodeJS.Signals | null;
   },
   innerPid: number,
   graceMs = ABORT_GRACE_MS,
 ): void {
+  if (holder.exitCode !== null || holder.signalCode !== null) return;
   signalPid(innerPid, 'SIGTERM');
   const timer = setTimeout(() => {
     if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL');
-    try {
-      holder.kill('SIGKILL');
-    } catch {
-      // unshare has already exited with the child.
-    }
   }, graceMs);
+  timer.unref();
   holder.once('exit', () => clearTimeout(timer));
 }
 
@@ -561,9 +566,15 @@ function fail(scenario: string, error: string): LaunchResult {
 
 function waitForChild(parentPid: number): number {
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    const listed = execFileSync('ps', ['--ppid', String(parentPid), '-o', 'pid='], {
-      encoding: 'utf8',
-    }).trim();
+    let listed = '';
+    try {
+      listed = execFileSync('ps', ['--ppid', String(parentPid), '-o', 'pid='], {
+        encoding: 'utf8',
+      }).trim();
+    } catch (error) {
+      // ps exits 1 when the fork is not visible yet.
+      if ((error as { status?: number }).status !== 1) throw error;
+    }
     const child = listed.split('\n')[0]?.trim();
     if (child) return Number(child);
     sleepMs(20);
