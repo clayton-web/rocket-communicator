@@ -1,0 +1,17 @@
+{
+  "extends": "@aicaa/typescript-config/base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@aicaa/domain": ["../domain/src/index.ts"],
+      "@aicaa/rocket-core": ["../rocket-core/src/index.ts"],
+      "@aicaa/s2-action": ["../s2-action/src/index.ts"],
+      "@aicaa/s2-action/owner": ["../s2-action/src/owner.ts"],
+      "@aicaa/db": ["../db/src/index.ts"],
+      "@aicaa/db/testing": ["../db/src/testing.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "vitest.config.ts", "__tests__/**/*.ts"],
+  "exclude": ["dist"]
+}

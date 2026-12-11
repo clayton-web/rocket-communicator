@@ -1524,3 +1524,33 @@ model ExecutionTaskRun {
   @@index([workerId, status], map: "execution_task_run_worker_status_idx")
   @@map("execution_task_run")
 }
+
+/// Work waiting for the execution host. Claimed with FOR UPDATE SKIP LOCKED.
+/// A lease expires when the host stops heartbeating through execution_host_liveness.
+model ExecutionTaskQueue {
+  id             String    @id @db.VarChar(64)
+  organizationId String    @map("organization_id") @db.VarChar(64)
+  taskId         String    @map("task_id") @db.VarChar(64)
+  capabilityId   String    @map("capability_id") @db.VarChar(128)
+  provider       String?   @db.VarChar(64)
+  modelId        String?   @map("model_id") @db.VarChar(128)
+  turns          Json
+  baseline       Json?
+  operationKey   String?   @map("operation_key") @db.VarChar(64)
+  payloadDigest  String?   @map("payload_digest") @db.VarChar(64)
+  scenario       String?   @db.VarChar(64)
+  status         String    @db.VarChar(32)
+  leaseOwner     String?   @map("lease_owner") @db.VarChar(64)
+  leaseExpiresAt DateTime? @map("lease_expires_at") @db.Timestamptz(3)
+  control        String?   @db.VarChar(32)
+  redirectStatus Int?      @map("redirect_status")
+  redirectMethod String?   @map("redirect_method") @db.VarChar(16)
+  redirectUrl    String?   @map("redirect_url") @db.VarChar(512)
+  redirectDigest String?   @map("redirect_digest") @db.VarChar(64)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, taskId], map: "execution_task_queue_org_task_idx")
+  @@index([organizationId, status, leaseExpiresAt], map: "execution_task_queue_claim_idx")
+  @@map("execution_task_queue")
+}

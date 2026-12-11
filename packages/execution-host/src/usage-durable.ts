@@ -1,0 +1,161 @@
+import { createHash } from 'node:crypto';
+
+import { nanoToUsd, SPEND_LIMITS_OFF, type SpendLedgerRow } from '@aicaa/rocket-core';
+import {
+  createCoreExecution,
+  createCoreRequest,
+  releaseCoreSpend,
+  reserveCoreSpend,
+  settleCoreSpend,
+  type DbClient,
+} from '@aicaa/db';
+
+interface ExecutionIds {
+  requestId: string;
+  executionId: string;
+}
+
+/** core_usage_record.pricing_version is varchar(64). The price table's note is longer. */
+function boundedVersion(value: string): string {
+  const version = value.length > 0 ? value : 'execution-host';
+  return version.slice(0, 64);
+}
+
+/**
+ * Writes one cost row per provider call. A later reconcile of an uncertain
+ * commitment records token measurements and does not open a new commitment.
+ */
+export function createDurableUsage(db: DbClient, organizationId: string) {
+  const ids = new Map<string, ExecutionIds>();
+  const reserved = new Set<string>();
+  const uncertain = new Set<string>();
+  const settled = new Set<string>();
+
+  async function ensure(row: SpendLedgerRow): Promise<ExecutionIds> {
+    const existing = ids.get(row.taskId);
+    if (existing) return existing;
+    const request = await createCoreRequest(db, {
+      organizationId,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: `execution-host ${row.capability}`,
+      workflowId: row.capability,
+      workflowVersion: '1',
+      idempotencyKey: `host-${row.taskId}`,
+    });
+    const execution = await createCoreExecution(db, {
+      requestId: request.record.id,
+      organizationId,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(row.recordedAtMs),
+      modelProvider: row.provider,
+      modelId: row.model,
+    });
+    const created = { requestId: request.record.id, executionId: execution.id };
+    ids.set(row.taskId, created);
+    return created;
+  }
+
+  function key(row: SpendLedgerRow): string {
+    return `${row.taskId}:${row.callSequence}`;
+  }
+
+  return {
+    executionId(taskId: string): string | null {
+      return ids.get(taskId)?.executionId ?? null;
+    },
+    async sync(row: SpendLedgerRow): Promise<void> {
+      if (!Number.isFinite(row.costNano) || row.costNano < 0) throw new Error('usage_cost');
+      const bound = await ensure(row);
+      const id = key(row);
+      if (!reserved.has(id)) {
+        const reservedRow = await reserveCoreSpend(db, {
+          organizationId,
+          requestId: bound.requestId,
+          executionId: bound.executionId,
+          callSequence: row.callSequence,
+          callClass: 'planning',
+          reservationUsd: nanoToUsd(row.costNano),
+          pricingVersion: boundedVersion(row.pricingVersion),
+          now: new Date(row.recordedAtMs),
+          limits: SPEND_LIMITS_OFF,
+        });
+        if (reservedRow.outcome === 'refused')
+          throw new Error(`usage_refused:${reservedRow.reason}`);
+        reserved.add(id);
+      }
+      if (row.state === 'released') {
+        await releaseCoreSpend(db, {
+          organizationId,
+          executionId: bound.executionId,
+          callSequence: row.callSequence,
+        });
+        return;
+      }
+      if (row.state === 'uncertain' && !uncertain.has(id)) {
+        await settleCoreSpend(db, {
+          organizationId,
+          executionId: bound.executionId,
+          callSequence: row.callSequence,
+          usage: null,
+        });
+        uncertain.add(id);
+        return;
+      }
+      if (row.state === 'settled' && !settled.has(id)) {
+        if (uncertain.has(id)) {
+          await recordReadOnly(db, organizationId, bound.executionId, row);
+        } else {
+          await settleCoreSpend(db, {
+            organizationId,
+            executionId: bound.executionId,
+            callSequence: row.callSequence,
+            usage: {
+              inputTokens: row.inputTokens,
+              outputTokens: row.outputTokens,
+              calculatedUsd: nanoToUsd(row.costNano),
+              pricingVersion: boundedVersion(row.pricingVersion),
+              source: row.measurement === 'actual' ? 'provider' : 'estimated',
+            },
+          });
+        }
+        settled.add(id);
+      }
+    },
+  };
+}
+
+async function recordReadOnly(
+  db: DbClient,
+  organizationId: string,
+  executionId: string,
+  row: SpendLedgerRow,
+): Promise<void> {
+  const existing = await db.coreUsageRecord.findFirst({
+    where: { organizationId, executionId, kind: 'calculated_cost' },
+  });
+  if (existing) return;
+  const pricingVersion = boundedVersion(row.pricingVersion);
+  const id = createHash('sha256')
+    .update(`ro:${executionId}:${row.callSequence}`)
+    .digest('hex')
+    .slice(0, 32);
+  await db.coreUsageRecord.create({
+    data: {
+      id,
+      executionId,
+      organizationId,
+      kind: 'calculated_cost',
+      quantity: null,
+      unit: 'usd',
+      costAmount: nanoToUsd(row.costNano),
+      currency: 'USD',
+      pricingVersion,
+      measurementClass: 'calculated',
+    },
+  });
+}

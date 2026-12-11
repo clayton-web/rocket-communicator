@@ -225,6 +225,37 @@ importers:
         specifier: ^5.0.0
         version: 5.9.3
 
+  packages/execution-host:
+    dependencies:
+      '@aicaa/db':
+        specifier: workspace:*
+        version: link:../db
+      '@aicaa/rocket-core':
+        specifier: workspace:*
+        version: link:../rocket-core
+      '@aicaa/s2-action':
+        specifier: workspace:*
+        version: link:../s2-action
+    devDependencies:
+      '@aicaa/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@aicaa/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.20.1
+      eslint:
+        specifier: ^9.22.0
+        version: 9.39.5(jiti@2.7.0)
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.9
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@26.1.0)(yaml@2.9.0)
+
   packages/operator:
     dependencies:
       '@aicaa/ai':

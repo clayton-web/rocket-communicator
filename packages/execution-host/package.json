@@ -1,0 +1,35 @@
+{
+  "name": "@aicaa/execution-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "rocket-execution-host": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/db build && tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "pretest": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/s2-action build && pnpm --filter @aicaa/db generate",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@aicaa/db": "workspace:*",
+    "@aicaa/rocket-core": "workspace:*",
+    "@aicaa/s2-action": "workspace:*"
+  },
+  "devDependencies": {
+    "@aicaa/eslint-config": "workspace:*",
+    "@aicaa/typescript-config": "workspace:*",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

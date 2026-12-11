@@ -126,6 +126,14 @@ jobs:
       - name: Rocket Core build
         run: pnpm --filter @aicaa/rocket-core build
 
+      - name: Execution host worker
+        run: |
+          pnpm --filter @aicaa/db generate
+          pnpm --filter @aicaa/execution-host lint
+          pnpm --filter @aicaa/execution-host typecheck
+          pnpm --filter @aicaa/execution-host test
+          pnpm --filter @aicaa/execution-host build
+
   s2-isolation:
     name: S2 isolation tests
     # ubuntu-latest is rolling to 26.04. playwright-core 1.62 --with-deps

@@ -1,0 +1,395 @@
+import {
+  LIVENESS_STALE_MS,
+  type DispatchNote,
+  type ExecutionTaskInput,
+  type LivenessRecord,
+  type ScriptedTurn,
+  type ScriptedUsage,
+  type SpendLedgerRow,
+  type TaskView,
+} from '@aicaa/rocket-core';
+import { ACTION_TTL_MS, methodAfterRedirect } from '@aicaa/s2-action';
+
+import { createWakeLock, type WakeLock } from './caffeinate.js';
+import { intendedOperationKey } from './operation-key.js';
+import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
+import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
+import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
+
+export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
+export const LEASE_MS = LIVENESS_STALE_MS;
+
+const TERMINAL = new Set(['completed', 'cancelled', 'interrupted', 'failed']);
+
+export interface HostCoordinator {
+  readonly slotCount: number;
+  submit(
+    input: ExecutionTaskInput,
+  ): { ok: true; status: TaskView['status'] } | { ok: false; reason: string };
+  cancel(
+    taskId: string,
+  ):
+    | Promise<{ ok: true; status: TaskView['status'] } | { ok: false; reason: string }>
+    | { ok: true; status: TaskView['status'] }
+    | { ok: false; reason: string };
+  stopEverything(nowMs: number):
+    | Promise<{ readonly cancelled: readonly string[] }>
+    | {
+        readonly cancelled: readonly string[];
+      };
+  kill(): Promise<void> | void;
+  step(nowMs: number): Promise<void> | void;
+  approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string };
+  reconcile(
+    taskId: string,
+    callSequence: number,
+    usage: ScriptedUsage,
+  ): { ok: true } | { ok: false; reason: string };
+  task(id: string): TaskView | null;
+  tasks(): readonly TaskView[];
+  slots(): readonly { readonly index: number; readonly taskId: string | null }[];
+  ledger(): readonly SpendLedgerRow[];
+  dispatches(): readonly DispatchNote[];
+  liveness(): readonly LivenessRecord[];
+}
+
+export interface ExecutionHostOptions {
+  readonly coordinator: HostCoordinator;
+  readonly queue: TaskQueue;
+  readonly organizationId: string;
+  readonly workerId: string;
+  readonly launcher: SlotLauncher;
+  readonly wake?: WakeLock;
+  readonly usage?: UsageRecorder;
+  readonly now: () => number;
+  readonly durable?: boolean;
+  readonly beforeStep?: () => Promise<void>;
+  readonly afterTick?: () => Promise<void>;
+}
+
+export interface HostedRedirect {
+  readonly taskId: string;
+  readonly operationKey: string;
+  readonly digest: string | null;
+}
+
+export interface HostReport {
+  readonly durable: boolean;
+  readonly slots: number;
+  readonly launches: readonly SlotLaunchRequest[];
+  readonly usage: readonly UsageEntry[];
+  readonly redirects: readonly HostedRedirect[];
+  readonly reasons: Readonly<Record<string, string>>;
+  readonly tasks: readonly TaskView[];
+  readonly dispatches: readonly DispatchNote[];
+  readonly halted: boolean;
+  readonly graceful: boolean;
+}
+
+export interface ExecutionHost {
+  tick(): Promise<void>;
+  runUntilIdle(maxTicks?: number): Promise<void>;
+  reconcile(
+    taskId: string,
+    callSequence: number,
+    usage: ScriptedUsage,
+  ): Promise<{ ok: true } | { ok: false; reason: string }>;
+  report(): HostReport;
+}
+
+function boundTurns(row: QueuedTask): ScriptedTurn[] | null {
+  if (row.turns.length > 200) return null;
+  const consequential = row.turns.some((turn) => turn.consequential);
+  if (consequential && !row.operationKey) return null;
+  return row.turns.map((turn) => {
+    if (!turn.consequential || !row.operationKey) return { ...turn };
+    return { ...turn, consequential: { ...turn.consequential, key: row.operationKey } };
+  });
+}
+
+export function createExecutionHost(options: ExecutionHostOptions): ExecutionHost {
+  const wake = options.wake ?? createWakeLock();
+  const usage = options.usage ?? createMemoryUsage();
+  const coordinator = options.coordinator;
+  const queue = options.queue;
+  const launcher = options.launcher;
+  const launches: SlotLaunchRequest[] = [];
+  const redirects: HostedRedirect[] = [];
+  const reasons = new Map<string, string>();
+  const operationKeys = new Map<string, string>();
+  const scenarios = new Map<string, string | null>();
+  const queueIds = new Map<string, string>();
+  const launched = new Set<string>();
+  const finished = new Set<string>();
+  const approvalStarted = new Map<string, number>();
+  let halted = false;
+  let graceful = false;
+
+  function remember(taskId: string, reason: string): void {
+    if (!reasons.has(taskId)) reasons.set(taskId, reason);
+  }
+
+  async function syncUsage(): Promise<void> {
+    for (const row of coordinator.ledger()) {
+      await usage.record({
+        taskId: row.taskId,
+        callSequence: row.callSequence,
+        state: row.state,
+        costNano: row.costNano,
+        provider: row.provider,
+        model: row.model,
+        capability: row.capability,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        measurement: row.measurement,
+        pricingVersion: row.pricingVersion,
+      });
+    }
+    for (const task of coordinator.tasks()) {
+      if (task.providerCalls > 0 && !coordinator.ledger().some((row) => row.taskId === task.id)) {
+        throw new Error('usage_missing');
+      }
+    }
+  }
+
+  async function applyControl(control: QueueControl, now: number): Promise<void> {
+    if (control.kind === 'stop_everything') {
+      await coordinator.stopEverything(now);
+      halted = true;
+      graceful = true;
+      return;
+    }
+    if (control.kind === 'kill') {
+      await coordinator.kill();
+      return;
+    }
+    const taskId = control.taskId;
+    if (!taskId) return;
+    if (control.kind === 'cancel') {
+      remember(taskId, 'cancelled');
+      await coordinator.cancel(taskId);
+      return;
+    }
+    if (control.kind === 'approve') {
+      const started = approvalStarted.get(taskId);
+      if (started === undefined || now - started > APPROVAL_WINDOW_MS) {
+        remember(taskId, 'approval_window');
+        await coordinator.cancel(taskId);
+        approvalStarted.delete(taskId);
+        return;
+      }
+      const approved = coordinator.approve(taskId, now);
+      if (!approved.ok) remember(taskId, approved.reason);
+      approvalStarted.delete(taskId);
+      return;
+    }
+    const current = operationKeys.get(taskId);
+    if (
+      control.redirectStatus === null ||
+      !control.redirectMethod ||
+      !control.redirectUrl ||
+      !current
+    ) {
+      remember(taskId, 'redirect_refused');
+      await coordinator.cancel(taskId);
+      return;
+    }
+    let next: string;
+    try {
+      const method = methodAfterRedirect(control.redirectStatus, control.redirectMethod);
+      next = intendedOperationKey(method, control.redirectUrl);
+    } catch {
+      remember(taskId, 'redirect_refused');
+      await coordinator.cancel(taskId);
+      return;
+    }
+    if (next !== current) {
+      remember(taskId, 'redirect_refused');
+      await coordinator.cancel(taskId);
+      return;
+    }
+    redirects.push({ taskId, operationKey: next, digest: control.redirectDigest });
+  }
+
+  async function expireApprovals(now: number): Promise<void> {
+    for (const [taskId, started] of approvalStarted) {
+      if (now - started <= APPROVAL_WINDOW_MS) continue;
+      remember(taskId, 'approval_window');
+      await coordinator.cancel(taskId);
+      approvalStarted.delete(taskId);
+    }
+  }
+
+  async function claimTasks(now: number): Promise<void> {
+    const free = coordinator.slots().filter((slot) => slot.taskId === null).length;
+    if (free <= 0) return;
+    const claimed = await queue.claim({
+      organizationId: options.organizationId,
+      workerId: options.workerId,
+      limit: free,
+      nowMs: now,
+      leaseMs: LEASE_MS,
+    });
+    for (const row of claimed) {
+      const turns = boundTurns(row);
+      if (!turns) {
+        await queue.finish(row.id, options.workerId, 'refused');
+        continue;
+      }
+      const submitted = coordinator.submit({
+        id: row.taskId,
+        capability: row.capabilityId,
+        provider: row.provider ?? undefined,
+        model: row.modelId ?? undefined,
+        turns,
+        baseline: row.baseline ?? undefined,
+      });
+      if (!submitted.ok) {
+        await queue.finish(row.id, options.workerId, 'refused');
+        continue;
+      }
+      if (row.operationKey) operationKeys.set(row.taskId, row.operationKey);
+      scenarios.set(row.taskId, row.scenario);
+      queueIds.set(row.taskId, row.id);
+      await queue.markRunning(row.id, options.workerId, now, LEASE_MS);
+    }
+  }
+
+  async function launchAssigned(): Promise<void> {
+    for (const task of coordinator.tasks()) {
+      if (launched.has(task.id)) continue;
+      if (task.slotIndex === null || !task.profileDir || !task.runDir || !task.uid) continue;
+      launched.add(task.id);
+      if (task.status === 'running' || task.status === 'awaiting_approval') wake.acquire(task.id);
+      const request: SlotLaunchRequest = {
+        taskId: task.id,
+        slotIndex: task.slotIndex,
+        profileDir: task.profileDir,
+        runDir: task.runDir,
+        uidStart: task.uid.hostStart,
+        uidCount: task.uid.count,
+        scenario: scenarios.get(task.id) ?? null,
+      };
+      launches.push(request);
+      await launcher.launch(request);
+    }
+  }
+
+  function trackApprovals(now: number): void {
+    for (const task of coordinator.tasks()) {
+      if (task.status === 'awaiting_approval') {
+        if (!approvalStarted.has(task.id)) approvalStarted.set(task.id, now);
+      } else {
+        approvalStarted.delete(task.id);
+      }
+    }
+  }
+
+  async function finishTerminal(): Promise<void> {
+    for (const task of coordinator.tasks()) {
+      if (!TERMINAL.has(task.status)) continue;
+      const id = queueIds.get(task.id);
+      if (!id || finished.has(id)) continue;
+      finished.add(id);
+      const reason = reasons.get(task.id) ?? task.stopReason;
+      const status =
+        task.status === 'interrupted' || reason === 'host_lost'
+          ? 'interrupted'
+          : task.status === 'cancelled'
+            ? 'cancelled'
+            : 'finished';
+      await queue.finish(id, options.workerId, status);
+    }
+  }
+
+  function releaseWake(): void {
+    for (const taskId of wake.active()) {
+      const task = coordinator.task(taskId);
+      if (!task || (task.status !== 'running' && task.status !== 'awaiting_approval')) {
+        wake.release(taskId);
+      }
+    }
+  }
+
+  async function heartbeat(now: number): Promise<void> {
+    const last = coordinator.liveness().at(-1);
+    const busy = coordinator.slots().filter((slot) => slot.taskId !== null).length;
+    const waiting = coordinator.tasks().filter((task) => task.status === 'queued').length;
+    await queue.heartbeat({
+      workerId: options.workerId,
+      nowMs: now,
+      leaseMs: LEASE_MS,
+      gracefulStopAtMs: last?.gracefulStopAtMs ?? (graceful ? now : null),
+      slotCount: coordinator.slotCount,
+      busySlots: busy,
+      waitingTasks: waiting,
+    });
+  }
+
+  async function tick(): Promise<void> {
+    const now = options.now();
+    await queue.sweepLost(now);
+    const controls = await queue.claimControls({
+      organizationId: options.organizationId,
+      workerId: options.workerId,
+      limit: 20,
+      nowMs: now,
+      leaseMs: LEASE_MS,
+    });
+    for (const control of controls) {
+      await applyControl(control, now);
+      await queue.finish(control.id, options.workerId, 'finished');
+    }
+    await expireApprovals(now);
+    if (!halted) await claimTasks(now);
+    await options.beforeStep?.();
+    await coordinator.step(now);
+    trackApprovals(now);
+    await launchAssigned();
+    await syncUsage();
+    await finishTerminal();
+    releaseWake();
+    await heartbeat(now);
+    await options.afterTick?.();
+  }
+
+  function signature(): string {
+    return coordinator
+      .tasks()
+      .map((task) => `${task.id}:${task.status}:${task.cursor}:${task.stopReason ?? ''}`)
+      .join('|');
+  }
+
+  return {
+    tick,
+    async runUntilIdle(maxTicks = 1000) {
+      for (let index = 0; index < maxTicks; index += 1) {
+        const before = signature();
+        await tick();
+        if (signature() === before) return;
+      }
+    },
+    async reconcile(taskId, callSequence, observed) {
+      const before = coordinator.dispatches().length;
+      const result = coordinator.reconcile(taskId, callSequence, observed);
+      await syncUsage();
+      if (coordinator.dispatches().length !== before) throw new Error('reconcile_dispatched');
+      await options.afterTick?.();
+      return result;
+    },
+    report() {
+      return {
+        durable: options.durable === true,
+        slots: coordinator.slotCount,
+        launches,
+        usage: usage.entries(),
+        redirects,
+        reasons: Object.fromEntries(reasons),
+        tasks: coordinator.tasks(),
+        dispatches: coordinator.dispatches(),
+        halted,
+        graceful,
+      };
+    },
+  };
+}
