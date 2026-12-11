@@ -423,15 +423,16 @@ The endpoint has two independently gated phases: a **capture** phase observing c
 
 `stopEverything` also records `execution_host_liveness.graceful_stop_at` for that worker. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. A later process with the same worker id loads the column and refuses tasks until it is cleared. A different worker id does not carry that column.
 
-Resuming after a stop takes both manual steps. Each statement requires a signed owner ruling before it is run. The same statements are in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md).
+Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md).
 
-Delete the organization's stop row:
+1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
+2. Delete the organization's stop row:
 
 ```sql
 DELETE FROM execution_org_stop WHERE organization_id = '<organization>';
 ```
 
-And clear that worker's graceful stop, in `psql` or the SQL editor, after confirming the worker id:
+3. Clear that worker's graceful stop, in `psql` or the SQL editor, after confirming the worker id:
 
 ```sql
 UPDATE execution_host_liveness
@@ -440,7 +441,9 @@ WHERE worker_id = '<worker-id>'
   AND graceful_stop_at IS NOT NULL;
 ```
 
-Starting again under a new worker id takes the place of the second statement. The organization stop row still has to be deleted.
+Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
+
+4. Start the worker.
 
 ### Multiple execution hosts
 
