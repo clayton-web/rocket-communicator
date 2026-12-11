@@ -571,7 +571,9 @@ export class ChromeSession {
         request.method() === 'GET' &&
         isObservation(url.pathname)
       ) {
-        await route.continue();
+        await route.continue({
+          headers: { ...request.headers(), connection: 'close' },
+        });
         return;
       }
       if (
@@ -634,6 +636,7 @@ export class ChromeSession {
 
   private async continueSpec(route: PwRoute, spec: SendSpec): Promise<void> {
     const headers: Record<string, string> = {};
+    headers.connection = 'close';
     if (spec.contentType) headers['content-type'] = spec.contentType;
     if (spec.nonce) headers['x-s2-dispatch'] = spec.nonce;
     for (const extra of spec.extraHeaders ?? []) {

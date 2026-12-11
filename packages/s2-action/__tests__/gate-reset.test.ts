@@ -1,6 +1,8 @@
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { bindCheckedSocket, bindGateServer, releaseEffect } from '../src/gate-socket.js';
+import { splitHttpRequest } from '../src/http-message.js';
 import { armTicket, decide, issueTicket } from '../src/tickets.js';
 
 function listen(server: Server): Promise<number> {
@@ -12,6 +14,38 @@ function listen(server: Server): Promise<number> {
     });
   });
 }
+
+describe('pipelined gate requests', () => {
+  it('keeps a second request that arrived before the first response', () => {
+    const first = 'GET /form HTTP/1.1\r\nHost: gate\r\nContent-Length: 0\r\n\r\n';
+    const second = 'POST /submit HTTP/1.1\r\nHost: gate\r\nContent-Length: 4\r\n\r\nbody';
+    const split = splitHttpRequest(Buffer.from(first + second, 'latin1'));
+    expect(split?.request).toMatchObject({ method: 'GET', target: '/form' });
+    const next = split ? splitHttpRequest(split.rest) : null;
+    expect(next?.request).toMatchObject({ method: 'POST', target: '/submit' });
+    expect(next?.rest.length).toBe(0);
+  });
+
+  it('does not reset a socket after its response is queued', () => {
+    const socket = new EventEmitter() as EventEmitter & { destroy(): void };
+    let destroyed = false;
+    socket.destroy = () => {
+      destroyed = true;
+    };
+    let committed = false;
+    bindCheckedSocket(socket, {
+      responseCommitted: () => committed,
+      onData: () => undefined,
+      onError: () => undefined,
+    });
+    socket.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    expect(destroyed).toBe(true);
+    destroyed = false;
+    committed = true;
+    socket.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    expect(destroyed).toBe(false);
+  });
+});
 
 describe('gate socket errors', () => {
   it('closes a reset connection, stays up, and does not double-dispatch', async () => {
@@ -27,6 +61,7 @@ describe('gate socket errors', () => {
       let buffer = '';
       let handled = false;
       bindCheckedSocket(socket, {
+        responseCommitted: () => false,
         onError: () => undefined,
         onData: (chunk) => {
           if (handled) return;

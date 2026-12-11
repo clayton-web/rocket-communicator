@@ -20,10 +20,13 @@ export function bindCheckedSocket(
   handlers: {
     onData: (chunk: Buffer) => void;
     onError: (code: string) => void;
+    /** True once a full response has been queued. A later reset must not discard it. */
+    responseCommitted: () => boolean;
   },
 ): void {
   socket.on('error', (error: NodeJS.ErrnoException) => {
     handlers.onError(error?.code ?? 'error');
+    if (handlers.responseCommitted()) return;
     try {
       socket.destroy();
     } catch {

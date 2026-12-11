@@ -97,6 +97,29 @@ export function tryParseRequest(
   return { method, target, headers, body: buffer.subarray(end + 4, end + 4 + length) };
 }
 
+/**
+ * One complete request and any bytes that followed it. Null means the buffer
+ * does not yet contain a whole request. A later request on the same connection
+ * stays in `rest` so the gate can answer it instead of discarding it.
+ */
+export function splitHttpRequest(buffer: Buffer): {
+  request: ParsedRequest | 'too-large' | 'bad-framing';
+  rest: Buffer;
+} | null {
+  if (buffer.length > MAX_BODY && buffer.indexOf('\r\n\r\n') < 0) {
+    return { request: 'too-large', rest: Buffer.alloc(0) };
+  }
+  const parsed = tryParseRequest(buffer);
+  if (parsed === null) return null;
+  if (parsed === 'too-large' || parsed === 'bad-framing') {
+    return { request: parsed, rest: Buffer.alloc(0) };
+  }
+  const end = buffer.indexOf('\r\n\r\n');
+  const length = decimalContentLength(parsed.headers.get('content-length') ?? '0');
+  if (length === null || end < 0) return { request: 'bad-framing', rest: Buffer.alloc(0) };
+  return { request: parsed, rest: Buffer.from(buffer.subarray(end + 4 + length)) };
+}
+
 export function serializeRequest(input: {
   method: string;
   target: string;
