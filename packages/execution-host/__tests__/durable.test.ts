@@ -877,6 +877,131 @@ describe('durable execution host', () => {
     }
   });
 
+  it('cancels an unclaimed task before any worker can launch it', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgcan${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-cancel-'));
+    const waiterTarget = `https://10.88.1.1:8443/wait-${stamp}`;
+    const earlyTarget = `https://10.88.1.1:8443/early-${stamp}`;
+    await queue.enqueue({
+      id: `hold${stamp}`,
+      organizationId: org,
+      taskId: 'holder',
+      capabilityId: 'C1',
+      turns: [
+        {
+          action: null,
+          signals: { ...blankSignals(), url: 'https://example.test/form', domText: 'ready' },
+          holdOutstanding: true,
+        },
+      ],
+      nowMs: 0,
+    });
+    await queue.enqueue({
+      id: `early${stamp}`,
+      organizationId: org,
+      taskId: 'early',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: earlyTarget,
+      turns: [
+        {
+          action: { type: 'click', target: '#early', arguments: '' },
+          signals: { ...blankSignals(), url: earlyTarget, domText: 'ready' },
+          consequential: { key: sha(`early-${stamp}`) },
+        },
+      ],
+      nowMs: 0,
+    });
+    await queue.enqueueControl({
+      id: `cearly${stamp}`,
+      organizationId: org,
+      kind: 'cancel',
+      taskId: 'early',
+      nowMs: 0,
+    });
+    const workerA = `wca${stamp}`;
+    const first = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId: workerA,
+      slots: 1,
+      root,
+      now: () => 1,
+      drive: async (host) => {
+        await host.tick();
+        expect(host.report().reasons.early).toBe('cancelled');
+        expect(await queue.getByTaskId(org, 'early')).toMatchObject({ status: 'cancelled' });
+        await queue.enqueue({
+          id: `wait${stamp}`,
+          organizationId: org,
+          taskId: 'waiter',
+          capabilityId: 'C1',
+          method: 'POST',
+          targetUrl: waiterTarget,
+          turns: [
+            {
+              action: { type: 'click', target: '#wait', arguments: '' },
+              signals: { ...blankSignals(), url: waiterTarget, domText: 'ready' },
+              consequential: { key: sha(`wait-${stamp}`) },
+            },
+          ],
+          nowMs: 1,
+        });
+        await host.tick();
+        expect(await queue.getByTaskId(org, 'waiter')).toMatchObject({ status: 'queued' });
+        await queue.enqueueControl({
+          id: `cwait${stamp}`,
+          organizationId: org,
+          kind: 'cancel',
+          taskId: 'waiter',
+          nowMs: 2,
+        });
+        await host.tick();
+        expect(host.report().reasons.waiter).toBe('cancelled');
+        await queue.enqueueControl({
+          id: `cstop${stamp}`,
+          organizationId: org,
+          kind: 'stop_everything',
+          nowMs: 3,
+        });
+        await host.tick();
+      },
+    });
+    expect(first.launches.map((launch) => launch.taskId)).toEqual(['holder']);
+    expect(first.dispatches.map((note) => note.taskId)).not.toContain('early');
+    expect(first.dispatches.map((note) => note.taskId)).not.toContain('waiter');
+    expect(await queue.getByTaskId(org, 'waiter')).toMatchObject({ status: 'cancelled' });
+    expect(await queue.getByTaskId(org, 'early')).toMatchObject({ status: 'cancelled' });
+    await db.prisma.$executeRawUnsafe(
+      `DELETE FROM "execution_org_stop" WHERE "organization_id" = $1`,
+      org,
+    );
+    const resumed = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId: `wcb${stamp}`,
+      slots: 1,
+      root,
+      now: () => 4,
+      once: true,
+    });
+    expect(resumed.launches).toEqual([]);
+    expect(resumed.dispatches).toEqual([]);
+    expect(await queue.getByTaskId(org, 'waiter')).toMatchObject({ status: 'cancelled' });
+    expect(await queue.getByTaskId(org, 'early')).toMatchObject({ status: 'cancelled' });
+    const claimed = await queue.claim({
+      organizationId: org,
+      workerId: `wcc${stamp}`,
+      limit: 5,
+      nowMs: 5,
+      leaseMs: 1_000,
+    });
+    expect(claimed.map((row) => row.taskId)).not.toContain('waiter');
+    expect(claimed.map((row) => row.taskId)).not.toContain('early');
+  });
+
   it('runs the fixture CLI without a database URL', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fixture-'));
     const report = await runHost(

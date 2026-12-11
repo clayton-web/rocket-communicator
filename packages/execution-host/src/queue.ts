@@ -38,6 +38,9 @@ export type QueueStatus =
 
 export type ControlKind = 'cancel' | 'redirect' | 'stop_everything' | 'kill' | 'approve';
 
+/** Result of cancelling a task the coordinator has not claimed. */
+export type UnclaimedCancel = 'cancelled' | 'not_found' | 'already_running';
+
 export interface QueuedTask {
   readonly id: string;
   readonly organizationId: string;
@@ -126,6 +129,11 @@ export interface TaskQueue {
   enqueueControl(input: EnqueueControl): Promise<void>;
   claim(input: ClaimInput): Promise<readonly QueuedTask[]>;
   claimControls(input: ClaimInput): Promise<readonly QueueControl[]>;
+  /**
+   * Cancel one queued task row. A running or leased row is left alone.
+   * The update is the only thing that reports `cancelled`.
+   */
+  cancelQueued(organizationId: string, taskId: string): Promise<UnclaimedCancel>;
   markRunning(id: string, workerId: string, nowMs: number, leaseMs: number): Promise<void>;
   finish(
     id: string,
@@ -346,6 +354,9 @@ export function createMemoryQueue(): TaskQueue {
     claimControls(input) {
       return exclusive(() => take(rows, input, true).map(viewControl));
     },
+    cancelQueued(organizationId, taskId) {
+      return exclusive(() => cancelUnclaimed(rows, organizationId, taskId));
+    },
     markRunning(id, workerId, nowMs, leaseMs) {
       return exclusive(() => {
         const row = rows.find((item) => item.id === id && item.leaseOwner === workerId);
@@ -411,12 +422,36 @@ export function createMemoryQueue(): TaskQueue {
     getByTaskId(organizationId, taskId) {
       return exclusive(() => {
         const row = rows.find(
-          (item) => item.organizationId === organizationId && item.taskId === taskId,
+          (item) =>
+            item.organizationId === organizationId &&
+            item.taskId === taskId &&
+            item.capabilityId !== CONTROL_CAPABILITY,
         );
         return row ? viewTask(row) : null;
       });
     },
   };
+
+  function cancelUnclaimed(
+    all: MemoryRow[],
+    organizationId: string,
+    taskId: string,
+  ): UnclaimedCancel {
+    const row = all.find(
+      (item) =>
+        item.organizationId === organizationId &&
+        item.taskId === taskId &&
+        item.capabilityId !== CONTROL_CAPABILITY,
+    );
+    if (!row || (row.status !== 'queued' && row.status !== 'leased' && row.status !== 'running')) {
+      return 'not_found';
+    }
+    if (row.status !== 'queued') return 'already_running';
+    row.status = 'cancelled';
+    row.leaseOwner = null;
+    row.leaseExpiresAtMs = null;
+    return 'cancelled';
+  }
 
   function take(all: MemoryRow[], input: ClaimInput, controls: boolean): MemoryRow[] {
     if (input.limit <= 0) return [];

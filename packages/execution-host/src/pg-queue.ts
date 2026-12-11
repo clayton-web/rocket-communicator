@@ -221,6 +221,41 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         return rows.map(viewControl);
       });
     },
+    async cancelQueued(organizationId, taskId) {
+      return db.$transaction(async (tx) => {
+        const updated = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+          `
+          UPDATE "execution_task_queue"
+          SET "status" = 'cancelled',
+              "lease_owner" = NULL,
+              "lease_expires_at" = NULL,
+              "updated_at" = CURRENT_TIMESTAMP
+          WHERE "organization_id" = $1
+            AND "task_id" = $2
+            AND "capability_id" <> 'control'
+            AND "status" = 'queued'
+          RETURNING "id"
+          `,
+          organizationId,
+          taskId,
+        );
+        if (updated.length > 0) return 'cancelled' as const;
+        const existing = await tx.$queryRawUnsafe<Array<{ status: string }>>(
+          `
+          SELECT "status"
+          FROM "execution_task_queue"
+          WHERE "organization_id" = $1
+            AND "task_id" = $2
+            AND "capability_id" <> 'control'
+          `,
+          organizationId,
+          taskId,
+        );
+        const status = existing[0]?.status;
+        if (status === 'leased' || status === 'running') return 'already_running' as const;
+        return 'not_found' as const;
+      });
+    },
     async markRunning(id, workerId, nowMs, leaseMs) {
       await db.$executeRawUnsafe(
         `
@@ -326,7 +361,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
     },
     async getByTaskId(organizationId, taskId) {
       const rows = await db.$queryRawUnsafe<QueueSqlRow[]>(
-        `${ROW_SQL} WHERE "organization_id" = $1 AND "task_id" = $2 LIMIT 1`,
+        `${ROW_SQL} WHERE "organization_id" = $1 AND "task_id" = $2 AND "capability_id" <> 'control' LIMIT 1`,
         organizationId,
         taskId,
       );

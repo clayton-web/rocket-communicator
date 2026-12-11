@@ -94,6 +94,8 @@ export interface HostReport {
   readonly dispatches: readonly DispatchNote[];
   readonly halted: boolean;
   readonly graceful: boolean;
+  /** Set when shutdown could not write execution_org_stop. Scenarios were still stopped. */
+  readonly stopWriteError: string | null;
 }
 
 export interface ExecutionHost {
@@ -186,6 +188,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   const approvalStarted = new Map<string, number>();
   let halted = false;
   let graceful = false;
+  let stopWriteError: string | null = null;
 
   function remember(taskId: string, reason: string): void {
     if (!reasons.has(taskId)) reasons.set(taskId, reason);
@@ -233,8 +236,13 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     const taskId = control.taskId;
     if (!taskId) return;
     if (control.kind === 'cancel') {
-      remember(taskId, 'cancelled');
-      await coordinator.cancel(taskId);
+      if (coordinator.task(taskId)) {
+        remember(taskId, 'cancelled');
+        await coordinator.cancel(taskId);
+        return;
+      }
+      const outcome = await queue.cancelQueued(options.organizationId, taskId);
+      remember(taskId, outcome);
       return;
     }
     if (control.kind === 'approve') {
@@ -424,8 +432,14 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   async function shutdown(nowMs: number): Promise<void> {
-    await options.orgStop?.set('shutdown', nowMs);
     halted = true;
+    try {
+      await options.orgStop?.set('shutdown', nowMs);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stopWriteError = message;
+      console.error(`execution_org_stop write failed: ${message}`);
+    }
     options.launcher.stop?.();
     if (!graceful) {
       await coordinator.stopEverything(nowMs);
@@ -530,6 +544,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         dispatches: coordinator.dispatches(),
         halted,
         graceful,
+        stopWriteError,
       };
     },
   };

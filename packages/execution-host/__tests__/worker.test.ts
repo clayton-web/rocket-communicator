@@ -393,6 +393,101 @@ describe('execution host worker', () => {
     expect(host.report().tasks.find((task) => task.id === 'other')?.status).toBe('cancelled');
   });
 
+  it('cancels a task that has not been claimed and does not launch it', async () => {
+    let now = 0;
+    const { host, queue, launcher } = harness(() => now, 1);
+    await enqueue(queue, {
+      taskId: 'holder',
+      turns: [turn('hold', { action: null, holdOutstanding: true })],
+    });
+    await host.tick();
+    await enqueue(queue, {
+      taskId: 'waiter',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/waiter',
+      turns: [turn('wait', { consequential: { key: digest('waiter') } })],
+      nowMs: 1,
+    });
+    now = 1;
+    await host.tick();
+    expect(await queue.getByTaskId('org_test', 'waiter')).toMatchObject({ status: 'queued' });
+    await enqueue(queue, {
+      taskId: 'early',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/early',
+      turns: [turn('early', { consequential: { key: digest('early') } })],
+      nowMs: 2,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-waiter',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'waiter',
+      nowMs: 2,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-early',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'early',
+      nowMs: 2,
+    });
+    now = 2;
+    await host.tick();
+    expect(host.report().reasons.waiter).toBe('cancelled');
+    expect(host.report().reasons.early).toBe('cancelled');
+    expect(await queue.getByTaskId('org_test', 'waiter')).toMatchObject({ status: 'cancelled' });
+    expect(await queue.getByTaskId('org_test', 'early')).toMatchObject({ status: 'cancelled' });
+    expect(launcher.calls.map((call) => call.taskId)).toEqual(['holder']);
+    await queue.enqueueControl({
+      id: 'ctrl-holder',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'holder',
+      nowMs: 3,
+    });
+    now = 3;
+    await host.tick();
+    expect(host.report().tasks.find((task) => task.id === 'waiter')).toBeUndefined();
+    expect(host.report().tasks.find((task) => task.id === 'early')).toBeUndefined();
+    expect(launcher.calls.map((call) => call.taskId)).toEqual(['holder']);
+    expect(host.report().dispatches.map((note) => note.taskId)).not.toContain('waiter');
+    expect(host.report().dispatches.map((note) => note.taskId)).not.toContain('early');
+  });
+
+  it('reports not_found or already_running when a cancel changes no queued row', async () => {
+    const { host, queue } = harness(() => 0, 1);
+    await enqueue(queue, { taskId: 'busy', turns: [turn('a'), turn('b')] });
+    const claimed = await queue.claim({
+      organizationId: 'org_test',
+      workerId: 'other',
+      limit: 1,
+      nowMs: 0,
+      leaseMs: 60_000,
+    });
+    expect(claimed[0]?.id).toBe('q-busy');
+    await queue.markRunning('q-busy', 'other', 0, 60_000);
+    await queue.enqueueControl({
+      id: 'ctrl-missing',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'absent',
+      nowMs: 0,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-busy',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'busy',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(host.report().reasons.absent).toBe('not_found');
+    expect(host.report().reasons.busy).toBe('already_running');
+    expect(await queue.getByTaskId('org_test', 'busy')).toMatchObject({ status: 'running' });
+    expect(host.report().launches).toEqual([]);
+  });
+
   it('leaves a queued task alone when a step arrives after a graceful stop', async () => {
     let now = 0;
     const { host, queue } = harness(() => now, 1);
@@ -825,5 +920,57 @@ describe('host loop', () => {
     expect(await secondQueue.getByTaskId('org_test', 'live')).toMatchObject({
       status: 'cancelled',
     });
+  });
+
+  it('stops the scenario when the org stop write fails', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-stop-write-'));
+    const queue = createMemoryQueue();
+    let stopped = false;
+    let release: (result: { ok: boolean; effects: number }) => void = () => undefined;
+    const held = new Promise<{ ok: boolean; effects: number }>((resolve) => {
+      release = resolve;
+    });
+    const host = createExecutionHost({
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-stop',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-stop',
+      launcher: {
+        launch: () => held,
+        stop() {
+          stopped = true;
+          release({ ok: false, effects: 0 });
+        },
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      orgStop: {
+        isSet: async () => false,
+        set: async () => {
+          throw new Error('latch down');
+        },
+      },
+    });
+    await enqueue(queue, { taskId: 'live', turns: [turn('a'), turn('b')] });
+    await host.tick();
+    const logged: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      await host.shutdown(2);
+    } finally {
+      console.error = original;
+    }
+    expect(stopped).toBe(true);
+    expect(host.report().stopWriteError).toBe('latch down');
+    expect(logged.some((line) => line.includes('latch down'))).toBe(true);
+    expect(await queue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'cancelled' });
   });
 });
