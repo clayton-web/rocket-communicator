@@ -197,6 +197,10 @@ export function redactedUrl(url: string): { host: string; urlSha256: string } {
 const REDACTED = '[redacted]';
 /** Nested diagnostics past this are replaced whole. Deeper walks blow the stack. */
 const MAX_STRUCTURE_DEPTH = 32;
+/** Longer diagnostics are replaced whole so a scan cannot run away. */
+const MAX_EMBEDDED_SCAN = 256 * 1024;
+const MAX_KEY_LEN = 64;
+const MAX_VALUE_LEN = 4_096;
 
 /**
  * One scrubber for logs, errors, stop files, and other diagnostic text.
@@ -213,24 +217,15 @@ export function redactDiagnostic(text: string): string {
 }
 
 function scrubDiagnostic(text: string): string {
-  const withoutHeaders = redactStructuredSecrets(text, 0)
+  if (text.length > MAX_EMBEDDED_SCAN) throw new Error('redaction-length');
+  const withoutHeaders = maskEmbeddedSecrets(redactStructuredSecrets(text, 0))
     .replace(/(authorization\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(cookie\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(x-api-key\s*[:=]\s*)([^\r\n]+)/gi, `$1${REDACTED}`)
     .replace(/(\bapi[_-]?key\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi, `$1${REDACTED}`)
     .replace(/\bBearer\s+\S+/gi, `Bearer ${REDACTED}`);
-  const withoutUserinfo = withoutHeaders.replace(
-    /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi,
-    `$1${REDACTED}@`,
-  );
-  const withoutUrls = withoutUserinfo.replace(/https?:\/\/[^\s'")]+/gi, (url) =>
-    redactUrlText(url),
-  );
-  return withoutUrls.replace(
-    /(^|[?&#;\s&])([^?&#;=\s]+)=([^&#\s]*)/g,
-    (full, prefix: string, name: string) =>
-      isCredentialParam(name) ? `${prefix}${name}=${REDACTED}` : full,
-  );
+  const withoutUserinfo = redactUserinfo(withoutHeaders);
+  return withoutUserinfo.replace(/https?:\/\/[^\s'")]+/gi, (url) => redactUrlText(url));
 }
 
 /** JSON object values and quoted forms whose key is a credential name. */
@@ -241,6 +236,13 @@ function redactStructuredSecrets(text: string, depth: number): string {
   while (index < text.length) {
     const pair = readStructuredPair(text, index);
     if (!pair) {
+      if (/[A-Za-z_]/.test(text[index] ?? '')) {
+        let end = index + 1;
+        while (end < text.length && /[\w%-]/.test(text[end] ?? '')) end += 1;
+        out += text.slice(index, end);
+        index = end;
+        continue;
+      }
       out += text[index] ?? '';
       index += 1;
       continue;
@@ -261,6 +263,186 @@ function redactStructuredSecrets(text: string, depth: number): string {
     index = pair.valueEnd;
   }
   return out;
+}
+
+/**
+ * Secrets written inside a free-text value (`{"note":"password=X"}`).
+ * Field-name redaction does not see those. Only the secret portion is masked.
+ * The walk is linear: fixed key and value caps, no nested quantifiers.
+ */
+function maskEmbeddedSecrets(text: string): string {
+  const parts: string[] = [];
+  let index = 0;
+  let plain = 0;
+  const flush = (end: number) => {
+    if (end > plain) parts.push(text.slice(plain, end));
+    plain = end;
+  };
+  while (index < text.length) {
+    const ch = text[index] ?? '';
+    if (!/[A-Za-z_%-]/.test(ch)) {
+      index += 1;
+      continue;
+    }
+    const special = matchObviousCredential(text, index);
+    if (special) {
+      flush(index);
+      parts.push(special.replacement);
+      index = special.end;
+      plain = index;
+      continue;
+    }
+    const pair = matchEmbeddedPair(text, index);
+    if (pair) {
+      flush(index);
+      parts.push(pair.replacement);
+      index = pair.end;
+      plain = index;
+      continue;
+    }
+    index += 1;
+  }
+  flush(text.length);
+  return parts.join('');
+}
+
+function matchEmbeddedPair(
+  text: string,
+  index: number,
+): { replacement: string; end: number } | null {
+  const previous = index === 0 ? '' : (text[index - 1] ?? '');
+  if (previous !== '' && /[A-Za-z0-9_]/.test(previous)) return null;
+  if (!/[A-Za-z_]/.test(text[index] ?? '')) return null;
+  let cursor = index + 1;
+  const keyLimit = Math.min(text.length, index + MAX_KEY_LEN);
+  while (cursor < keyLimit && /[A-Za-z0-9_%-]/.test(text[cursor] ?? '')) cursor += 1;
+  const key = text.slice(index, cursor);
+  let separatorAt = cursor;
+  for (let skipped = 0; skipped < 6 && separatorAt < text.length; skipped += 1) {
+    const ch = text[separatorAt] ?? '';
+    if (ch !== ' ' && ch !== '\t' && ch !== '\\' && ch !== '"' && ch !== "'") break;
+    separatorAt += 1;
+  }
+  const separator = text[separatorAt];
+  if (separator !== ':' && separator !== '=') return null;
+  if (!isCredentialParam(key)) return null;
+  let valueAt = separatorAt + 1;
+  for (let skipped = 0; skipped < 6 && valueAt < text.length; skipped += 1) {
+    const ch = text[valueAt] ?? '';
+    if (ch !== ' ' && ch !== '\t' && ch !== '\\') break;
+    valueAt += 1;
+  }
+  const quote = text[valueAt];
+  if (quote === '"' || quote === "'") {
+    const content = valueAt + 1;
+    let end = content;
+    const limit = Math.min(text.length, content + MAX_VALUE_LEN);
+    while (end < limit) {
+      const ch = text[end] ?? '';
+      if (ch === '\\' || ch === quote) break;
+      end += 1;
+    }
+    const keptQuote = text[end] === quote ? quote : '';
+    const closeAt = text[end] === quote ? end + 1 : end;
+    return {
+      replacement: `${text.slice(index, content)}${REDACTED}${keptQuote}`,
+      end: closeAt,
+    };
+  }
+  const limit = Math.min(text.length, valueAt + MAX_VALUE_LEN);
+  let end = valueAt;
+  while (end < limit && !/[\s,;&"'\\}<>]/.test(text[end] ?? '')) end += 1;
+  if (end === valueAt) return null;
+  return { replacement: `${text.slice(index, valueAt)}${REDACTED}`, end };
+}
+
+function matchObviousCredential(
+  text: string,
+  index: number,
+): { replacement: string; end: number } | null {
+  const previous = index === 0 ? '' : (text[index - 1] ?? '');
+  if (previous !== '' && /[A-Za-z0-9_]/.test(previous)) return null;
+  const ch = text[index] ?? '';
+  if (
+    ch !== 'b' &&
+    ch !== 'B' &&
+    ch !== 's' &&
+    ch !== 'S' &&
+    ch !== 'e' &&
+    ch !== 'E' &&
+    ch !== '-'
+  ) {
+    return null;
+  }
+  const bearer = text.slice(index, index + 7);
+  if (bearer.toLowerCase() === 'bearer ' || bearer.toLowerCase() === 'bearer\t') {
+    const value = readToken(text, index + 7);
+    if (!value) return null;
+    return { replacement: `${bearer}${REDACTED}`, end: value.end };
+  }
+  const prefix = text.slice(index, index + 10).toLowerCase();
+  if (prefix.startsWith('sb_secret_')) {
+    const value = readToken(text, index + 'sb_secret_'.length);
+    if (!value || value.end - (index + 'sb_secret_'.length) < 4) return null;
+    return { replacement: `sb_secret_${REDACTED}`, end: value.end };
+  }
+  if (prefix.startsWith('sk-') || prefix.startsWith('sk_')) {
+    const mark = prefix.startsWith('sk-') ? 3 : 3;
+    const value = readToken(text, index + mark);
+    if (!value || value.end - (index + mark) < 8) return null;
+    return { replacement: `${text.slice(index, index + mark)}${REDACTED}`, end: value.end };
+  }
+  if (text.startsWith('-----BEGIN ', index)) {
+    const marker = 'PRIVATE KEY-----';
+    const headerAt = text.indexOf(marker, index);
+    if (headerAt === -1 || headerAt - index > 40) return null;
+    const headerStop = headerAt + marker.length;
+    const endAt = text.indexOf('-----END ', headerStop);
+    if (endAt === -1 || endAt - index > 8_192) {
+      return {
+        replacement: `${text.slice(index, headerStop)}\n${REDACTED}`,
+        end: Math.min(text.length, headerStop + 8_192),
+      };
+    }
+    let closeEnd = endAt;
+    const closeLimit = Math.min(text.length, endAt + 80);
+    while (closeEnd < closeLimit && text[closeEnd] !== '\n' && text[closeEnd] !== '"') {
+      closeEnd += 1;
+    }
+    return {
+      replacement: `${text.slice(index, headerStop)}\n${REDACTED}\n${text.slice(endAt, closeEnd)}`,
+      end: closeEnd,
+    };
+  }
+  if (text.startsWith('eyJ', index)) {
+    const end = readJwt(text, index);
+    if (end !== null) return { replacement: REDACTED, end };
+  }
+  return null;
+}
+
+function readToken(text: string, start: number): { end: number } | null {
+  let end = start;
+  const limit = Math.min(text.length, start + MAX_VALUE_LEN);
+  while (end < limit && /[A-Za-z0-9_\-~.+/=]/.test(text[end] ?? '')) end += 1;
+  if (end === start) return null;
+  return { end };
+}
+
+/** Three base64url segments. Fixed caps, so a near-match stays linear. */
+function readJwt(text: string, start: number): number | null {
+  let cursor = start;
+  for (let part = 0; part < 3; part += 1) {
+    const partStart = cursor;
+    const limit = Math.min(text.length, partStart + 512);
+    while (cursor < limit && /[A-Za-z0-9_-]/.test(text[cursor] ?? '')) cursor += 1;
+    if (cursor - partStart < 10) return null;
+    if (part < 2) {
+      if (text[cursor] !== '.') return null;
+      cursor += 1;
+    }
+  }
+  return cursor;
 }
 
 function readStructuredPair(
@@ -353,6 +535,49 @@ function readStructuredKey(text: string, start: number): { name: string; end: nu
   let cursor = start + 1;
   while (cursor < text.length && /[\w-]/.test(text[cursor] ?? '')) cursor += 1;
   return { name: text.slice(start, cursor), end: cursor };
+}
+
+/** `scheme://userinfo@host` without letting a long letter run backtrack. */
+function redactUserinfo(text: string): string {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    const scheme = text.indexOf('://', index);
+    if (scheme === -1) {
+      out += text.slice(index);
+      break;
+    }
+    let start = scheme - 1;
+    while (start >= index) {
+      const code = text.charCodeAt(start);
+      const ok =
+        (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        text[start] === '+' ||
+        text[start] === '.' ||
+        text[start] === '-';
+      if (!ok) break;
+      start -= 1;
+    }
+    start += 1;
+    const first = text.charCodeAt(start);
+    if (start >= scheme || first < 65 || (first > 90 && first < 97) || first > 122) {
+      out += text.slice(index, scheme + 3);
+      index = scheme + 3;
+      continue;
+    }
+    const slash = text.indexOf('/', scheme + 3);
+    const at = text.indexOf('@', scheme + 3);
+    if (at === -1 || at - scheme > 512 || (slash !== -1 && slash < at)) {
+      out += text.slice(index, scheme + 3);
+      index = scheme + 3;
+      continue;
+    }
+    out += `${text.slice(index, scheme + 3)}${REDACTED}`;
+    index = at;
+  }
+  return out;
 }
 
 function redactUrlText(raw: string): string {
