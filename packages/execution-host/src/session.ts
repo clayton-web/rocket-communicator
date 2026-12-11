@@ -24,6 +24,7 @@ import { claimHostApproval } from './approval-claim.js';
 import type { OrgStopReason } from './org-stop.js';
 import { readOrgStop, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
+import type { GuestFirewallState } from './guest-firewall.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 
 export interface SessionOptions {
@@ -41,6 +42,7 @@ export interface SessionOptions {
   readonly signal?: AbortSignal;
   readonly pollMs?: number;
   readonly maxPolls?: number;
+  readonly guestFirewall?: () => Promise<GuestFirewallState>;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -159,6 +161,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         await setOrgStop(db, options.organizationId, reason, new Date(atMs));
       },
     },
+    guestFirewall: options.guestFirewall,
   });
 
   if (options.drive) await options.drive(host);

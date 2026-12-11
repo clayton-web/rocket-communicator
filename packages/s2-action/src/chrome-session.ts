@@ -1,5 +1,5 @@
 import { createHash, X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { GATE_HOST, GATE_ORIGIN } from './ids.js';
@@ -238,6 +238,7 @@ export class ChromeSession {
   private readonly page: PwPage;
   private readonly runDir: string;
   private driverInitiator: RequestInitiator | null = null;
+  private scratch = '';
 
   private constructor(runDir: string, browser: PwBrowser, context: PwContext, page: PwPage) {
     this.runDir = runDir;
@@ -287,6 +288,7 @@ export class ChromeSession {
       serviceWorkers: 'block',
     });
     const session = new ChromeSession(runDir, browser, context, await context.newPage());
+    session.scratch = scratch;
     await context.route('**/*', (route) => session.onRoute(route));
     await context.routeWebSocket(
       () => true,
@@ -298,7 +300,19 @@ export class ChromeSession {
   }
 
   async close(): Promise<void> {
-    await this.browser.close();
+    try {
+      await this.browser.close();
+    } finally {
+      if (this.scratch.startsWith('/tmp/s2-scratch-')) {
+        rmSync(this.scratch, { recursive: true, force: true });
+      }
+    }
+  }
+
+  /** Navigate to a page that never settles. The caller aborts the scenario. */
+  async hang(): Promise<void> {
+    await this.context.route('**/*', () => new Promise(() => undefined));
+    await this.page.goto('https://example.test/linger', { timeout: 0, waitUntil: 'commit' });
   }
 
   async observe(target: '/form' | '/rotate'): Promise<ChromeResponse> {

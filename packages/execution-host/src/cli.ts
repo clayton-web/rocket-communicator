@@ -13,6 +13,7 @@ import { takeDatabaseUrl } from './env.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
+import { verifyInstalledGuestFirewall } from './guest-firewall.js';
 import { runOnDatabase } from './session.js';
 import type { HostReport } from './worker.js';
 
@@ -45,6 +46,8 @@ const KNOWN_ERRORS = new Set([
   'reconcile_dispatched',
   'worker_id_required',
   'organization_id_required',
+  'guest_firewall_missing',
+  'guest_firewall_unverified',
 ]);
 
 function loadFixture(file: string, organizationId: string, nowMs: number): EnqueueTask[] {
@@ -133,6 +136,7 @@ export async function runHost(
       launcher,
       once: args.once,
       signal: stop.signal,
+      guestFirewall: verifyInstalledGuestFirewall,
     });
   } finally {
     await prisma.$disconnect();

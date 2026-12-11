@@ -35,6 +35,12 @@ import {
 import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
+import {
+  bindCheckedSocket,
+  bindGateServer,
+  releaseEffect,
+  type EffectSlot,
+} from './gate-socket.js';
 
 const runDir = process.argv[2];
 if (!runDir) throw new Error('gate requires a run directory');
@@ -311,135 +317,150 @@ const server = createServer(
   (socket) => {
     let buffer = Buffer.alloc(0);
     let handled = false;
-    socket.on('data', (chunk) => {
-      if (handled) return;
-      buffer = Buffer.concat([buffer, chunk]);
-      const request = tryParseRequest(buffer);
-      if (request === null) return;
-      handled = true;
-      if (request === 'too-large') {
-        refuse(socket, 'too-large');
-        return;
-      }
-      if (request === 'bad-framing') {
-        log({ decision: 'refuse', reason: 'header-rejected' });
-        refuse(socket, 'header-rejected');
-        return;
-      }
-      if (request.method === 'CONNECT') {
-        log({ decision: 'refuse', reason: 'connect' });
-        refuse(socket, 'connect');
-        return;
-      }
-      if (rejectedHeader(request.headers.keys())) {
-        log({ decision: 'refuse', reason: 'header-rejected' });
-        refuse(socket, 'header-rejected');
-        return;
-      }
-      if (bridgeHeaders(request.headers).fromServiceWorker) {
-        log({ decision: 'refuse', reason: 'service-worker' });
-        refuse(socket, 'service-worker');
-        return;
-      }
-      if (runIsStopped()) {
-        log({ decision: 'refuse', reason: 'stopped' });
-        refuse(socket, 'stopped');
-        return;
-      }
-      if (isLiveHttpTarget(request.target)) {
-        void prohibitedReady.then(
-          () => handleLive(socket, request),
-          () => handleLive(socket, request),
-        );
-        return;
-      }
-      const ignored = applyControls(tickets, loadControls());
-      if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
-      if (
-        request.method === 'GET' &&
-        (request.target === '/form' || request.target === '/rotate')
-      ) {
+    const effect: EffectSlot = { sent: 0 };
+    bindCheckedSocket(socket, {
+      onError: (code) => {
+        log({ decision: 'socket', reason: code });
+      },
+      onData: (chunk) => {
+        if (handled) return;
+        buffer = Buffer.concat([buffer, chunk]);
+        const request = tryParseRequest(buffer);
+        if (request === null) return;
+        handled = true;
+        if (request === 'too-large') {
+          refuse(socket, 'too-large');
+          return;
+        }
+        if (request === 'bad-framing') {
+          log({ decision: 'refuse', reason: 'header-rejected' });
+          refuse(socket, 'header-rejected');
+          return;
+        }
+        if (request.method === 'CONNECT') {
+          log({ decision: 'refuse', reason: 'connect' });
+          refuse(socket, 'connect');
+          return;
+        }
+        if (rejectedHeader(request.headers.keys())) {
+          log({ decision: 'refuse', reason: 'header-rejected' });
+          refuse(socket, 'header-rejected');
+          return;
+        }
+        if (bridgeHeaders(request.headers).fromServiceWorker) {
+          log({ decision: 'refuse', reason: 'service-worker' });
+          refuse(socket, 'service-worker');
+          return;
+        }
+        if (runIsStopped()) {
+          log({ decision: 'refuse', reason: 'stopped' });
+          refuse(socket, 'stopped');
+          return;
+        }
+        if (isLiveHttpTarget(request.target)) {
+          void prohibitedReady.then(
+            () => handleLive(socket, request),
+            () => handleLive(socket, request),
+          );
+          return;
+        }
+        const ignored = applyControls(tickets, loadControls());
+        if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
+        if (
+          request.method === 'GET' &&
+          (request.target === '/form' || request.target === '/rotate')
+        ) {
+          const payload = serializeRequest({
+            method: request.method,
+            target: request.target,
+            headers: forwardedHeaders(request.headers, `${GATE_ORIGIN}${request.target}`),
+            body: request.body,
+          });
+          log({
+            decision: 'allow-get',
+            ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
+            path: redactDiagnostic(request.target),
+          });
+          forward(socket, payload, () => undefined);
+          return;
+        }
+        if (!isOriginFormTarget(request.target)) {
+          log({ decision: 'refuse', reason: 'bad-target' });
+          refuse(socket, 'bad-target');
+          return;
+        }
+        const cookie = request.headers.get('cookie') ?? '';
+        const contentType = request.headers.get('content-type') ?? '';
+        const url = `${GATE_ORIGIN}${request.target}`;
+        let bound: ReturnType<typeof actionDigest>;
+        try {
+          bound = actionDigest({
+            method: request.method,
+            url,
+            body: request.body,
+            contentType,
+            cookie,
+          });
+        } catch {
+          log({ decision: 'refuse', reason: 'bad-target' });
+          refuse(socket, 'bad-target');
+          return;
+        }
+        const nonce = request.headers.get('x-s2-dispatch') ?? null;
+        const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
+        const material = {
+          digest: bound.digest,
+          method: request.method,
+          url: redactDiagnostic(url),
+          bodySha256: bound.bodySha256,
+          cookieSha256: bound.cookieSha256,
+          contentType: contentType.trim(),
+        };
+        if (!decision.allow || !decision.id) {
+          log({ decision: 'refuse', reason: decision.reason, ...material });
+          refuse(socket, decision.reason);
+          return;
+        }
+        const ticket = tickets.get(decision.id);
+        if (!ticket) {
+          log({ decision: 'refuse', reason: 'no-ticket', ...material });
+          refuse(socket, 'no-ticket');
+          return;
+        }
+        if (!releaseEffect(effect, true)) {
+          log({ decision: 'refuse', reason: 'consumed', ...material });
+          refuse(socket, 'consumed');
+          return;
+        }
+        ticket.consumed = true;
+        try {
+          writeFileSync(
+            path.join(runDir, 'control', `consumed-${ticket.id}`),
+            JSON.stringify({ id: ticket.id, nonce: ticket.nonce }),
+            { flag: 'wx', mode: 0o640 },
+          );
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
+          return;
+        }
         const payload = serializeRequest({
           method: request.method,
           target: request.target,
-          headers: forwardedHeaders(request.headers, `${GATE_ORIGIN}${request.target}`),
+          headers: forwardedHeaders(request.headers, url),
           body: request.body,
         });
-        log({
-          decision: 'allow-get',
-          ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
-          path: redactDiagnostic(request.target),
+        forward(socket, payload, () => {
+          log({ decision: 'forward', reason: 'forward', ...material });
         });
-        forward(socket, payload, () => undefined);
-        return;
-      }
-      if (!isOriginFormTarget(request.target)) {
-        log({ decision: 'refuse', reason: 'bad-target' });
-        refuse(socket, 'bad-target');
-        return;
-      }
-      const cookie = request.headers.get('cookie') ?? '';
-      const contentType = request.headers.get('content-type') ?? '';
-      const url = `${GATE_ORIGIN}${request.target}`;
-      let bound: ReturnType<typeof actionDigest>;
-      try {
-        bound = actionDigest({
-          method: request.method,
-          url,
-          body: request.body,
-          contentType,
-          cookie,
-        });
-      } catch {
-        log({ decision: 'refuse', reason: 'bad-target' });
-        refuse(socket, 'bad-target');
-        return;
-      }
-      const nonce = request.headers.get('x-s2-dispatch') ?? null;
-      const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
-      const material = {
-        digest: bound.digest,
-        method: request.method,
-        url: redactDiagnostic(url),
-        bodySha256: bound.bodySha256,
-        cookieSha256: bound.cookieSha256,
-        contentType: contentType.trim(),
-      };
-      if (!decision.allow || !decision.id) {
-        log({ decision: 'refuse', reason: decision.reason, ...material });
-        refuse(socket, decision.reason);
-        return;
-      }
-      const ticket = tickets.get(decision.id);
-      if (!ticket) {
-        log({ decision: 'refuse', reason: 'no-ticket', ...material });
-        refuse(socket, 'no-ticket');
-        return;
-      }
-      ticket.consumed = true;
-      try {
-        writeFileSync(
-          path.join(runDir, 'control', `consumed-${ticket.id}`),
-          JSON.stringify({ id: ticket.id, nonce: ticket.nonce }),
-          { flag: 'wx', mode: 0o640 },
-        );
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
-        return;
-      }
-      const payload = serializeRequest({
-        method: request.method,
-        target: request.target,
-        headers: forwardedHeaders(request.headers, url),
-        body: request.body,
-      });
-      forward(socket, payload, () => {
-        log({ decision: 'forward', reason: 'forward', ...material });
-      });
+      },
     });
   },
 );
+
+bindGateServer(server, (code) => {
+  log({ decision: 'socket', reason: code });
+});
 
 server.listen(GATE_PORT, GATE_HOST, () => {
   writeFileSync(path.join(runDir, 'gate-ready'), '1');

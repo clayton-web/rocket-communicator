@@ -15,6 +15,7 @@ import { deriveOperationKey, type IntendedOperation } from './operation-key.js';
 import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
+import type { GuestFirewallState } from './guest-firewall.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -70,6 +71,11 @@ export interface ExecutionHostOptions {
   readonly afterTick?: () => Promise<void>;
   /** Missing claim refuses the approve control. An unsigned row cannot advance a step. */
   readonly approvals?: ApprovalVerifier;
+  /**
+   * Live hosts pass this. Absent rules or an unreadable check refuse every
+   * claim and launch. Fixture hosts omit it.
+   */
+  readonly guestFirewall?: () => Promise<GuestFirewallState>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -361,6 +367,21 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  async function requireFirewall(): Promise<void> {
+    if (!options.guestFirewall) return;
+    let status: GuestFirewallState;
+    try {
+      status = await options.guestFirewall();
+    } catch {
+      status = 'unverified';
+    }
+    if (status === 'present') return;
+    halted = true;
+    const code = status === 'missing' ? 'guest_firewall_missing' : 'guest_firewall_unverified';
+    console.error(code);
+    throw new Error(code);
+  }
+
   async function claimTasks(now: number): Promise<void> {
     const free = coordinator.slots().filter((slot) => slot.taskId === null).length;
     if (free <= 0) return;
@@ -520,6 +541,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (beforeRelease === 'set') await holdForExternalLatch(now);
     if (beforeRelease !== 'clear') halted = true;
     if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
+    await requireFirewall();
     if (!halted) await claimTasks(now);
     await options.beforeStep?.();
     const releaseGate = beforeRelease === 'clear' ? await readLatch() : beforeRelease;

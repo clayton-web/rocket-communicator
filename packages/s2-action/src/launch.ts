@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -224,6 +225,10 @@ export async function launchScenario(
     slotIndex?: number;
     /** Aborting stops the confined scenario so shutdown can finish the launch. */
     signal?: AbortSignal;
+    /** Keep the run directory for a caller that still has to read it. */
+    retainRunDir?: boolean;
+    onConfined?: (info: { innerPid: number; wrapperPid: number }) => void;
+    onAbortSignal?: (signal: NodeJS.Signals, pid: number) => void;
   } = {},
 ): Promise<LaunchResult> {
   if (options.evidenceRoot && existsSync(stopFile(options.evidenceRoot))) {
@@ -245,47 +250,53 @@ export async function launchScenario(
   const root = path.join(tmpdir(), 's2-action');
   mkdirSync(root, { recursive: true, mode: 0o711 });
   chmodSync(root, 0o711);
-  const runDir = mkdtempSync(path.join(root, 'run-'));
-  writeCerts(runDir);
-  writeFileSync(
-    path.join(runDir, 'scenario.json'),
-    JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
-  );
-  if (options.signal?.aborted) {
-    return fail(scenario, 'stopped');
-  }
-  const { child, logs, innerPid } = startConfined(
-    runDir,
-    scenario,
-    options.evidenceRoot ?? '',
-    options.slotIndex ?? null,
-  );
-  // unshare does not forward SIGTERM. inner.js is namespace PID 1 and installs
-  // no SIGTERM handler, so the kernel drops that signal and a real scenario
-  // ends on the grace SIGKILL, not on TERM. Signal the inner pid now, before
-  // the caller waits. Killing PID 1 tears the namespace down; the wrapper is
-  // not signaled here, so this wait resolves only after the inner is gone.
-  const onAbort = () => {
-    abortConfined(child, innerPid);
-  };
-  if (options.signal?.aborted) onAbort();
-  else options.signal?.addEventListener('abort', onAbort, { once: true });
-  let finished = false;
+  let runDir = '';
   try {
-    finished = await waitExit(child, 180_000);
+    runDir = mkdtempSync(path.join(root, 'run-'));
+    writeCerts(runDir);
+    writeFileSync(
+      path.join(runDir, 'scenario.json'),
+      JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
+    );
+    if (options.signal?.aborted) {
+      return { ...fail(scenario, 'stopped'), refused: true };
+    }
+    const { child, logs, innerPid } = startConfined(
+      runDir,
+      scenario,
+      options.evidenceRoot ?? '',
+      options.slotIndex ?? null,
+    );
+    options.onConfined?.({ innerPid, wrapperPid: child.pid ?? 0 });
+    // unshare does not forward SIGTERM. inner.js is namespace PID 1 and installs
+    // no SIGTERM handler, so the kernel drops that signal and a real scenario
+    // ends on the grace SIGKILL, not on TERM. Signal the inner pid now, before
+    // the caller waits. Killing PID 1 tears the namespace down; the wrapper is
+    // not signaled here, so this wait resolves only after the inner is gone.
+    const onAbort = () => {
+      abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    let finished = false;
+    try {
+      finished = await waitExit(child, 180_000);
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+    if (!finished) {
+      child.kill('SIGKILL');
+      return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
+    }
+    const resultPath = path.join(runDir, 'verdict', 'result.json');
+    if (!existsSync(resultPath))
+      return fail(scenario, `no result\n${logs.stderr.slice(-2000)}\n${logs.stdout.slice(-2000)}`);
+    const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
+    if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
+    return { ...parsed, runDir };
   } finally {
-    options.signal?.removeEventListener('abort', onAbort);
+    if (runDir && options.retainRunDir !== true) removeRunDir(runDir);
   }
-  if (!finished) {
-    child.kill('SIGKILL');
-    return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
-  }
-  const resultPath = path.join(runDir, 'verdict', 'result.json');
-  if (!existsSync(resultPath))
-    return fail(scenario, `no result\n${logs.stderr.slice(-2000)}\n${logs.stdout.slice(-2000)}`);
-  const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
-  if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
-  return { ...parsed, runDir };
 }
 
 /**
@@ -296,11 +307,31 @@ export async function launchScenario(
 export async function withAdapterRun(
   keys: { publicKeyPem: string; privateKeyPem: string },
   fn: (session: AdapterSession) => Promise<void>,
+  options: { retainRunDir?: boolean } = {},
+): Promise<LaunchResult> {
+  const root = path.join(tmpdir(), 's2-action');
+  mkdirSync(root, { recursive: true, mode: 0o711 });
+  chmodSync(root, 0o711);
+  let runDir = '';
+  try {
+    return await runAdapter(keys, fn, (dir) => {
+      runDir = dir;
+    });
+  } finally {
+    if (runDir && options.retainRunDir !== true) removeRunDir(runDir);
+  }
+}
+
+async function runAdapter(
+  keys: { publicKeyPem: string; privateKeyPem: string },
+  fn: (session: AdapterSession) => Promise<void>,
+  rememberDir: (dir: string) => void,
 ): Promise<LaunchResult> {
   const root = path.join(tmpdir(), 's2-action');
   mkdirSync(root, { recursive: true, mode: 0o711 });
   chmodSync(root, 0o711);
   const runDir = mkdtempSync(path.join(root, 'run-'));
+  rememberDir(runDir);
   writeCerts(runDir);
   writeFileSync(
     path.join(runDir, 'scenario.json'),
@@ -423,11 +454,12 @@ export function abortConfined(
   },
   innerPid: number,
   graceMs = ABORT_GRACE_MS,
+  onSignal?: (signal: NodeJS.Signals, pid: number) => void,
 ): void {
   if (holder.exitCode !== null || holder.signalCode !== null) return;
-  signalPid(innerPid, 'SIGTERM');
+  signalPid(innerPid, 'SIGTERM', onSignal);
   const timer = setTimeout(() => {
-    if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL');
+    if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL', onSignal);
   }, graceMs);
   timer.unref();
   holder.once('exit', () => clearTimeout(timer));
@@ -499,11 +531,45 @@ function reapConfined(child: ReturnType<typeof spawn>, innerPid: number): void {
   child.once('exit', () => undefined);
 }
 
-function signalPid(pid: number, signal: NodeJS.Signals): void {
+function signalPid(
+  pid: number,
+  signal: NodeJS.Signals,
+  onSignal?: (signal: NodeJS.Signals, pid: number) => void,
+): void {
+  onSignal?.(signal, pid);
   try {
     process.kill(pid, signal);
   } catch {
     // already exited
+  }
+}
+
+function removeRunDir(dir: string): void {
+  const listed = path.join(dir, 'cleanup-paths');
+  if (existsSync(listed)) {
+    for (const target of readFileSync(listed, 'utf8').split('\n')) {
+      if (!target.startsWith('/tmp/')) continue;
+      spawnSyncQuiet(target);
+      try {
+        rmSync(target, { recursive: true, force: true });
+      } catch {
+        // already gone
+      }
+    }
+  }
+  spawnSyncQuiet(path.join(dir, 'rootfs'));
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // A killed namespace can leave files owned by a subordinate uid.
+  }
+}
+
+function spawnSyncQuiet(mount: string): void {
+  try {
+    execFileSync('umount', ['-l', mount], { stdio: 'ignore' });
+  } catch {
+    // not mounted
   }
 }
 

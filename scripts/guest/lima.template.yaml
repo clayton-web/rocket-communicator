@@ -71,24 +71,120 @@ provision:
 
       # Not enforced. This file is not a packet filter and denies nothing.
       # A launched scenario is confined by its unshare network namespace.
+      # Write it once. Rewriting it on later boots wiped operator notes.
       install -d -m 0755 /etc/rocket
-      cat >/etc/rocket/network-deny <<'EOF'
+      if [[ ! -f /etc/rocket/network-deny ]]; then
+        cat >/etc/rocket/network-deny <<'EOF'
       # Not enforced. This file is not a packet filter and denies nothing.
       # A launched scenario is confined by its unshare network namespace.
       EOF
+      fi
+
+      rocket_path() {
+        local home file
+        home="$(getent passwd rocket 2>/dev/null | awk -F: 'NR==1 { print $6 }')"
+        if [[ -z "$home" || ! -d "$home" ]]; then
+          return 0
+        fi
+        file="${home}/.profile"
+        if [[ -f "$file" ]] && grep -q '/usr/sbin' "$file"; then
+          return 0
+        fi
+        printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"' 'export PATH' >>"$file"
+        chown rocket:rocket "$file" || true
+      }
+
+      install_firewall_files() {
+        install -d -m 0755 /usr/local/sbin /etc/systemd/system/network-pre.target.wants
+        cat >/usr/local/sbin/rocket-guest-firewall <<'EOF'
+      #!/bin/bash
+      # Drop new guest-originated traffic to private, link-local, CGNAT, and the
+      # Lima usernet gateway. Public internet stays open so provisioning can fetch
+      # packages. Established replies, including limactl shell, are allowed.
+      # A confined unshare network namespace starts empty and does not inherit this.
+      set -euo pipefail
+      tool() {
+        local name="$1"
+        local dir
+        for dir in /usr/sbin /sbin /usr/bin /bin; do
+          if [[ -x "${dir}/${name}" ]]; then
+            printf '%s\n' "${dir}/${name}"
+            return 0
+          fi
+        done
+        echo "missing ${name}" >&2
+        return 1
+      }
+      IPT="$(tool iptables)"
+      IP6="$(tool ip6tables)"
+      "$IPT" -N ROCKET_GUEST 2>/dev/null || "$IPT" -F ROCKET_GUEST
+      "$IPT" -C OUTPUT -j ROCKET_GUEST 2>/dev/null || "$IPT" -I OUTPUT 1 -j ROCKET_GUEST
+      "$IPT" -F ROCKET_GUEST
+      "$IPT" -A ROCKET_GUEST -o lo -j RETURN
+      "$IPT" -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      "$IPT" -A ROCKET_GUEST -p udp -d 192.168.5.3 --dport 53 -j RETURN
+      "$IPT" -A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
+      "$IPT" -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
+      "$IPT" -A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
+      "$IPT" -A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
+      "$IPT" -A ROCKET_GUEST -d 172.16.0.0/12 -j DROP
+      "$IPT" -A ROCKET_GUEST -d 192.168.0.0/16 -j DROP
+      "$IPT" -A ROCKET_GUEST -d 169.254.0.0/16 -j DROP
+      "$IPT" -A ROCKET_GUEST -d 100.64.0.0/10 -j DROP
+      "$IPT" -A ROCKET_GUEST -d 192.168.5.2 -j DROP
+      "$IP6" -N ROCKET_GUEST 2>/dev/null || "$IP6" -F ROCKET_GUEST
+      "$IP6" -C OUTPUT -j ROCKET_GUEST 2>/dev/null || "$IP6" -I OUTPUT 1 -j ROCKET_GUEST
+      "$IP6" -F ROCKET_GUEST
+      "$IP6" -A ROCKET_GUEST -o lo -j RETURN
+      "$IP6" -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      "$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
+      "$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 134 -j RETURN
+      "$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 135 -j RETURN
+      "$IP6" -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
+      "$IP6" -A ROCKET_GUEST -d fe80::/10 -j DROP
+      "$IP6" -A ROCKET_GUEST -d fc00::/7 -j DROP
+      EOF
+        chmod 0755 /usr/local/sbin/rocket-guest-firewall
+        cat >/etc/systemd/system/rocket-guest-firewall.service <<'EOF'
+      [Unit]
+      Description=Drop guest traffic to private addresses and the Lima host gateway
+      DefaultDependencies=no
+      After=local-fs.target
+      Before=network-pre.target
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/rocket-guest-firewall
+
+      [Install]
+      WantedBy=network-pre.target
+      EOF
+        ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
+          /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
+      }
+
+      install_firewall_files
+      rocket_path
 
       if [[ -f /etc/rocket/provisioned ]] \
         && [[ "$(tr -d '[:space:]' </etc/rocket/provisioned)" == "${NODE_VERSION}" ]] \
         && node --version 2>/dev/null | grep -q "^v${NODE_VERSION}$" \
         && test -u /usr/bin/newuidmap \
         && test -u /usr/bin/newgidmap \
-        && id rocket >/dev/null 2>&1; then
+        && id rocket >/dev/null 2>&1 \
+        && [[ -x /usr/sbin/iptables ]] \
+        && [[ -x /usr/sbin/ip6tables ]] \
+        && [[ -x /usr/local/sbin/rocket-guest-firewall ]]; then
+        /usr/local/sbin/rocket-guest-firewall
         exit 0
       fi
 
       PACKAGES=(
         uidmap
         openssl
+        iptables
         ca-certificates
         curl
         xz-utils
@@ -149,6 +245,8 @@ provision:
       if ! id rocket >/dev/null 2>&1; then
         useradd --create-home --user-group --shell /bin/bash rocket
       fi
+      rocket_path
+      /usr/local/sbin/rocket-guest-firewall
 
       cat >/etc/subuid <<EOF
       root:65536:65536
