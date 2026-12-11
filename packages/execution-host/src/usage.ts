@@ -7,7 +7,9 @@ export interface UsageEntry {
   readonly model: string;
   readonly capability: string;
   readonly inputTokens: number;
+  readonly cachedInputTokens: number;
   readonly outputTokens: number;
+  readonly providerReportedUsd: number | null;
   readonly measurement: 'actual' | 'estimated';
   readonly pricingVersion: string;
 }

@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
-
 import { nanoToUsd, SPEND_LIMITS_OFF, type SpendLedgerRow } from '@aicaa/rocket-core';
 import {
   createCoreExecution,
   createCoreRequest,
+  recordReconciledSpend,
   releaseCoreSpend,
   reserveCoreSpend,
   settleCoreSpend,
+  type CoreSpendUsage,
   type DbClient,
 } from '@aicaa/db';
 
@@ -107,20 +107,20 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
         return;
       }
       if (row.state === 'settled' && !settled.has(id)) {
+        const usage = usageFor(row);
         if (uncertain.has(id)) {
-          await recordReadOnly(db, organizationId, bound.executionId, row);
+          await recordReconciledSpend(db, {
+            organizationId,
+            executionId: bound.executionId,
+            callSequence: row.callSequence,
+            usage,
+          });
         } else {
           await settleCoreSpend(db, {
             organizationId,
             executionId: bound.executionId,
             callSequence: row.callSequence,
-            usage: {
-              inputTokens: row.inputTokens,
-              outputTokens: row.outputTokens,
-              calculatedUsd: nanoToUsd(row.costNano),
-              pricingVersion: boundedVersion(row.pricingVersion),
-              source: row.measurement === 'actual' ? 'provider' : 'estimated',
-            },
+            usage,
           });
         }
         settled.add(id);
@@ -129,33 +129,14 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
   };
 }
 
-async function recordReadOnly(
-  db: DbClient,
-  organizationId: string,
-  executionId: string,
-  row: SpendLedgerRow,
-): Promise<void> {
-  const existing = await db.coreUsageRecord.findFirst({
-    where: { organizationId, executionId, kind: 'calculated_cost' },
-  });
-  if (existing) return;
-  const pricingVersion = boundedVersion(row.pricingVersion);
-  const id = createHash('sha256')
-    .update(`ro:${executionId}:${row.callSequence}`)
-    .digest('hex')
-    .slice(0, 32);
-  await db.coreUsageRecord.create({
-    data: {
-      id,
-      executionId,
-      organizationId,
-      kind: 'calculated_cost',
-      quantity: null,
-      unit: 'usd',
-      costAmount: nanoToUsd(row.costNano),
-      currency: 'USD',
-      pricingVersion,
-      measurementClass: 'calculated',
-    },
-  });
+function usageFor(row: SpendLedgerRow): CoreSpendUsage {
+  return {
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    cachedInputTokens: row.cachedInputTokens,
+    calculatedUsd: nanoToUsd(row.costNano),
+    pricingVersion: boundedVersion(row.pricingVersion),
+    source: row.measurement === 'actual' ? 'provider' : 'estimated',
+    providerReportedUsd: row.providerReportedUsd,
+  };
 }

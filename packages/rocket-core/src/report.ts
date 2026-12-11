@@ -16,6 +16,8 @@ export interface ReportUsageRow {
   costAmount: number | null;
   measurementClass: MeasurementClass;
   commitmentState?: string | null;
+  /** Set on commitment rows. Reservation rows store the same number in quantity. */
+  callSequence?: number | null;
 }
 
 export interface CoreReport {
@@ -28,7 +30,11 @@ export interface CoreReport {
   tokens: string;
   tokenDetail: string;
   cost: 'n/a' | { amount: number; label: 'calculated' };
-  /** Conservative commitments. Not added into calculated cost. */
+  /** Settled usage cost priced locally, not from provider-reported tokens. */
+  estimatedUsd: number | null;
+  /** Cost figure included on the provider response. Null when the provider omitted it. */
+  providerReportedUsd: number | null;
+  /** Conservative commitments. Not added into calculated or estimated usage cost. */
   commitments: { outstanding: number; uncertain: number; settledEstimated: number };
   /** Calculated cost divided by verified_read_back rows. Null when either side is missing. */
   costPerVerifiedSuccess: number | null;
@@ -68,7 +74,9 @@ function sortedCounts(keys: string[]): Record<string, number> {
 
 /**
  * Deterministic report over already-loaded Core rows. No clock, no I/O, no AI.
- * A calculated amount is labeled "calculated" and is never a charge.
+ * A calculated amount is labeled "calculated" and is never a provider-reported cost.
+ * Headline tokens are provider-reported input plus output. Cached and uncached
+ * input rows are not added again.
  */
 export function buildCoreReport(input: {
   from: string;
@@ -102,10 +110,20 @@ export function buildCoreReport(input: {
   let missingDataCount = 0;
   let calculated = 0;
   let sawCalculated = false;
+  let estimatedUsd = 0;
+  let sawEstimated = false;
+  let providerReportedUsd = 0;
+  let sawProviderReported = false;
   let outstanding = 0;
   let uncertain = 0;
   let settledEstimated = 0;
   let providerTokens: number | null = null;
+  const reservedCalls = new Set<number>();
+  for (const row of input.usage) {
+    if (row.kind === 'reservation' && typeof row.quantity === 'number') {
+      reservedCalls.add(row.quantity);
+    }
+  }
   for (const row of input.usage) {
     classes.add(row.measurementClass);
     if (
@@ -114,13 +132,34 @@ export function buildCoreReport(input: {
     ) {
       missingDataCount += 1;
     }
-    if (row.kind === 'ai_cost_commitment' && row.costAmount !== null) {
-      if (row.commitmentState === 'outstanding') outstanding += row.costAmount;
-      else if (row.commitmentState === 'uncertain') uncertain += row.costAmount;
-      else if (row.commitmentState === 'settled') settledEstimated += row.costAmount;
-    } else if (row.measurementClass === 'calculated' && row.costAmount !== null) {
+    const amount = row.costAmount;
+    if (row.kind === 'reservation' && amount !== null) {
+      if (row.commitmentState === 'outstanding') outstanding += amount;
+      else if (row.commitmentState === 'uncertain') uncertain += amount;
+      else settledEstimated += amount;
+    } else if (row.kind === 'ai_cost_commitment' && amount !== null) {
+      const linked = typeof row.callSequence === 'number' && reservedCalls.has(row.callSequence);
+      if (row.measurementClass === 'calculated') {
+        sawCalculated = true;
+        calculated += amount;
+      } else if (
+        linked &&
+        row.measurementClass === 'estimated' &&
+        (row.commitmentState === 'settled' || row.commitmentState === 'uncertain')
+      ) {
+        sawEstimated = true;
+        estimatedUsd += amount;
+      } else if (!linked) {
+        if (row.commitmentState === 'outstanding') outstanding += amount;
+        else if (row.commitmentState === 'uncertain') uncertain += amount;
+        else if (row.commitmentState === 'settled') settledEstimated += amount;
+      }
+    } else if (row.kind === 'provider_reported_cost' && amount !== null) {
+      sawProviderReported = true;
+      providerReportedUsd += amount;
+    } else if (row.measurementClass === 'calculated' && amount !== null) {
       sawCalculated = true;
-      calculated += row.costAmount;
+      calculated += amount;
     }
     if (
       (row.kind === 'input_tokens' || row.kind === 'output_tokens') &&
@@ -152,6 +191,8 @@ export function buildCoreReport(input: {
           ? 'estimated'
           : 'n/a (deterministic)',
     cost: sawCalculated ? { amount: calculated, label: 'calculated' } : 'n/a',
+    estimatedUsd: sawEstimated ? estimatedUsd : null,
+    providerReportedUsd: sawProviderReported ? providerReportedUsd : null,
     commitments: { outstanding, uncertain, settledEstimated },
     costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,
     elapsedMs,
