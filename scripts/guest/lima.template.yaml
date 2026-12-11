@@ -14,7 +14,7 @@ containerd:
   user: false
 networks: []
 # Guest processes cannot reach services on the Mac's loopback. Requires Lima 2.3.
-networkOpts: {hostLoopback: false}
+networkOpts: { hostLoopback: false }
 # Do not publish guest ports onto the host.
 portForwards:
   - guestPortRange: [1, 65535]

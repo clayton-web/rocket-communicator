@@ -33,7 +33,7 @@ describe('Debian guest build', () => {
     expect(lima).toContain('memory: 6GiB');
     expect(lima).toContain('disk: 40GiB');
     expect(lima).toContain('nestedVirtualization: false');
-    expect(lima).toContain('networkOpts: {hostLoopback: false}');
+    expect(lima).toContain('networkOpts: { hostLoopback: false }');
     expect(lima).toContain('sha512:8fb40c025a9684d3');
     expect(lima).toContain('latest');
     expect(lima).toMatch(/drifts/);
