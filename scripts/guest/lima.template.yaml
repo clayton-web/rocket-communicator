@@ -2,6 +2,9 @@
 # Installing Lima needs a separate owner approval. This file is the prepared template.
 # The guest is not privileged: no nested virtualization, no added capabilities, and
 # no host directory is mounted. Rootless user namespaces use setuid newuidmap.
+# 2.3.0 is the first Lima that accepts networkOpts.hostLoopback. Older Lima
+# refuses this file instead of ignoring that field.
+minimumLimaVersion: '2.3.0'
 vmType: vz
 arch: aarch64
 cpus: 4
@@ -15,9 +18,16 @@ containerd:
 networks: []
 # Guest processes cannot reach services on the Mac's loopback. Requires Lima 2.3.
 networkOpts: { hostLoopback: false }
-# Do not publish guest ports onto the host.
+# Do not publish guest ports onto the host. Lima v2.3.1 disables UDP forwarding
+# only when an ignore rule's proto is udp or any (pkg/limatype ProtoAny, and
+# pkg/hostagent). A listener on 0.0.0.0 skips an ignore rule whose guestIP is
+# the default 127.0.0.1 (pkg/portfwd), which is how LLMNR and mDNS were published.
+# guestIP 0.0.0.0 with guestIPMustBeZero false matches every bind. SSH stays forwarded.
 portForwards:
-  - guestPortRange: [1, 65535]
+  - guestIP: 0.0.0.0
+    guestIPMustBeZero: false
+    guestPortRange: [1, 65535]
+    proto: any
     ignore: true
 # Pinned from Debian cloud bookworm SHA512SUMS for debian-12-generic-arm64.qcow2
 # (cloud.debian.org/images/cloud/bookworm/latest, read 2026-12-11).
@@ -45,6 +55,27 @@ provision:
       SUBUID_COUNT=64
       SLOT_SPAN=16
       SLOTS=3
+
+      # systemd-resolved otherwise listens for LLMNR (5355) and mDNS (5353), and Lima
+      # publishes those listeners on the host. Apply this before the idempotent exit
+      # so a later run still turns them off.
+      install -d -m 0755 /etc/systemd/resolved.conf.d
+      cat >/etc/systemd/resolved.conf.d/rocket.conf <<'EOF'
+      [Resolve]
+      LLMNR=no
+      MulticastDNS=no
+      EOF
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl try-reload-or-restart systemd-resolved.service || true
+      fi
+
+      # Not enforced. This file is not a packet filter and denies nothing.
+      # A launched scenario is confined by its unshare network namespace.
+      install -d -m 0755 /etc/rocket
+      cat >/etc/rocket/network-deny <<'EOF'
+      # Not enforced. This file is not a packet filter and denies nothing.
+      # A launched scenario is confined by its unshare network namespace.
+      EOF
 
       if [[ -f /etc/rocket/provisioned ]] \
         && [[ "$(tr -d '[:space:]' </etc/rocket/provisioned)" == "${NODE_VERSION}" ]] \
@@ -135,10 +166,5 @@ provision:
       span ${SLOT_SPAN}
       slots ${SLOTS}
       base ${SUBUID_BASE}
-      EOF
-      cat >/etc/rocket/network-deny <<EOF
-      # Filled on the Mac before a credential is placed. Empty denies nothing extra.
-      # gateway <guest-host-gateway>
-      # mac-lan <cidr>
       EOF
       printf '%s\n' "${NODE_VERSION}" >/etc/rocket/provisioned

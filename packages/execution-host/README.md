@@ -20,7 +20,18 @@ The image command is `node dist/cli.js --fixture --once --slots 2`. The compose 
 
 The confined guest is that same machine: 4 CPUs, 6 GiB of RAM, and a 40 GiB disk. Compose only caps CPU and memory; the disk is the guest volume. The Lima template uses those sizes so a confined drill is not smaller than the host the three slots and Chromium were sized for. The earlier template said 2 CPUs and 4 GiB, which was below that budget.
 
-On the Mac, Lima is a separate install and this repository does not run it. The host needs an Apple silicon machine and Lima 2.3 or newer (`brew install lima`). Lima 2.3 is the minimum that accepts `networkOpts.hostLoopback: false`, which stops guest processes from reaching services on the Mac's 127.0.0.1. The template uses Apple's `vz` virtualization, checks the Debian cloud image digest, and does not mount the host home directory or `/Users`. `mounts` is empty. Every guest port forward is ignored, so the guest publishes nothing on the host. Nested virtualization is off. The guest is not privileged and does not add Linux capabilities. The `rocket` user gets setuid `newuidmap` and `newgidmap` plus a 64-id subuid and subgid range, which is what rootless user namespaces need.
+On the Mac, Lima is a separate install and this repository does not run it. The host needs an Apple silicon machine and Lima 2.3 or newer (`brew install lima`). The template sets `minimumLimaVersion: '2.3.0'`, so an older Lima refuses the file instead of ignoring `networkOpts.hostLoopback`. That option stops guest processes from reaching services on the Mac's 127.0.0.1. Lima 2.3 is the first release that accepts it.
+
+The template uses Apple's `vz` virtualization, checks the Debian cloud image digest, and does not mount the host home directory or `/Users`. `mounts` is empty. The port-forward ignore rule sets `proto: any` and matches listeners on `0.0.0.0` (`guestIPMustBeZero: false`), so TCP and UDP guest ports are not published on the host. Lima still forwards SSH. Provisioning sets systemd-resolved `LLMNR=no` and `MulticastDNS=no`, so the guest does not listen on UDP 5353 or TCP/UDP 5355. Nested virtualization is off. The guest is not privileged and does not add Linux capabilities. The `rocket` user gets setuid `newuidmap` and `newgidmap` plus a 64-id subuid and subgid range, which is what rootless user namespaces need. `/etc/rocket/network-deny` is not enforced. A launched scenario is confined by its unshare network namespace.
+
+Create, start, stop, and delete the instance from the repository root. The build script does not run these:
+
+```bash
+limactl create --tty=false --name=rocket-guest scripts/guest/lima.template.yaml
+limactl start rocket-guest
+limactl stop rocket-guest
+limactl delete rocket-guest
+```
 
 Live mode is not the default and requires `--worker-id` and `--org`. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Put the value in the guest's root-owned `0600` file and export it into the process. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 

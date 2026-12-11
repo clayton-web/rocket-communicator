@@ -69,9 +69,26 @@ if grep -Eq 'privileged:[[:space:]]*true' "$TEMPLATE"; then
   echo "lima template must not enable privileged mode" >&2
   exit 2
 fi
-for required in 'cpus: 4' 'memory: 6GiB' 'disk: 40GiB' 'nestedVirtualization: false' 'mounts: []' 'networkOpts: { hostLoopback: false }'; do
+for required in \
+  'cpus: 4' \
+  'memory: 6GiB' \
+  'disk: 40GiB' \
+  'nestedVirtualization: false' \
+  'mounts: []' \
+  'networkOpts: { hostLoopback: false }' \
+  "minimumLimaVersion: '2.3.0'" \
+  '    proto: any' \
+  '  - guestIP: 0.0.0.0' \
+  '    guestIPMustBeZero: false'; do
   if ! grep -Fxq "$required" "$TEMPLATE"; then
     echo "lima template missing ${required}" >&2
+    exit 2
+  fi
+done
+PROVISION_SCRIPT="${ROOT}/provision-guest.sh"
+for required in 'LLMNR=no' 'MulticastDNS=no' '# A launched scenario is confined by its unshare network namespace.'; do
+  if ! grep -Fxq "$required" "$PROVISION_SCRIPT"; then
+    echo "guest provision script missing ${required}" >&2
     exit 2
   fi
 done
@@ -99,6 +116,11 @@ users_mount: absent
 privileged: no
 cap_sys_admin: no
 host_loopback: false
+minimum_lima_version: 2.3.0
+port_forward_proto: any
+port_forward_guest_ip: 0.0.0.0
+llmnr: no
+multicast_dns: no
 EOF
 }
 
