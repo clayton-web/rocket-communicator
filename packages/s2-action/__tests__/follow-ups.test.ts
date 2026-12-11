@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -21,6 +21,8 @@ import { prohibitedSource } from '../src/prohibited-sources.js';
 import { addressProblem } from '../src/destinations.js';
 import { decimalContentLength, requestBytesMatch, tryParseRequest } from '../src/http-message.js';
 import { deliverToGate, handleBrowserRoute, liveResponse } from '../src/live-browser.js';
+import { writeTelemetry } from '../src/record.js';
+import { stopFile, writeStop } from '../src/stop.js';
 
 const nav = { method: 'GET' as const, initiator: 'navigation' as const };
 
@@ -349,5 +351,58 @@ describe('egress follow-ups', () => {
     expect(binary.bytes.toString('latin1')).not.toContain('x-s2-initiator');
     const source = readFileSync(new URL('../src/chrome-session.ts', import.meta.url), 'utf8');
     expect(source).toContain("serviceWorkers: 'block'");
+  });
+
+  it('replaces an over-nested diagnostic and still writes the STOP marker', () => {
+    const secrets = ['s2-deep-password', 's2-deep-token', 's2-deep-bearer', 's2-deep-phpsessid'];
+    const core = [
+      `password=${secrets[0]}`,
+      `token=${secrets[1]}`,
+      `Bearer ${secrets[2]}`,
+      `PHPSESSID=${secrets[3]}`,
+    ].join(' ');
+    const nest = (levels: number): string => {
+      const parts = new Array<string>(levels * 2 + 1);
+      for (let i = 0; i < levels; i += 1) parts[i] = '{"a":';
+      parts[levels] = JSON.stringify(core);
+      for (let i = 0; i < levels; i += 1) parts[levels + 1 + i] = '}';
+      return parts.join('');
+    };
+    const assertSafe = (label: string, output: string) => {
+      expect(output, label).toBe('[redacted]');
+      for (const secret of secrets) expect(output, label).not.toContain(secret);
+    };
+    for (const levels of [7_000, 50_000]) {
+      const deep = nest(levels);
+      assertSafe(`redact ${levels}`, redactDiagnostic(deep));
+      const gateLog = JSON.stringify({
+        decision: 'refuse',
+        path: redactDiagnostic(deep),
+        url: redactDiagnostic(deep),
+        reason: redactDiagnostic(deep),
+      });
+      for (const secret of secrets) expect(gateLog, `gate ${levels}`).not.toContain(secret);
+      const dir = mkdtempSync(path.join(tmpdir(), 's2-deep-'));
+      writeStop(dir, deep);
+      const marker = stopFile(dir);
+      expect(existsSync(marker)).toBe(true);
+      const stopText = readFileSync(marker, 'utf8');
+      expect(stopText).toContain('security [redacted]');
+      for (const secret of secrets) expect(stopText, `stop ${levels}`).not.toContain(secret);
+      writeTelemetry({
+        runDir: dir,
+        requestId: 'deep',
+        status: 'failed',
+        outcomeKind: 'execution_error',
+        errorClass: deep,
+        durationMs: 1,
+        steps: 1,
+        createdAt: '2026-12-11T00:00:00.000Z',
+      });
+      const report = readFileSync(path.join(dir, 'report.json'), 'utf8');
+      for (const secret of secrets) expect(report, `report ${levels}`).not.toContain(secret);
+      expect(report).toContain('[redacted]');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
