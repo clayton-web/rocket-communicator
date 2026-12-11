@@ -217,20 +217,33 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  async function recordOrgStop(
+    reason: 'stop_everything' | 'kill' | 'shutdown',
+    nowMs: number,
+  ): Promise<void> {
+    try {
+      await options.orgStop?.set(reason, nowMs);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stopWriteError = message;
+      console.error(`execution_org_stop write failed: ${message}`);
+    }
+  }
+
   async function applyControl(control: QueueControl, now: number): Promise<void> {
     if (control.kind === 'stop_everything') {
-      await options.orgStop?.set('stop_everything', now);
+      options.launcher.stop?.();
       halted = true;
       graceful = true;
       await coordinator.stopEverything(now);
+      await recordOrgStop('stop_everything', now);
       return;
     }
     if (control.kind === 'kill') {
-      if (options.orgStop) {
-        await options.orgStop.set('kill', now);
-        halted = true;
-      }
+      options.launcher.stop?.();
       await coordinator.kill();
+      if (options.orgStop) halted = true;
+      await recordOrgStop('kill', now);
       return;
     }
     const taskId = control.taskId;
@@ -433,18 +446,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
 
   async function shutdown(nowMs: number): Promise<void> {
     halted = true;
-    try {
-      await options.orgStop?.set('shutdown', nowMs);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      stopWriteError = message;
-      console.error(`execution_org_stop write failed: ${message}`);
-    }
     options.launcher.stop?.();
     if (!graceful) {
       await coordinator.stopEverything(nowMs);
       graceful = true;
     }
+    await recordOrgStop('shutdown', nowMs);
     await heartbeat(options.now());
     while (inflight.size > 0) {
       await Promise.race([

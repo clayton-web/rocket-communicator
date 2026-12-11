@@ -233,7 +233,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
           WHERE "organization_id" = $1
             AND "task_id" = $2
             AND "capability_id" <> 'control'
-            AND "status" = 'queued'
+            AND "status" IN ('queued', 'leased')
           RETURNING "id"
           `,
           organizationId,
@@ -252,7 +252,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
           taskId,
         );
         const status = existing[0]?.status;
-        if (status === 'leased' || status === 'running') return 'already_running' as const;
+        if (status === 'running') return 'already_running' as const;
         return 'not_found' as const;
       });
     },

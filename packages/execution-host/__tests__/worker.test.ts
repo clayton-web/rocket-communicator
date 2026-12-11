@@ -488,6 +488,142 @@ describe('execution host worker', () => {
     expect(host.report().launches).toEqual([]);
   });
 
+  it('cancels a leased task that never started, including after its lease expires', async () => {
+    const { host, queue, launcher } = harness(() => 5_000);
+    await enqueue(queue, {
+      taskId: 'expired',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/expired',
+      turns: [turn('expired', { consequential: { key: digest('expired') } })],
+    });
+    await enqueue(queue, {
+      taskId: 'held',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/held',
+      turns: [turn('held', { consequential: { key: digest('held') } })],
+      nowMs: 1,
+    });
+    await queue.claim({
+      organizationId: 'org_test',
+      workerId: 'crashed',
+      limit: 1,
+      nowMs: 0,
+      leaseMs: 1_000,
+    });
+    await queue.claim({
+      organizationId: 'org_test',
+      workerId: 'still-up',
+      limit: 1,
+      nowMs: 0,
+      leaseMs: 60_000,
+    });
+    expect(await queue.getByTaskId('org_test', 'expired')).toMatchObject({ status: 'leased' });
+    expect(await queue.getByTaskId('org_test', 'held')).toMatchObject({ status: 'leased' });
+    await queue.enqueueControl({
+      id: 'ctrl-expired',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'expired',
+      nowMs: 5_000,
+    });
+    await queue.enqueueControl({
+      id: 'ctrl-held',
+      organizationId: 'org_test',
+      kind: 'cancel',
+      taskId: 'held',
+      nowMs: 5_000,
+    });
+    await host.tick();
+    expect(host.report().reasons.expired).toBe('cancelled');
+    expect(host.report().reasons.held).toBe('cancelled');
+    expect(await queue.getByTaskId('org_test', 'expired')).toMatchObject({ status: 'cancelled' });
+    expect(await queue.getByTaskId('org_test', 'held')).toMatchObject({ status: 'cancelled' });
+    expect(launcher.calls).toEqual([]);
+    expect(host.report().dispatches).toEqual([]);
+    const again = await queue.claim({
+      organizationId: 'org_test',
+      workerId: 'next',
+      limit: 2,
+      nowMs: 6_000,
+      leaseMs: 1_000,
+    });
+    expect(again).toEqual([]);
+  });
+
+  it('stops on stop_everything and kill when the latch write fails', async () => {
+    for (const kind of ['stop_everything', 'kill'] as const) {
+      let now = 0;
+      let stopped = false;
+      const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-fail-'));
+      const queue = createMemoryQueue();
+      const logged: string[] = [];
+      const host = createExecutionHost({
+        coordinator: createExecutionCoordinator({
+          slots: 1,
+          root,
+          limits: SPEND_LIMITS_OFF,
+          workerId: 'host-1',
+        }),
+        queue,
+        organizationId: 'org_test',
+        workerId: 'host-1',
+        launcher: {
+          launch: async () => ({ ok: true, effects: 0 }),
+          stop() {
+            stopped = true;
+          },
+        },
+        wake: createWakeLock({ platform: 'linux' }),
+        now: () => now,
+        orgStop: {
+          isSet: async () => false,
+          set: async () => {
+            throw new Error('latch down');
+          },
+        },
+      });
+      await enqueue(queue, { taskId: 'live', turns: [turn('a'), turn('b')] });
+      await host.tick();
+      expect(host.report().tasks[0]?.status).toBe('running');
+      await queue.enqueueControl({
+        id: `ctrl-${kind}`,
+        organizationId: 'org_test',
+        kind,
+        nowMs: 1,
+      });
+      now = 1;
+      const original = console.error;
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map((arg) => String(arg)).join(' '));
+      };
+      try {
+        await host.tick();
+      } finally {
+        console.error = original;
+      }
+      expect(stopped).toBe(true);
+      expect(host.report().stopWriteError).toBe('latch down');
+      expect(logged.some((line) => line.includes('latch down'))).toBe(true);
+      expect(host.report().halted).toBe(true);
+      if (kind === 'stop_everything') {
+        expect(host.report().tasks[0]).toMatchObject({
+          status: 'cancelled',
+          stopReason: 'stop_everything',
+        });
+      } else {
+        expect(host.report().tasks[0]).toMatchObject({
+          status: 'interrupted',
+          stopReason: 'killed',
+        });
+      }
+      await enqueue(queue, { taskId: 'later', turns: [turn('z')], nowMs: 2 });
+      now = 2;
+      await host.tick();
+      expect(host.report().launches.map((launch) => launch.taskId)).not.toContain('later');
+      expect(await queue.getByTaskId('org_test', 'later')).toMatchObject({ status: 'queued' });
+    }
+  });
+
   it('leaves a queued task alone when a step arrives after a graceful stop', async () => {
     let now = 0;
     const { host, queue } = harness(() => now, 1);

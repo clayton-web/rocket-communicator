@@ -1002,6 +1002,67 @@ describe('durable execution host', () => {
     expect(claimed.map((row) => row.taskId)).not.toContain('early');
   });
 
+  it('cancels a leased task a crashed claimer never started', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orglease${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const target = `https://10.88.1.1:8443/lease-${stamp}`;
+    await queue.enqueue({
+      id: `lease${stamp}`,
+      organizationId: org,
+      taskId: 'leased',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: target,
+      turns: [
+        {
+          action: { type: 'click', target: '#go', arguments: '' },
+          signals: { ...blankSignals(), url: target, domText: 'ready' },
+          consequential: { key: sha(`lease-${stamp}`) },
+        },
+      ],
+      nowMs: 0,
+    });
+    const claimed = await queue.claim({
+      organizationId: org,
+      workerId: `crash${stamp}`,
+      limit: 1,
+      nowMs: 0,
+      leaseMs: 1_000,
+    });
+    expect(claimed[0]?.taskId).toBe('leased');
+    expect(await queue.getByTaskId(org, 'leased')).toMatchObject({ status: 'leased' });
+    await queue.enqueueControl({
+      id: `clease${stamp}`,
+      organizationId: org,
+      kind: 'cancel',
+      taskId: 'leased',
+      nowMs: 5_000,
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-lease-'));
+    const report = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId: `wnext${stamp}`,
+      slots: 1,
+      root,
+      now: () => 5_000,
+      once: true,
+    });
+    expect(report.reasons.leased).toBe('cancelled');
+    expect(report.launches).toEqual([]);
+    expect(report.dispatches).toEqual([]);
+    expect(await queue.getByTaskId(org, 'leased')).toMatchObject({ status: 'cancelled' });
+    const again = await queue.claim({
+      organizationId: org,
+      workerId: `w2${stamp}`,
+      limit: 1,
+      nowMs: 6_000,
+      leaseMs: 1_000,
+    });
+    expect(again).toEqual([]);
+  });
+
   it('runs the fixture CLI without a database URL', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fixture-'));
     const report = await runHost(

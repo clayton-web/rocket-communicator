@@ -130,7 +130,7 @@ export interface TaskQueue {
   claim(input: ClaimInput): Promise<readonly QueuedTask[]>;
   claimControls(input: ClaimInput): Promise<readonly QueueControl[]>;
   /**
-   * Cancel one queued task row. A running or leased row is left alone.
+   * Cancel one queued or leased task row. A running row is left alone.
    * The update is the only thing that reports `cancelled`.
    */
   cancelQueued(organizationId: string, taskId: string): Promise<UnclaimedCancel>;
@@ -446,7 +446,7 @@ export function createMemoryQueue(): TaskQueue {
     if (!row || (row.status !== 'queued' && row.status !== 'leased' && row.status !== 'running')) {
       return 'not_found';
     }
-    if (row.status !== 'queued') return 'already_running';
+    if (row.status === 'running') return 'already_running';
     row.status = 'cancelled';
     row.leaseOwner = null;
     row.leaseExpiresAtMs = null;
