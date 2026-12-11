@@ -1141,6 +1141,114 @@ describe('durable execution host', () => {
     expect((await queue.getByTaskId(org, 'next'))?.status).not.toBe('queued');
   });
 
+  it('an external stop row cancels the in-flight task before approval releases it', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgext${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-ext-'));
+    const target = `https://10.88.1.1:8443/ext-${stamp}`;
+    const now = Date.now();
+    await queue.enqueue({
+      id: `task${stamp}`,
+      organizationId: org,
+      taskId: 'waiting',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: target,
+      turns: [
+        { action: null, signals: turn('wait').signals, approval: true },
+        {
+          action: { type: 'click', target: '#send', arguments: '' },
+          signals: turn('send').signals,
+          consequential: { key: sha(`send-${stamp}`) },
+          usage: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        },
+      ],
+      nowMs: now,
+    });
+    const request = await createCoreRequest(db.prisma, {
+      organizationId: org,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'execution-host approval',
+      workflowId: 'C1',
+      workflowVersion: '1',
+      idempotencyKey: `ext-${stamp}`,
+    });
+    const execution = await createCoreExecution(db.prisma, {
+      requestId: request.record.id,
+      organizationId: org,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(now),
+    });
+    const hex = 'cd'.repeat(32);
+    const approval = await db.prisma.coreApproval.create({
+      data: {
+        id: `cap${stamp}`,
+        organizationId: org,
+        requestId: request.record.id,
+        executionId: execution.id,
+        stepIndex: 1,
+        actorId: 'owner',
+        actionHash: hex,
+        permissionsHash: hex,
+        actionType: 'click',
+        targetOrigin: 'https://10.88.1.1:8443',
+        targetPath: `/ext-${stamp}`,
+        formMethod: 'POST',
+        payloadHash: hex,
+        summary: 'approve the step',
+        decision: 'approved',
+        decidedAt: new Date(now),
+        consumedAt: new Date(now),
+        expiresAt: new Date(now + 60_000),
+      },
+    });
+    const report = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId: `wext${stamp}`,
+      slots: 1,
+      root,
+      now: () => now,
+      drive: async (host) => {
+        await host.tick();
+        expect(host.report().tasks.find((row) => row.id === 'waiting')?.status).toBe(
+          'awaiting_approval',
+        );
+        await db.prisma.$executeRawUnsafe(
+          `
+          INSERT INTO "execution_org_stop" ("organization_id", "reason", "set_at")
+          VALUES ($1, 'stop_everything', $2::timestamptz)
+          `,
+          org,
+          new Date(now + 7_000).toISOString(),
+        );
+        await queue.enqueueControl({
+          id: `apr${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'waiting',
+          approvalId: approval.id,
+          nowMs: now + 7_000,
+        });
+        await host.tick();
+      },
+    });
+    expect(report.dispatches).toEqual([]);
+    expect(report.tasks.find((row) => row.id === 'waiting')).toMatchObject({
+      status: 'cancelled',
+      stopReason: 'stop_everything',
+    });
+    expect(
+      (await db.prisma.coreApproval.findFirst({ where: { id: approval.id } }))?.hostClaimedTaskId,
+    ).toBeNull();
+  });
+
   it('runs the fixture CLI without a database URL', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fixture-'));
     const report = await runHost(
