@@ -254,14 +254,16 @@ export async function launchScenario(
   if (options.signal?.aborted) {
     return fail(scenario, 'stopped');
   }
-  const { child, logs } = startConfined(
+  const { child, logs, innerPid } = startConfined(
     runDir,
     scenario,
     options.evidenceRoot ?? '',
     options.slotIndex ?? null,
   );
+  // unshare does not forward SIGTERM to the forked child. Signal the inner pid
+  // now, before the caller waits, and force it closed after a short grace.
   const onAbort = () => {
-    child.kill('SIGTERM');
+    abortConfined(child, innerPid);
   };
   if (options.signal?.aborted) onAbort();
   else options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -398,16 +400,43 @@ export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   return env;
 }
 
-function startConfined(
-  runDir: string,
-  scenario: string,
-  evidenceRoot: string,
-  slotIndex: number | null,
-) {
-  const logs = { stdout: '', stderr: '' };
+/** How long a confined child may take to exit after SIGTERM before SIGKILL. */
+export const ABORT_GRACE_MS = 8_000;
+
+/**
+ * SIGTERM the inner process. util-linux unshare does not forward that signal.
+ * SIGKILL follows if it is still alive after the grace period. Returns immediately
+ * so a stop can be recorded before anyone waits for the process.
+ */
+export function abortConfined(
+  holder: {
+    kill(signal?: NodeJS.Signals): boolean;
+    once(event: 'exit', listener: () => void): unknown;
+  },
+  innerPid: number,
+  graceMs = ABORT_GRACE_MS,
+): void {
+  signalPid(innerPid, 'SIGTERM');
+  const timer = setTimeout(() => {
+    if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL');
+    try {
+      holder.kill('SIGKILL');
+    } catch {
+      // unshare has already exited with the child.
+    }
+  }, graceMs);
+  holder.once('exit', () => clearTimeout(timer));
+}
+
+/** Same namespace and id map as a scenario. Tests use it with a short command. */
+export function spawnConfined(
+  command: string,
+  args: readonly string[],
+  slotIndex: number | null = null,
+  prepare?: (child: ReturnType<typeof spawn>) => void,
+): { child: ReturnType<typeof spawn>; innerPid: number } {
   const uid = Number(execFileSync('id', ['-u'], { encoding: 'utf8' }).trim());
   const gid = Number(execFileSync('id', ['-g'], { encoding: 'utf8' }).trim());
-  const inner = distPath('inner.js');
   const child = spawn(
     'unshare',
     [
@@ -418,24 +447,16 @@ function startConfined(
       '--fork',
       '--mount-proc',
       '--kill-child',
-      process.execPath,
-      inner,
-      runDir,
-      scenario,
-      evidenceRoot,
+      command,
+      ...args,
     ],
     { stdio: ['ignore', 'pipe', 'pipe'], env: confinedEnv() },
   );
-  child.stdout?.on('data', (chunk: Buffer) => {
-    logs.stdout += chunk.toString();
-  });
-  child.stderr?.on('data', (chunk: Buffer) => {
-    logs.stderr += chunk.toString();
-  });
-  const mapped = waitForChild(child.pid ?? 0);
+  prepare?.(child);
+  const innerPid = waitForChild(child.pid ?? 0);
   const ids = subordinateMaps(slotIndex);
   execFileSync('newuidmap', [
-    String(mapped),
+    String(innerPid),
     '0',
     String(uid),
     '1',
@@ -444,7 +465,7 @@ function startConfined(
     String(ids.uid.count),
   ]);
   execFileSync('newgidmap', [
-    String(mapped),
+    String(innerPid),
     '0',
     String(gid),
     '1',
@@ -452,8 +473,49 @@ function startConfined(
     String(ids.gid.hostStart),
     String(ids.gid.count),
   ]);
+  return { child, innerPid };
+}
+
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // already exited
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startConfined(
+  runDir: string,
+  scenario: string,
+  evidenceRoot: string,
+  slotIndex: number | null,
+) {
+  const logs = { stdout: '', stderr: '' };
+  const inner = distPath('inner.js');
+  const { child, innerPid } = spawnConfined(
+    process.execPath,
+    [inner, runDir, scenario, evidenceRoot],
+    slotIndex,
+    (spawned) => {
+      spawned.stdout?.on('data', (chunk: Buffer) => {
+        logs.stdout += chunk.toString();
+      });
+      spawned.stderr?.on('data', (chunk: Buffer) => {
+        logs.stderr += chunk.toString();
+      });
+    },
+  );
   writeFileSync(path.join(runDir, 'go'), '1');
-  return { child, logs };
+  return { child, logs, innerPid };
 }
 
 function pollText(
