@@ -4,7 +4,7 @@
 **Authority:** D145–D147. Sideload only (D019). Online-first (D132).  
 **Out of scope:** Task UI (A9.1), capture, assignment, A8 operational enablement.
 
-Record evidence in a dated note or evidence appendix: build SHA, APK path, device model/API level, API base URL (host only — never paste anon keys or tokens), pass/fail per step, and screenshots where noted.
+Record evidence in a dated note or evidence appendix: build SHA, APK path, device model/API level, API base URL (host only — never paste publishable keys or tokens), pass/fail per step, and screenshots where noted.
 
 ---
 
@@ -16,7 +16,7 @@ Record evidence in a dated note or evidence appendix: build SHA, APK path, devic
 | Workstation | JDK 17, Android SDK, `adb`, repo checkout                                                                                   |
 | Backend     | Reachable Owner API host (local Next.js or deployed HTTPS) with working Supabase Google Workspace auth                      |
 | Accounts    | Owner Google Workspace account on the allowlisted domain; optional second browser session for web-independence check (D147) |
-| Secrets     | Never commit `local.properties`, anon keys, or access/refresh tokens into evidence                                          |
+| Secrets     | Never commit `local.properties`, publishable keys, or access/refresh tokens into evidence                                   |
 
 ---
 
@@ -28,15 +28,17 @@ Record evidence in a dated note or evidence appendix: build SHA, APK path, devic
 sdk.dir=/ABSOLUTE/PATH/TO/Android/sdk
 aicaa.apiBaseUrl=https://YOUR_API_HOST_OR_LAN_URL
 aicaa.supabaseUrl=https://YOUR_PROJECT.supabase.co
-aicaa.supabaseAnonKey=YOUR_ANON_KEY
+aicaa.supabasePublishableKey=YOUR_PUBLISHABLE_KEY
 aicaa.ownerWorkspaceDomain=your-workspace-domain.com
 ```
+
+The publishable key is the current Supabase key (`sb_publishable_...`). The legacy anon JWT is disabled. `aicaa.supabaseAnonKey` is not read. Do not invent a value; copy the publishable key from the project API keys.
 
 2. URL notes:
    - **Physical device → workstation API:** use the machine's LAN HTTPS or HTTP URL (not `10.0.2.2`; that is emulator-only).
    - **Emulator → workstation API:** `http://10.0.2.2:3000` is acceptable for local debug only.
    - **Production evidence:** prefer the deployed HTTPS API base.
-3. Confirm values are present; do not screenshot the anon key.
+3. Confirm values are present; do not screenshot the publishable key.
 
 **Pass:** properties set; build can read them into `BuildConfig`.
 
