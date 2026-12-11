@@ -261,6 +261,10 @@ test_running_guest() {
   local out rc
   out="$(mktemp)"
   rc="$(run_preflight "${out}")"
+  if [[ "${rc}" != "0" && "${expect_firewall}" != "fail" ]]; then
+    printf '----- preflight output -----\n' >&2
+    cat "${out}" >&2
+  fi
   if [[ "${expect_firewall}" == "skip" ]]; then
     assert_eq "${rc}" "0" "skip-firewall exit"
     assert_grep "${out}" 'PASS vm-exists'
