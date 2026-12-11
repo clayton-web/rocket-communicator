@@ -200,7 +200,6 @@ const MAX_STRUCTURE_DEPTH = 32;
 /** Longer diagnostics are replaced whole so a scan cannot run away. */
 const MAX_EMBEDDED_SCAN = 256 * 1024;
 const MAX_KEY_LEN = 64;
-const MAX_VALUE_LEN = 4_096;
 
 /**
  * One scrubber for logs, errors, stop files, and other diagnostic text.
@@ -336,22 +335,38 @@ function matchEmbeddedPair(
   if (quote === '"' || quote === "'") {
     const content = valueAt + 1;
     let end = content;
-    const limit = Math.min(text.length, content + MAX_VALUE_LEN);
-    while (end < limit) {
+    while (end < text.length) {
       const ch = text[end] ?? '';
-      if (ch === '\\' || ch === quote) break;
+      if (ch === '\\') {
+        end += 2;
+        continue;
+      }
+      if (ch === quote) break;
       end += 1;
     }
     const keptQuote = text[end] === quote ? quote : '';
-    const closeAt = text[end] === quote ? end + 1 : end;
+    const closeAt = text[end] === quote ? end + 1 : text.length;
     return {
       replacement: `${text.slice(index, content)}${REDACTED}${keptQuote}`,
       end: closeAt,
     };
   }
-  const limit = Math.min(text.length, valueAt + MAX_VALUE_LEN);
+  // Whitespace, quotes, '&', and '#' end an unquoted value. Commas and
+  // semicolons stay inside it, matching the previous query scan.
   let end = valueAt;
-  while (end < limit && !/[\s,;&"'\\}<>]/.test(text[end] ?? '')) end += 1;
+  while (
+    end < text.length &&
+    text[end] !== ' ' &&
+    text[end] !== '\t' &&
+    text[end] !== '\n' &&
+    text[end] !== '\r' &&
+    text[end] !== '&' &&
+    text[end] !== '#' &&
+    text[end] !== '"' &&
+    text[end] !== "'"
+  ) {
+    end += 1;
+  }
   if (end === valueAt) return null;
   return { replacement: `${text.slice(index, valueAt)}${REDACTED}`, end };
 }
@@ -398,10 +413,10 @@ function matchObviousCredential(
     if (headerAt === -1 || headerAt - index > 40) return null;
     const headerStop = headerAt + marker.length;
     const endAt = text.indexOf('-----END ', headerStop);
-    if (endAt === -1 || endAt - index > 8_192) {
+    if (endAt === -1) {
       return {
         replacement: `${text.slice(index, headerStop)}\n${REDACTED}`,
-        end: Math.min(text.length, headerStop + 8_192),
+        end: text.length,
       };
     }
     let closeEnd = endAt;
@@ -423,8 +438,7 @@ function matchObviousCredential(
 
 function readToken(text: string, start: number): { end: number } | null {
   let end = start;
-  const limit = Math.min(text.length, start + MAX_VALUE_LEN);
-  while (end < limit && /[A-Za-z0-9_\-~.+/=]/.test(text[end] ?? '')) end += 1;
+  while (end < text.length && /[A-Za-z0-9_\-~.+/=]/.test(text[end] ?? '')) end += 1;
   if (end === start) return null;
   return { end };
 }
@@ -434,8 +448,7 @@ function readJwt(text: string, start: number): number | null {
   let cursor = start;
   for (let part = 0; part < 3; part += 1) {
     const partStart = cursor;
-    const limit = Math.min(text.length, partStart + 512);
-    while (cursor < limit && /[A-Za-z0-9_-]/.test(text[cursor] ?? '')) cursor += 1;
+    while (cursor < text.length && /[A-Za-z0-9_-]/.test(text[cursor] ?? '')) cursor += 1;
     if (cursor - partStart < 10) return null;
     if (part < 2) {
       if (text[cursor] !== '.') return null;

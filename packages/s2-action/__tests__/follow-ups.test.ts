@@ -465,4 +465,26 @@ describe('egress follow-ups', () => {
     expect(marker).not.toContain(secret);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('masks a long value through its end, including commas and semicolons', () => {
+    const tail = 'SEKRET';
+    const quoted = `password="${'x'.repeat(5_000)}${tail}"`;
+    const unquoted = `token=${'y'.repeat(6_000)}${tail}`;
+    const query = `/p?token=${'z'.repeat(6_000)}${tail}`;
+    expect(redactDiagnostic(quoted)).toBe('password="[redacted]"');
+    expect(redactDiagnostic(unquoted)).toBe('token=[redacted]');
+    expect(redactDiagnostic(query)).toBe('/p?token=[redacted]');
+    expect(redactDiagnostic('password=ab,SEKRETi next')).toBe('password=[redacted] next');
+    expect(redactDiagnostic('password=ab;SEKRETi next')).toBe('password=[redacted] next');
+    for (const sample of [quoted, unquoted, query, 'password=ab,SEKRETi', 'password=ab;SEKRETi']) {
+      expect(redactDiagnostic(sample), sample).not.toContain(tail);
+    }
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-long-'));
+    writeStop(dir, quoted);
+    const marker = readFileSync(stopFile(dir), 'utf8');
+    expect(marker).toContain('security password="[redacted]"');
+    expect(marker).not.toContain(tail);
+    expect(marker).not.toContain('x'.repeat(20));
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
