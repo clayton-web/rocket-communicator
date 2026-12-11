@@ -26,12 +26,7 @@ import {
 import { classifyRequest, redactDiagnostic, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
-import {
-  isOriginFormTarget,
-  serializeRequest,
-  splitHttpRequest,
-  type ParsedRequest,
-} from './http-message.js';
+import { isOriginFormTarget, serializeRequest, type ParsedRequest } from './http-message.js';
 import { readClock } from './clock.js';
 import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
@@ -39,8 +34,10 @@ import { applyControls, decide, type ControlRecord, type Ticket } from './ticket
 import {
   bindCheckedSocket,
   bindGateServer,
+  createRequestQueue,
   releaseEffect,
   type EffectSlot,
+  type QueuedRequest,
 } from './gate-socket.js';
 
 const runDir = process.argv[2];
@@ -342,34 +339,15 @@ const server = createServer(
     ALPNProtocols: ['http/1.1'],
   },
   (socket) => {
-    let buffer = Buffer.alloc(0);
-    let busy = false;
-    let ending = false;
     const effect: EffectSlot = { sent: 0 };
-    const finish = () => {
-      busy = false;
-      if (!ending && buffer.length > 0) {
-        pump();
-        return;
-      }
-      if (!ending) {
-        ending = true;
+    const queue = createRequestQueue({
+      onRequest: (request, done) => answer(request, done),
+      onClose: () => {
         markResponseCommitted(socket);
         socket.end();
-      }
-    };
-    const pump = () => {
-      if (busy || ending) return;
-      const split = splitHttpRequest(buffer);
-      if (split === null) return;
-      buffer = Buffer.from(split.rest);
-      busy = true;
-      answer(split.request, finish);
-    };
-    const answer = (
-      request: NonNullable<ReturnType<typeof splitHttpRequest>>['request'],
-      done: () => void,
-    ) => {
+      },
+    });
+    const answer = (request: QueuedRequest, done: () => void) => {
       if (request === 'too-large') {
         refuse(socket, 'too-large', done);
         return;
@@ -400,7 +378,7 @@ const server = createServer(
         return;
       }
       if (isLiveHttpTarget(request.target)) {
-        ending = true;
+        queue.seal();
         void prohibitedReady.then(
           () => handleLive(socket, request),
           () => handleLive(socket, request),
@@ -450,7 +428,7 @@ const server = createServer(
         return;
       }
       const nonce = request.headers.get('x-s2-dispatch') ?? null;
-        const decision = decide(tickets, { digest: bound.digest, nonce, now: readClock(runDir) });
+      const decision = decide(tickets, { digest: bound.digest, nonce, now: readClock(runDir) });
       const material = {
         digest: bound.digest,
         method: request.method,
@@ -508,9 +486,11 @@ const server = createServer(
         log({ decision: 'socket', reason: code });
       },
       onData: (chunk) => {
-        buffer = Buffer.concat([buffer, chunk]);
-        pump();
+        queue.push(chunk);
       },
+    });
+    socket.on('end', () => {
+      queue.clientEnded();
     });
   },
 );

@@ -1,7 +1,12 @@
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { bindCheckedSocket, bindGateServer, releaseEffect } from '../src/gate-socket.js';
+import {
+  bindCheckedSocket,
+  bindGateServer,
+  createRequestQueue,
+  releaseEffect,
+} from '../src/gate-socket.js';
 import { splitHttpRequest } from '../src/http-message.js';
 import { armTicket, decide, issueTicket } from '../src/tickets.js';
 
@@ -24,6 +29,33 @@ describe('pipelined gate requests', () => {
     const next = split ? splitHttpRequest(split.rest) : null;
     expect(next?.request).toMatchObject({ method: 'POST', target: '/submit' });
     expect(next?.rest.length).toBe(0);
+  });
+
+  it('answers a request that arrives after the previous response', () => {
+    const seen: string[] = [];
+    let closed = false;
+    const queue = createRequestQueue({
+      onRequest: (request, done) => {
+        if (request === 'too-large' || request === 'bad-framing') return;
+        seen.push(request.target);
+        done();
+      },
+      onClose: () => {
+        closed = true;
+      },
+    });
+    queue.push(
+      Buffer.from('GET /form HTTP/1.1\r\nHost: gate\r\nContent-Length: 0\r\n\r\n', 'latin1'),
+    );
+    expect(seen).toEqual(['/form']);
+    expect(closed).toBe(false);
+    queue.push(
+      Buffer.from('POST /submit HTTP/1.1\r\nHost: gate\r\nContent-Length: 4\r\n\r\nbody', 'latin1'),
+    );
+    expect(seen).toEqual(['/form', '/submit']);
+    expect(closed).toBe(false);
+    queue.clientEnded();
+    expect(closed).toBe(true);
   });
 
   it('does not reset a socket after its response is queued', () => {
