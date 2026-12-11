@@ -22,7 +22,8 @@ object SupabaseFactory {
 
         return createSupabaseClient(
             supabaseUrl = config.supabaseUrl,
-            supabaseKey = config.supabaseAnonKey
+            // Library parameter name. The value is the publishable key, not a legacy anon JWT.
+            supabaseKey = config.supabasePublishableKey
         ) {
             install(Auth) {
                 scheme = AuthConfig.OAUTH_SCHEME

@@ -86,9 +86,11 @@ Copy values into `apps/android/local.properties` (gitignored):
 sdk.dir=/path/to/Android/sdk
 aicaa.apiBaseUrl=http://10.0.2.2:3000
 aicaa.supabaseUrl=https://YOUR_PROJECT.supabase.co
-aicaa.supabaseAnonKey=YOUR_ANON_KEY
+aicaa.supabasePublishableKey=YOUR_PUBLISHABLE_KEY
 aicaa.ownerWorkspaceDomain=example.com
 ```
+
+`aicaa.supabasePublishableKey` is the current Supabase publishable key (`sb_publishable_...` from the project API keys). The legacy anon JWT is disabled and is not read. `aicaa.supabaseAnonKey` is ignored. Nothing in the repo supplies the value. The same value can be provided as the environment variable `AICAA_SUPABASE_PUBLISHABLE_KEY` or the Gradle property `aicaa.supabasePublishableKey`. See [Stable release signing](#stable-release-signing) for the CI variable name.
 
 - Emulator → host machine API: `http://10.0.2.2:3000`
 - Physical device → use your machine's LAN URL (http) or a deployed HTTPS base URL
@@ -109,6 +111,59 @@ cd apps/android
 ```
 
 Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint`.
+
+## Stable release signing
+
+Release signing is opt-in. `assembleRelease` signs with the stable key only when all four environment variables below are set and the keystore file exists. Otherwise the release APK stays unsigned, which is what the owner test APK workflow still depends on: that workflow builds an unsigned release and signs it with a one-day throwaway key. A partial set fails the build rather than emitting an unsigned APK that looks finished. Passwords and the keystore bytes are not printed.
+
+The keystore is never committed. `*.keystore`, `*.jks`, and `*.p12` are gitignored. Signing passwords are read from the environment only. They are not read from `gradle.properties` (that file is committed) or from `local.properties`.
+
+- `ROCKET_ANDROID_KEYSTORE_PATH` — filesystem path of the keystore
+- `ROCKET_ANDROID_KEYSTORE_PASSWORD` — store password
+- `ROCKET_ANDROID_KEY_ALIAS` — key alias
+- `ROCKET_ANDROID_KEY_PASSWORD` — key password
+
+### Create the keystore locally
+
+Run this outside the repo, on a machine with JDK `keytool`. It writes `rocket-release.keystore` in the current directory. Do not commit that file.
+
+```bash
+keytool -genkeypair \
+  -keystore rocket-release.keystore \
+  -storetype PKCS12 \
+  -alias rocket \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000 \
+  -dname "CN=Rocket Communicator release, O=Owner, C=US"
+```
+
+PKCS12 uses one password for the store and the key. `keytool` ignores a different key password. Keep the keystore offline. An update of an already-installed release APK installs only when it is signed with this same certificate.
+
+Encode the file as a single line (macOS and Linux):
+
+```bash
+base64 < rocket-release.keystore | tr -d '\n'
+```
+
+### Add the GitHub Actions secrets
+
+This repository change does not create secrets. In GitHub: Settings → Secrets and variables → Actions → Secrets. Create these four and paste the values there only. Do not put them in a pull request, a log, or the repo. Do not add a trailing newline to the password secrets.
+
+- `ROCKET_ANDROID_KEYSTORE_B64` — the base64 line from the command above
+- `ROCKET_ANDROID_KEYSTORE_PASSWORD` — the PKCS12 password
+- `ROCKET_ANDROID_KEY_ALIAS` — the alias (`rocket` if you used the command above)
+- `ROCKET_ANDROID_KEY_PASSWORD` — the same PKCS12 password
+
+`.github/workflows/android-release-apk.yml` runs on `workflow_dispatch` and on `push` to `main`. It does not run on `pull_request`, including pull requests from forks. If any of the four secrets is absent, the job writes a skip notice to the step summary and succeeds, so CI stays green until the secrets exist. When all four are present, the job decodes the keystore into a temp file, runs `assembleRelease`, deletes that file, and writes the APK SHA-256 and the signing-certificate SHA-256 (`apksigner verify --print-certs`) to the job summary and to the artifact `android-release-apk` (`fingerprints.txt` and `rocket-release.apk`, kept 7 days).
+
+Copy `fingerprints.txt` into the owner-only Drive delivery record, and put the APK on that Drive link. This repository is public, so anyone who can open the Actions run can download the artifact. The Actions artifact is not the owner-only channel.
+
+### Publishable key on a release build
+
+Sign-in needs `AICAA_SUPABASE_PUBLISHABLE_KEY` (the Actions **variable** of that name, or `aicaa.supabasePublishableKey` locally). The workflow forwards it when the variable is set and does not print it. An empty value still produces a signed APK; the summary says sign-in is not configured. The workflow also forwards `AICAA_SUPABASE_URL`, `AICAA_API_BASE_URL`, and `AICAA_OWNER_WORKSPACE_DOMAIN` when those variables exist. Without `AICAA_API_BASE_URL`, the release APK keeps the emulator default `http://10.0.2.2:3000`.
+
+The publishable key is public by design and is the only Supabase credential that belongs in the app.
 
 ## Owner install
 
