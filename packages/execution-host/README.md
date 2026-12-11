@@ -18,6 +18,8 @@ docker compose -f packages/execution-host/docker-compose.yml up --build
 
 The image command is `node dist/cli.js --fixture --once --slots 2`. The compose file caps the container at 4 CPUs and 6 GB of RAM, matching the guest. It does not create the 40 GB disk and it does not set `ROCKET_EXECUTION_DATABASE_URL`.
 
+This Compose file is the retained Docker worker. It is not the preferred MacBook confined environment. Do not delete it. Retirement waits for operational evidence ([DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-58, EDD-65). The target environment below is authoritative.
+
 The confined guest is that same machine: 4 CPUs, 6 GiB of RAM, and a 40 GiB disk. Compose only caps CPU and memory; the disk is the guest volume. The Lima template uses those sizes so a confined drill is not smaller than the host the three slots and Chromium were sized for. The earlier template said 2 CPUs and 4 GiB, which was below that budget.
 
 On the Mac, Lima is a separate install and this repository does not run it. The host needs an Apple silicon machine and Lima 2.3 or newer (`brew install lima`). The template sets `minimumLimaVersion: '2.3.0'`, so an older Lima refuses the file instead of ignoring `networkOpts.hostLoopback`. That option stops guest processes from reaching services on the Mac's 127.0.0.1. Lima 2.3 is the first release that accepts it.
@@ -35,7 +37,7 @@ limactl delete rocket-guest
 
 Live mode is not the default and requires `--worker-id` and `--org`. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Put the value in the guest's root-owned `0600` file and export it into the process. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 
-`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it.
+`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it. A systemd auto-restart must not clear that stop (EDD-61).
 
 Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`.
 
@@ -58,3 +60,19 @@ WHERE worker_id = '<worker-id>'
 Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
 
 4. Start the worker.
+
+## Target environment
+
+Authoritative description of the confined guest. Other documents point here and do not restate it. Where this section and an earlier paragraph in this file differ, this section governs.
+
+The guest is Debian 12 under Lima. `mounts` is `[]`. `hostLoopback` is `false`. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The service `PATH` is `/usr/local/bin:/usr/bin:/bin` and includes no sbin directory. A login-shell `PATH` is not the service `PATH`. Every system tool is resolved by absolute path in `packages/s2-action/src/tool-path.ts`. Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
+
+GitHub Actions `ubuntu-24.04` does not represent this guest. Validate as a non-root user with:
+
+```bash
+env -i PATH=/usr/local/bin:/usr/bin:/bin
+```
+
+The guest firewall model is [DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-60. The statement in this file that `/etc/rocket/network-deny` is not enforced is superseded as that model. That sentence stays as history.
+
+The `limactl` commands above are an installation. List foreseeable unrelated system changes before running them ([ENGINEERING_WORKFLOW.md](../../docs/ENGINEERING_WORKFLOW.md), EDD-59). Installing Lima stays separately authorized (DECISION_REGISTER §2c). Worker supervision and the Step 5 drills are EDD-61 and EDD-62.

@@ -22,6 +22,8 @@ A failure caused by **environment drift** — missing JDK, wrong `JAVA_HOME`, Do
 
 Local JDK setup and the optional Docker fallback for Kotlin generation: [API_CONTRACT.md](API_CONTRACT.md).
 
+**Installations.** Before an installation procedure is executed, it lists the foreseeable system changes that are unrelated to the task (EDD-59). The list is part of the procedure. The confined-guest target is [packages/execution-host/README.md](../packages/execution-host/README.md).
+
 ## Docker requirement indicator
 
 Every implementation plan and Cursor prompt must classify Docker explicitly:
@@ -182,9 +184,19 @@ Documentation changes before behaviour, and documentation wins over implementati
 5. Then implement.
 6. Then answer [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md).
 
+## Review after an acceptance
+
+Review scope for a pull request. [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md) points here. Levels 1–3 are unchanged ([rocket-core/GOVERNANCE_AND_SECURITY.md](rocket-core/GOVERNANCE_AND_SECURITY.md) rows 4–6).
+
+After an ACCEPT verdict at sha X, review only the delta from X to the new head. Review more broadly when that delta touches gate, approval, stop, redaction, or confinement code, or materially changes how components interact. A clean merge from main that does not touch those paths needs green CI only. It does not reopen the accepted review.
+
+Prefer small, one-concern pull requests.
+
+No blanket CI retries, no quarantining a check, and no weakened required checks. The rerun this leaves in place is an unchanged head after a documented transient infrastructure failure (GOVERNANCE row 4). Defects stay reported ([Verification and honest reporting](#verification-and-honest-reporting)).
+
 ## Out of band
 
-- **Development-branch commits, pushes, pull requests, and merges are Level 1** under the owner-approved Streamlined Development Standard (`director/OWNER_DECISION_STREAMLINED_DEVELOPMENT_STANDARD_20261208_t21u.md`, sha256 `b5b5a4fd3657afe20caa12c501f899d1e3592f2d1fd4da4299ebc6f736df31b8`). The coordinator acts, and merges when the O2 gate passes, without a separate owner ask. Level 2 merges only after an independent review recorded in the pull request. Level 3 (production activation, alias, containment lift, secrets, settings, rulesets, deletion, history rewrite) stops for the owner. A push to `main` remains a Production action: Vercel builds and promotes it automatically with no inspection gate, so a push is never a deployment mechanism ([DEPLOYMENT.md](DEPLOYMENT.md)). Each commit is one coherent checkpoint whose message names the milestone from [MILESTONES.md](MILESTONES.md).
+- **Development-branch commits, pushes, pull requests, and merges are Level 1** under the owner-approved Streamlined Development Standard (`director/OWNER_DECISION_STREAMLINED_DEVELOPMENT_STANDARD_20261208_t21u.md`, sha256 `b5b5a4fd3657afe20caa12c501f899d1e3592f2d1fd4da4299ebc6f736df31b8`). The coordinator acts, and merges when the O2 gate passes, without a separate owner ask. Level 2 merges only after an independent review recorded in the pull request. Level 3 (production activation, alias, containment lift, secrets, settings, rulesets, deletion, history rewrite) stops for the owner. Review scope after an ACCEPT verdict is [Review after an acceptance](#review-after-an-acceptance). A push to `main` remains a Production action: Vercel builds and promotes it automatically with no inspection gate, so a push is never a deployment mechanism ([DEPLOYMENT.md](DEPLOYMENT.md)). Each commit is one coherent checkpoint whose message names the milestone from [MILESTONES.md](MILESTONES.md).
 - **A8 operational enablement remains separately gated and unauthorized**, step by step. Owner Acceptance Week is deferred (D159) and is not the active next gate; [MILESTONES.md § Forward sequence](MILESTONES.md#forward-sequence) owns current sequencing.
 - Work outside the authorized scope — including drive-by refactoring — **stops** and is parked in [rocket-core/reference/OPEN_ITEMS.md](rocket-core/reference/OPEN_ITEMS.md) (the open-item home; [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) points there) or a future milestone rather than absorbed quietly.
 - Do not connect cloud resources "while we are here".
