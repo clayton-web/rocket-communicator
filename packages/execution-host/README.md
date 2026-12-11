@@ -63,16 +63,16 @@ Clearing `graceful_stop_at` while the worker is running has no effect, because t
 
 ## Target environment
 
-Authoritative description of the confined guest. Other documents point here and do not restate it. Where this section and an earlier paragraph in this file differ, this section governs.
+Authoritative description of the confined guest. Other documents point here and do not restate it.
 
-The guest is Debian 12 under Lima. `mounts` is `[]`. `hostLoopback` is `false`. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The service `PATH` is `/usr/local/bin:/usr/bin:/bin` and includes no sbin directory. A login-shell `PATH` is not the service `PATH`. Every system tool is resolved by absolute path in `packages/s2-action/src/tool-path.ts`. Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
+The guest is Debian 12 under Lima (provisionally preferred, EDD-57). `mounts` and `hostLoopback` are in the template paragraph above. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The service `PATH` is `/usr/local/bin:/usr/bin:/bin` and includes no sbin directory. A login-shell `PATH` is not the service `PATH`. Every system tool is resolved by absolute path in `packages/s2-action/src/tool-path.ts` (added by PR #54). Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
 
-GitHub Actions `ubuntu-24.04` does not represent this guest. Validate as a non-root user with:
+GitHub Actions `ubuntu-24.04` does not represent this guest. Validate as a non-root user with the S2 test invocation:
 
 ```bash
-env -i PATH=/usr/local/bin:/usr/bin:/bin
+env -i PATH=/usr/local/bin:/usr/bin:/bin pnpm --filter @aicaa/s2-action test -- --reporter=verbose
 ```
 
-The guest firewall model is [DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-60. The statement in this file that `/etc/rocket/network-deny` is not enforced is superseded as that model. That sentence stays as history.
+The guest firewall model is [DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-60. `/etc/rocket/network-deny` is a separate deny file and is not that ruleset.
 
 The `limactl` commands above are an installation. List foreseeable unrelated system changes before running them ([ENGINEERING_WORKFLOW.md](../../docs/ENGINEERING_WORKFLOW.md), EDD-59). Installing Lima stays separately authorized (DECISION_REGISTER §2c). Worker supervision and the Step 5 drills are EDD-61 and EDD-62.

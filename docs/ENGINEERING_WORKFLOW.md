@@ -188,7 +188,7 @@ Documentation changes before behaviour, and documentation wins over implementati
 
 Review scope for a pull request. [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md) points here. Levels 1–3 are unchanged ([rocket-core/GOVERNANCE_AND_SECURITY.md](rocket-core/GOVERNANCE_AND_SECURITY.md) rows 4–6).
 
-After an ACCEPT verdict at sha X, review only the delta from X to the new head. Review more broadly when that delta touches gate, approval, stop, redaction, or confinement code, or materially changes how components interact. A clean merge from main that does not touch those paths needs green CI only. It does not reopen the accepted review.
+After an ACCEPT verdict at sha X, review only the delta from X to the new head. Review more broadly when that delta touches gate, approval, stop, redaction, or confinement code, or materially changes how components interact.
 
 Prefer small, one-concern pull requests.
 

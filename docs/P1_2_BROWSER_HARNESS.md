@@ -83,14 +83,17 @@ there. Claims of portability beyond the local developer machine would be unearne
 
 Running it in CI later needs two things the repository does not have yet: PostgreSQL binaries on
 `PATH` (GitHub's `ubuntu-latest` ships PostgreSQL, but not on `PATH` by default) and a Chromium
-install step (`e2e:browsers`). Docker was considered and **deliberately not added for this harness**.
-That choice stands: the harness still installs nothing and still does not use a container. Superseded:
-the claim that this repository had no `Dockerfile` or Compose file. Root `docker-compose.yml` is the
-local Postgres service, and `packages/execution-host/docker-compose.yml` with
-`packages/execution-host/Dockerfile` is the retained Docker worker
-([packages/execution-host/README.md](../packages/execution-host/README.md)). Neither file is this
-harness. If a CI job is authorized later, a standard Actions `services: postgres` container is the
-smaller step.
+install step (`e2e:browsers`). Docker was considered and **deliberately not added**: this repository
+has no `Dockerfile` or Compose file, so containers are not an existing convention, and introducing
+one for a local harness would be new architecture rather than verification infrastructure. If a CI
+job is authorized later, a standard Actions `services: postgres` container is the smaller step, since
+it needs no repository-level Docker convention.
+
+Superseded: the claim in that paragraph that this repository had no `Dockerfile` or Compose file.
+Root `docker-compose.yml` is the local Postgres service, and `packages/execution-host/docker-compose.yml`
+with `packages/execution-host/Dockerfile` is the retained Docker worker
+([packages/execution-host/README.md](../packages/execution-host/README.md)). The decision not to add
+Docker for this harness stands.
 
 Local Postgres is used rather than PGlite because the application server connects over a real
 connection string; PGlite is in-process only and is deliberately excluded from the application's
