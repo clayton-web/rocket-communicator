@@ -187,6 +187,8 @@ jobs:
           set -euo pipefail
           bash -n scripts/guest/build-debian-guest.sh
           bash -n scripts/guest/provision-guest.sh
+          bash -n scripts/guest/preflight.sh
+          bash scripts/guest/preflight.test.sh
           bash scripts/guest/build-debian-guest.sh --plan
 
       # Designated S2 isolation job only. This is not a reusable script and it
