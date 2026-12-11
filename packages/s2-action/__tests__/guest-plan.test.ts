@@ -34,6 +34,10 @@ describe('Debian guest build', () => {
     expect(lima).toContain('disk: 40GiB');
     expect(lima).toContain('nestedVirtualization: false');
     expect(lima).toContain('networkOpts: { hostLoopback: false }');
+    expect(lima).toContain("minimumLimaVersion: '2.3.0'");
+    expect(lima).toContain('proto: any');
+    expect(lima).toContain('guestIP: 0.0.0.0');
+    expect(lima).toContain('guestIPMustBeZero: false');
     expect(lima).toContain('sha512:8fb40c025a9684d3');
     expect(lima).toContain('latest');
     expect(lima).toMatch(/drifts/);
@@ -67,9 +71,18 @@ describe('Debian guest build', () => {
     expect(plan.stdout).toContain('privileged: no');
     expect(plan.stdout).toContain('cap_sys_admin: no');
     expect(plan.stdout).toContain('host_loopback: false');
+    expect(plan.stdout).toContain('minimum_lima_version: 2.3.0');
+    expect(plan.stdout).toContain('port_forward_proto: any');
+    expect(plan.stdout).toContain('port_forward_guest_ip: 0.0.0.0');
+    expect(plan.stdout).toContain('llmnr: no');
+    expect(plan.stdout).toContain('multicast_dns: no');
     for (const name of ['uidmap', 'openssl', 'useradd', 'newuidmap', 'newgidmap']) {
       expect(guest).toContain(name);
     }
+    expect(guest).toContain('LLMNR=no');
+    expect(guest).toContain('MulticastDNS=no');
+    expect(guest).toContain('unshare network namespace');
+    expect(guest).not.toContain('Filled on the Mac');
     const refused = spawnSync('bash', [script, '--install-lima'], { encoding: 'utf8' });
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toMatch(/not installed/);

@@ -14,6 +14,27 @@ SUBUID_COUNT=64
 SLOT_SPAN=16
 SLOTS=3
 
+# systemd-resolved otherwise listens for LLMNR (5355) and mDNS (5353), and Lima
+# publishes those listeners on the host. Apply this before the idempotent exit
+# so a later run still turns them off.
+install -d -m 0755 /etc/systemd/resolved.conf.d
+cat >/etc/systemd/resolved.conf.d/rocket.conf <<'EOF'
+[Resolve]
+LLMNR=no
+MulticastDNS=no
+EOF
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl try-reload-or-restart systemd-resolved.service || true
+fi
+
+# Not enforced. This file is not a packet filter and denies nothing.
+# A launched scenario is confined by its unshare network namespace.
+install -d -m 0755 /etc/rocket
+cat >/etc/rocket/network-deny <<'EOF'
+# Not enforced. This file is not a packet filter and denies nothing.
+# A launched scenario is confined by its unshare network namespace.
+EOF
+
 if [[ -f /etc/rocket/provisioned ]] \
   && [[ "$(tr -d '[:space:]' </etc/rocket/provisioned)" == "${NODE_VERSION}" ]] \
   && node --version 2>/dev/null | grep -q "^v${NODE_VERSION}$" \
@@ -103,10 +124,5 @@ range ${SUBUID_COUNT}
 span ${SLOT_SPAN}
 slots ${SLOTS}
 base ${SUBUID_BASE}
-EOF
-cat >/etc/rocket/network-deny <<EOF
-# Filled on the Mac before a credential is placed. Empty denies nothing extra.
-# gateway <guest-host-gateway>
-# mac-lan <cidr>
 EOF
 printf '%s\n' "${NODE_VERSION}" >/etc/rocket/provisioned
