@@ -481,6 +481,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(control.id, options.workerId, 'finished');
     }
     await expireApprovals(now);
+    if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
     if (await options.orgStop?.isSet()) halted = true;
     if (!halted) await claimTasks(now);
     await options.beforeStep?.();

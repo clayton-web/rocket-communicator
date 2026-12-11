@@ -1063,6 +1063,84 @@ describe('durable execution host', () => {
     expect(again).toEqual([]);
   });
 
+  it('still refuses the same worker after the org latch is deleted until graceful_stop_at is cleared', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgboth${stamp}`;
+    const workerId = `wboth${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-both-'));
+    const target = `https://10.88.1.1:8443/both-${stamp}`;
+    await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId,
+      slots: 1,
+      root,
+      now: () => 1,
+      drive: async (host) => {
+        await queue.enqueueControl({
+          id: `cstop${stamp}`,
+          organizationId: org,
+          kind: 'stop_everything',
+          nowMs: 1,
+        });
+        await host.tick();
+      },
+    });
+    expect((await getExecutionLiveness(db.prisma, workerId))?.gracefulStopAt).not.toBeNull();
+    await db.prisma.$executeRawUnsafe(
+      `DELETE FROM "execution_org_stop" WHERE "organization_id" = $1`,
+      org,
+    );
+    await queue.enqueue({
+      id: `next${stamp}`,
+      organizationId: org,
+      taskId: 'next',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: target,
+      turns: [
+        {
+          action: { type: 'click', target: '#go', arguments: '' },
+          signals: { ...blankSignals(), url: target, domText: 'ready' },
+          consequential: { key: sha(`next-${stamp}`) },
+        },
+      ],
+      nowMs: 2,
+    });
+    const refused = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId,
+      slots: 1,
+      root,
+      now: () => 3,
+      once: true,
+    });
+    expect(refused.dispatches).toEqual([]);
+    expect(refused.launches).toEqual([]);
+    expect(await queue.getByTaskId(org, 'next')).toMatchObject({ status: 'queued' });
+    expect((await getExecutionLiveness(db.prisma, workerId))?.gracefulStopAt).not.toBeNull();
+    await db.prisma.$executeRawUnsafe(
+      `UPDATE "execution_host_liveness" SET "graceful_stop_at" = NULL WHERE "worker_id" = $1`,
+      workerId,
+    );
+    const resumed = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId,
+      slots: 1,
+      root,
+      now: () => 4,
+      once: true,
+    });
+    expect(resumed.dispatches).toEqual([
+      { taskId: 'next', key: deriveOperationKey({ method: 'POST', target }) },
+    ]);
+    expect(resumed.launches.map((launch) => launch.taskId)).toEqual(['next']);
+    expect((await queue.getByTaskId(org, 'next'))?.status).not.toBe('queued');
+  });
+
   it('runs the fixture CLI without a database URL', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fixture-'));
     const report = await runHost(
