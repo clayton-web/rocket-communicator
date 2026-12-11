@@ -13,7 +13,7 @@ class ApiConfigTest {
                 AuthConfig(
                     apiBaseUrl = "https://app.example.com/",
                     supabaseUrl = "https://example.supabase.co",
-                    supabaseAnonKey = "anon",
+                    supabasePublishableKey = "publishable",
                     ownerWorkspaceDomain = "example.com"
                 )
             )

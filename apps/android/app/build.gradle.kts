@@ -23,14 +23,54 @@ fun ownerTestMode(): Boolean {
     return raw.trim().equals("true", ignoreCase = true)
 }
 
-fun configProperty(name: String, default: String): String {
+fun configProperty(name: String, default: String, envName: String? = null): String {
+    val envKeys = listOfNotNull(envName, name.replace('.', '_').uppercase())
+    val fromEnv =
+        envKeys.firstNotNullOfOrNull { key ->
+            System.getenv(key)?.takeIf { it.isNotEmpty() }
+        }
     val raw =
         localProperties.getProperty(name)
             ?: providers.gradleProperty(name).orNull
-            ?: System.getenv(name.replace('.', '_').uppercase())
+            ?: fromEnv
             ?: default
     return raw.replace("\\", "\\\\").replace("\"", "\\\"")
 }
+
+// Trailing CR/LF only. GitHub's secret paste often adds a newline; internal spaces stay.
+fun signingEnv(name: String): String = System.getenv(name).orEmpty().trimEnd('\r', '\n')
+
+// Opt-in. Absent vars leave release unsigned so the owner test workflow can apply its
+// ephemeral key. Passwords are env-only so they cannot be committed via gradle.properties.
+val releaseKeystorePath = signingEnv("ROCKET_ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = signingEnv("ROCKET_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingEnv("ROCKET_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = signingEnv("ROCKET_ANDROID_KEY_PASSWORD")
+val releaseSigningRequested =
+    listOf(releaseKeystorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+        .any { it.isNotEmpty() }
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }
+val releaseSigningConfigured =
+    releaseKeystoreFile != null &&
+        releaseKeystoreFile.isFile &&
+        releaseStorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
+
+if (releaseSigningRequested && !releaseSigningConfigured) {
+    throw GradleException(
+        "Release signing is incomplete. Set ROCKET_ANDROID_KEYSTORE_PATH to an existing " +
+            "keystore file and set ROCKET_ANDROID_KEYSTORE_PASSWORD, ROCKET_ANDROID_KEY_ALIAS, " +
+            "and ROCKET_ANDROID_KEY_PASSWORD. Values are not printed."
+    )
+}
+
+val apiBaseUrl = configProperty("aicaa.apiBaseUrl", "http://10.0.2.2:3000", "AICAA_API_BASE_URL")
+val supabaseUrl = configProperty("aicaa.supabaseUrl", "", "AICAA_SUPABASE_URL")
+val supabasePublishableKey =
+    configProperty("aicaa.supabasePublishableKey", "", "AICAA_SUPABASE_PUBLISHABLE_KEY")
+val ownerWorkspaceDomain =
+    configProperty("aicaa.ownerWorkspaceDomain", "", "AICAA_OWNER_WORKSPACE_DOMAIN")
 
 android {
     namespace = "com.aicommunication.assistant"
@@ -45,32 +85,32 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Sideload / local defaults. Override via apps/android/local.properties (see README).
-        buildConfigField(
-            "String",
-            "API_BASE_URL",
-            "\"${configProperty("aicaa.apiBaseUrl", "http://10.0.2.2:3000")}\""
-        )
-        buildConfigField(
-            "String",
-            "SUPABASE_URL",
-            "\"${configProperty("aicaa.supabaseUrl", "")}\""
-        )
-        buildConfigField(
-            "String",
-            "SUPABASE_ANON_KEY",
-            "\"${configProperty("aicaa.supabaseAnonKey", "")}\""
-        )
-        buildConfigField(
-            "String",
-            "OWNER_WORKSPACE_DOMAIN",
-            "\"${configProperty("aicaa.ownerWorkspaceDomain", "")}\""
-        )
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        // Current Supabase publishable key (sb_publishable_...). Not the legacy anon JWT.
+        // Empty unless the owner supplies it. No key is committed.
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
+        buildConfigField("String", "OWNER_WORKSPACE_DOMAIN", "\"$ownerWorkspaceDomain\"")
         // True only for the manual test-APK workflow. Every other build stays false.
         buildConfigField("boolean", "OWNER_TEST_MODE", ownerTestMode().toString())
     }
 
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
