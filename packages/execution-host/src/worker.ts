@@ -108,11 +108,22 @@ export interface ExecutionHost {
 }
 
 export interface ApprovalVerifier {
-  verify(input: {
-    readonly organizationId: string;
-    readonly taskId: string;
-    readonly approvalId: string;
-  }): Promise<boolean>;
+  claim(
+    input: {
+      readonly organizationId: string;
+      readonly taskId: string;
+      readonly approvalId: string;
+      readonly operationKey: string | null;
+      readonly nowMs: number;
+    },
+    commit: () => boolean,
+  ): Promise<
+    | { ok: true }
+    | {
+        ok: false;
+        reason: 'approval_unverified' | 'approval_mismatch' | 'approval_reused' | 'expired';
+      }
+  >;
 }
 
 function operationOf(row: QueuedTask): IntendedOperation | null {
@@ -130,10 +141,12 @@ function boundTurns(
   row: QueuedTask,
 ): { turns: ScriptedTurn[]; operation: IntendedOperation | null } | null {
   if (row.turns.length > 200) return null;
-  const consequential = row.turns.some((turn) => turn.consequential);
-  if (!consequential) return { turns: row.turns.map((turn) => ({ ...turn })), operation: null };
   const operation = operationOf(row);
-  if (!operation) return null;
+  const consequential = row.turns.some((turn) => turn.consequential);
+  if (consequential && !operation) return null;
+  if (!operation || !consequential) {
+    return { turns: row.turns.map((turn) => ({ ...turn })), operation };
+  }
   let key: string;
   try {
     key = deriveOperationKey(operation);
@@ -223,20 +236,25 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         return;
       }
       const approvalId = control.approvalId;
-      const verified =
-        approvalId !== null &&
-        APPROVAL_ID.test(approvalId) &&
-        (await options.approvals?.verify({
-          organizationId: options.organizationId,
-          taskId,
-          approvalId,
-        })) === true;
-      if (!verified) {
+      if (!approvalId || !APPROVAL_ID.test(approvalId)) {
         remember(taskId, 'approval_unverified');
         return;
       }
-      const approved = coordinator.approve(taskId, now);
-      if (!approved.ok) remember(taskId, approved.reason);
+      const operation = operations.get(taskId);
+      const decision = await options.approvals?.claim(
+        {
+          organizationId: options.organizationId,
+          taskId,
+          approvalId,
+          operationKey: operation ? deriveOperationKey(operation) : null,
+          nowMs: now,
+        },
+        () => coordinator.approve(taskId, now).ok,
+      );
+      if (!decision?.ok) {
+        remember(taskId, decision?.reason ?? 'approval_unverified');
+        return;
+      }
       approvalStarted.delete(taskId);
       return;
     }
@@ -331,11 +349,13 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       };
       launches.push(request);
       const pending = launcher.launch(request).then(
-        () => {
+        (result) => {
           inflight.delete(task.id);
+          if (!result.ok) remember(task.id, 'launch_failed');
         },
         () => {
           inflight.delete(task.id);
+          remember(task.id, 'launch_failed');
         },
       );
       inflight.set(task.id, pending);
@@ -394,10 +414,13 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   async function shutdown(nowMs: number): Promise<void> {
-    if (graceful) return;
-    await coordinator.stopEverything(nowMs);
-    halted = true;
-    graceful = true;
+    await Promise.allSettled([...inflight.values()]);
+    if (!graceful) {
+      await coordinator.stopEverything(nowMs);
+      halted = true;
+      graceful = true;
+    }
+    await finishTerminal();
     await heartbeat(nowMs);
     await options.afterTick?.();
   }

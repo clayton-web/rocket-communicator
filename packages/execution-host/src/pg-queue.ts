@@ -149,6 +149,7 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
   return {
     async enqueue(input: EnqueueTask) {
       assertTaskIdentity(input);
+      if (input.capabilityId === CONTROL_CAPABILITY) throw new Error('control capability');
       await db.$executeRawUnsafe(
         `
         INSERT INTO "execution_task_queue" (

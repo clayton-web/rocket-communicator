@@ -676,6 +676,13 @@ jobs:
             --reporter=default --reporter=json --outputFile.json=/tmp/db-pg.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/db-pg.json
 
+      - name: Execution host SKIP LOCKED concurrency
+        run: |
+          pnpm --filter @aicaa/execution-host exec vitest run \
+            __tests__/queue-claim.pg.test.ts \
+            --reporter=default --reporter=json --outputFile.json=/tmp/host-skip.json
+          node scripts/ci/assert-vitest-executed.mjs /tmp/host-skip.json
+
       - name: Web PostgreSQL concurrency suites
         run: |
           pnpm --filter @aicaa/web exec vitest run \

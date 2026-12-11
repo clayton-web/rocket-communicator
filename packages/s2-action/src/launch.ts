@@ -372,13 +372,23 @@ export async function withAdapterRun(
   return { ...parsed, runDir };
 }
 
-/** Drop database URLs before the confined process inherits the environment. */
+/** The confined process receives only the variables it needs to start. */
+const CHILD_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+];
+
 export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (value === undefined) continue;
-    if (/DATABASE_URL/i.test(key) || /postgres(ql)?:\/\//i.test(value)) continue;
-    env[key] = value;
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    const value = source[key];
+    if (typeof value === 'string' && value.length > 0) env[key] = value;
   }
   return env;
 }

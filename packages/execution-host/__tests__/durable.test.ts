@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  createCoreApproval,
   createCoreExecution,
   createCoreRequest,
   readConsequentialOutcome,
@@ -396,25 +395,27 @@ describe('durable execution host', () => {
       startedAt: new Date(now),
     });
     const hex = 'ab'.repeat(32);
-    const approval = await createCoreApproval(db.prisma, {
-      organizationId: org,
-      requestId: request.record.id,
-      executionId: execution.id,
-      stepIndex: 1,
-      actorId: 'owner',
-      actionHash: hex,
-      permissionsHash: hex,
-      actionType: 'click',
-      targetOrigin: 'https://10.88.1.1:8443',
-      targetPath: `/form-${stamp}`,
-      selector: null,
-      elementIdentity: null,
-      accessibleName: null,
-      formAction: null,
-      formMethod: 'POST',
-      payloadHash: hex,
-      summary: 'approve the step',
-      expiresAt: new Date(now + 60_000),
+    const approval = await db.prisma.coreApproval.create({
+      data: {
+        id: `cap${stamp}`,
+        organizationId: org,
+        requestId: request.record.id,
+        executionId: execution.id,
+        stepIndex: 1,
+        actorId: 'owner',
+        actionHash: hex,
+        permissionsHash: hex,
+        actionType: 'click',
+        targetOrigin: 'https://10.88.1.1:8443',
+        targetPath: `/form-${stamp}`,
+        formMethod: 'POST',
+        payloadHash: hex,
+        summary: 'approve the step',
+        decision: 'approved',
+        decidedAt: new Date(now),
+        consumedAt: new Date(now),
+        expiresAt: new Date(now + 60_000),
+      },
     });
     const workerId = `wctl${stamp}`;
     const first = await runOnDatabase(db.prisma, {
@@ -577,6 +578,201 @@ describe('durable execution host', () => {
     } finally {
       await other.close();
     }
+  });
+
+  it('refuses a pending, mismatched, expired, or reused approval and advances only the matching task', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgapr${stamp}`;
+    const now = 1_700_000_000_000;
+    const targetA = `https://10.88.1.1:8443/a-${stamp}`;
+    const targetB = `https://10.88.1.1:8443/b-${stamp}`;
+    const request = await createCoreRequest(db.prisma, {
+      organizationId: org,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'execution-host approval binding',
+      workflowId: 'C1',
+      workflowVersion: '1',
+      idempotencyKey: `bind-${stamp}`,
+    });
+    const execution = await createCoreExecution(db.prisma, {
+      requestId: request.record.id,
+      organizationId: org,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(now),
+    });
+    const hex = 'cd'.repeat(32);
+    const base = {
+      organizationId: org,
+      requestId: request.record.id,
+      executionId: execution.id,
+      stepIndex: 0,
+      actorId: 'owner',
+      actionHash: hex,
+      permissionsHash: hex,
+      actionType: 'submit',
+      targetOrigin: 'https://10.88.1.1:8443',
+      payloadHash: hex,
+      summary: 'owner decided',
+      formMethod: 'POST',
+    };
+    const decided = await db.prisma.coreApproval.create({
+      data: {
+        ...base,
+        id: `capok${stamp}`,
+        targetPath: `/a-${stamp}`,
+        decision: 'approved',
+        decidedAt: new Date(now),
+        consumedAt: new Date(now),
+        expiresAt: new Date(now + 60_000),
+      },
+    });
+    const pending = await db.prisma.coreApproval.create({
+      data: {
+        ...base,
+        id: `capnd${stamp}`,
+        targetPath: `/a-${stamp}`,
+        decision: 'pending',
+        expiresAt: new Date(now + 60_000),
+      },
+    });
+    const expired = await db.prisma.coreApproval.create({
+      data: {
+        ...base,
+        id: `capex${stamp}`,
+        targetPath: `/a-${stamp}`,
+        decision: 'approved',
+        decidedAt: new Date(now - 120_000),
+        consumedAt: new Date(now - 120_000),
+        expiresAt: new Date(now - 1_000),
+      },
+    });
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const turns = [{ action: null, signals: turn('wait').signals, approval: true }, turn('go')];
+    await queue.enqueue({
+      id: `ta${stamp}`,
+      organizationId: org,
+      taskId: 'task-a',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: targetA,
+      turns,
+      nowMs: now,
+    });
+    await queue.enqueue({
+      id: `tb${stamp}`,
+      organizationId: org,
+      taskId: 'task-b',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: targetB,
+      turns,
+      nowMs: now,
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-apr-'));
+    const report = await runOnDatabase(db.prisma, {
+      organizationId: org,
+      queue,
+      workerId: `wapr${stamp}`,
+      slots: 3,
+      root,
+      now: () => now,
+      drive: async (host) => {
+        await host.tick();
+        await queue.enqueueControl({
+          id: `p${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'task-a',
+          approvalId: pending.id,
+          nowMs: now,
+        });
+        await host.tick();
+        expect(host.report().reasons['task-a']).toBe('approval_unverified');
+        expect(host.report().tasks.find((row) => row.id === 'task-a')?.status).toBe(
+          'awaiting_approval',
+        );
+        await queue.enqueue({
+          id: `td${stamp}`,
+          organizationId: org,
+          taskId: 'task-d',
+          capabilityId: 'C1',
+          method: 'POST',
+          targetUrl: targetA,
+          turns,
+          nowMs: now,
+        });
+        await host.tick();
+        await queue.enqueueControl({
+          id: `e${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'task-d',
+          approvalId: expired.id,
+          nowMs: now,
+        });
+        await host.tick();
+        expect(host.report().reasons['task-d']).toBe('expired');
+        expect(host.report().tasks.find((row) => row.id === 'task-d')?.status).toBe(
+          'awaiting_approval',
+        );
+        await queue.enqueueControl({
+          id: `mm${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'task-b',
+          approvalId: decided.id,
+          nowMs: now,
+        });
+        await host.tick();
+        expect(host.report().reasons['task-b']).toBe('approval_mismatch');
+        expect(host.report().tasks.find((row) => row.id === 'task-b')?.status).toBe(
+          'awaiting_approval',
+        );
+        await queue.enqueueControl({
+          id: `ok${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'task-a',
+          approvalId: decided.id,
+          nowMs: now,
+        });
+        await host.tick();
+        expect(host.report().tasks.find((row) => row.id === 'task-a')?.status).toBe('completed');
+        await queue.enqueue({
+          id: `tc${stamp}`,
+          organizationId: org,
+          taskId: 'task-c',
+          capabilityId: 'C1',
+          method: 'POST',
+          targetUrl: targetA,
+          turns,
+          nowMs: now,
+        });
+        await host.tick();
+        await queue.enqueueControl({
+          id: `re${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'task-c',
+          approvalId: decided.id,
+          nowMs: now,
+        });
+        await host.tick();
+        expect(host.report().reasons['task-c']).toBe('approval_reused');
+        expect(host.report().tasks.find((row) => row.id === 'task-c')?.status).toBe(
+          'awaiting_approval',
+        );
+      },
+    });
+    expect(report.tasks.find((row) => row.id === 'task-a')?.status).toBe('completed');
+    expect(report.tasks.find((row) => row.id === 'task-b')?.status).toBe('awaiting_approval');
+    const stored = await db.prisma.coreApproval.findFirst({ where: { id: decided.id } });
+    expect(stored?.hostClaimedTaskId).toBe('task-a');
   });
 
   it('runs the fixture CLI without a database URL', async () => {

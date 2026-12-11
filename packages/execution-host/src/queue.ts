@@ -261,6 +261,7 @@ export function createMemoryQueue(): TaskQueue {
     enqueue(input) {
       return exclusive(() => {
         assertTaskIdentity(input);
+        if (input.capabilityId === CONTROL_CAPABILITY) throw new Error('control capability');
         if (rows.some((row) => row.id === input.id)) throw new Error('queue id');
         if (
           rows.some(

@@ -54,19 +54,18 @@ function label(value: string | null | undefined): string {
 }
 
 /**
- * Host-derived key. A precomputed digest from the queue is not an input.
- * With no recipient or thread, the key matches the owner writer so an
- * existing uncertain outcome still blocks the operation. Recipient, form,
- * and thread are part of the key when they are present. The payload is not.
+ * Host-derived key. A precomputed digest and a free-form action label are not
+ * inputs. The same method, target, recipient, and thread are one operation.
+ * With no recipient or thread, the key matches the owner writer.
  */
 export function deriveOperationKey(input: IntendedOperation): string {
+  void input.actionKind;
   const base = intendedOperationKey(input.method, input.target);
-  const kind = label(input.actionKind) || 'consequential';
   const recipient = label(input.recipient);
   const thread = label(input.thread);
-  if (kind === 'consequential' && recipient.length === 0 && thread.length === 0) return base;
+  if (recipient.length === 0 && thread.length === 0) return base;
   const method = input.method.trim().toUpperCase();
   return createHash('sha256')
-    .update(`S2-OPERATION-V3\n${kind}\n${method}\n${base}\n${recipient}\n${thread}`, 'utf8')
+    .update(`S2-OPERATION-V3\n${method}\n${base}\n${recipient}\n${thread}`, 'utf8')
     .digest('hex');
 }

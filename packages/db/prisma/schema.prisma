@@ -1428,8 +1428,10 @@ model CoreApproval {
   decision        String    @db.VarChar(16)
   expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
   decidedAt       DateTime? @map("decided_at") @db.Timestamptz(3)
-  consumedAt      DateTime? @map("consumed_at") @db.Timestamptz(3)
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  consumedAt        DateTime? @map("consumed_at") @db.Timestamptz(3)
+  /// Set once when the host advances one task with this owner decision.
+  hostClaimedTaskId String?   @map("host_claimed_task_id") @db.VarChar(64)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([organizationId, requestId], map: "core_approval_org_request_idx")
   @@map("core_approval")

@@ -143,7 +143,10 @@ describe('execution host worker', () => {
   it('stops after 30 minutes of active execution and does not count the approval wait', async () => {
     let now = 1_000;
     const { host, queue } = harness(() => now, 2, {
-      verify: async ({ approvalId }) => approvalId === 'cap-slow',
+      claim: async ({ approvalId }, commit) => {
+        if (approvalId !== 'cap-slow') return { ok: false, reason: 'approval_unverified' };
+        return commit() ? { ok: true } : { ok: false, reason: 'approval_unverified' };
+      },
     });
     await enqueue(queue, {
       taskId: 'slow',
@@ -571,12 +574,17 @@ describe('wake lock and arguments', () => {
     const child = confinedEnv({
       PATH: '/usr/bin',
       HOME: '/tmp',
+      LANG: 'C',
+      SECRET_TOKEN: 's3cret-token',
       [name]: 'postgresql://user:s3cret@127.0.0.1/rocket',
     });
     expect(child[name]).toBeUndefined();
+    expect(child.SECRET_TOKEN).toBeUndefined();
     expect(JSON.stringify(child)).not.toContain('s3cret');
     expect(child.PATH).toBe('/usr/bin');
     expect(child.HOME).toBe('/tmp');
+    expect(child.LANG).toBe('C');
+    expect(Object.keys(child).sort()).toEqual(['HOME', 'LANG', 'PATH']);
   });
 
   it('keys the intended operation without the payload or the method', () => {
@@ -603,6 +611,9 @@ describe('wake lock and arguments', () => {
       deriveOperationKey({ method: 'POST', target: base, recipient: 'form-a', thread: 't1' }),
     ).not.toBe(
       deriveOperationKey({ method: 'POST', target: base, recipient: 'form-a', thread: 't2' }),
+    );
+    expect(deriveOperationKey({ actionKind: 'send', method: 'POST', target: base })).toBe(
+      deriveOperationKey({ actionKind: 'browse', method: 'POST', target: base }),
     );
   });
 });
@@ -700,6 +711,16 @@ describe('host loop', () => {
       redirectUrl: 'https://example.test/other',
       nowMs: 0,
     });
+    await expect(
+      queue.enqueue({
+        id: 'ctrl-as-task',
+        organizationId: 'org_test',
+        taskId: 'ctrl-row',
+        capabilityId: 'control',
+        turns: [turn('no')],
+        nowMs: 2,
+      }),
+    ).rejects.toThrow('control capability');
   });
 
   it('does not advance a step from an unsigned approve control', async () => {
@@ -722,5 +743,71 @@ describe('host loop', () => {
     await host.tick();
     expect(host.report().reasons.wait).toBe('approval_unverified');
     expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
+  });
+
+  it('records a launch failure and shutdown waits for the slot before closing the queue row', async () => {
+    let release: (result: { ok: boolean; effects: number }) => void = () => undefined;
+    const gate = new Promise<{ ok: boolean; effects: number }>((resolve) => {
+      release = resolve;
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-fail-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: { launch: () => gate },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 5,
+    });
+    await enqueue(queue, { taskId: 'slow', turns: [turn('a'), turn('b')] });
+    await host.tick();
+    release({ ok: false, effects: 0 });
+    await gate;
+    expect(host.report().reasons.slow).toBe('launch_failed');
+
+    let open = true;
+    const held = new Promise<{ ok: boolean; effects: number }>((resolve) => {
+      release = () => {
+        open = false;
+        resolve({ ok: true, effects: 0 });
+      };
+    });
+    const secondQueue = createMemoryQueue();
+    const closing = createExecutionHost({
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-3',
+      }),
+      queue: secondQueue,
+      organizationId: 'org_test',
+      workerId: 'host-3',
+      launcher: { launch: () => held },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 7,
+    });
+    await enqueue(secondQueue, { taskId: 'live', turns: [turn('a'), turn('b')] });
+    await closing.tick();
+    let closed = false;
+    const stopping = closing.shutdown(8).then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closed).toBe(false);
+    expect(open).toBe(true);
+    release({ ok: true, effects: 0 });
+    await stopping;
+    expect(closed).toBe(true);
+    expect(await secondQueue.getByTaskId('org_test', 'live')).toMatchObject({
+      status: 'cancelled',
+    });
   });
 });

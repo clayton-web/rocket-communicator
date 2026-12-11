@@ -20,6 +20,7 @@ import {
 import { createWakeLock, type WakeLock } from './caffeinate.js';
 import { createSlotLauncher, type SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
+import { claimHostApproval } from './approval-claim.js';
 import { createDurableUsage } from './usage-durable.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 
@@ -148,26 +149,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     beforeStep: refreshSpend,
     afterTick,
     approvals: {
-      async verify(input) {
-        const approval = await db.coreApproval.findFirst({
-          where: {
-            id: input.approvalId,
-            organizationId: input.organizationId,
-            decision: { in: ['pending', 'approved'] },
-            consumedAt: null,
-            expiresAt: { gt: new Date(options.now()) },
-          },
-        });
-        if (approval) return true;
-        const signed = await db.coreActionEvent.findFirst({
-          where: {
-            organizationId: input.organizationId,
-            kind: 'approval',
-            actionId: input.approvalId,
-          },
-        });
-        return Boolean(signed?.signature && signed.signerSpki && signed.approvalPayload);
-      },
+      claim: (input, commit) => claimHostApproval(db, input, commit),
     },
   });
 
