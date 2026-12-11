@@ -144,6 +144,13 @@ android {
             all { test ->
                 test.systemProperty("robolectric.offline", "true")
                 test.systemProperty("robolectric.dependency.dir", robolectricDependencyDir)
+                test.testLogging.exceptionFormat =
+                    org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                test.doFirst {
+                    val dir = java.io.File(robolectricDependencyDir)
+                    val names = dir.list()?.sorted()?.joinToString(", ").orEmpty()
+                    println("robolectric.dependency.dir=$robolectricDependencyDir exists=${dir.isDirectory} files=[$names]")
+                }
             }
         }
     }

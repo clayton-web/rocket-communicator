@@ -47,6 +47,7 @@ case "${1:-}" in
     matches "${TMP}" || fail "downloaded android-all SHA-512 mismatch; failing closed, no re-download"
     mv -- "${TMP}" "${JAR}"
     TMP=""
+    chmod 0644 "${JAR}"
     echo "ROBOLECTRIC_ANDROID_ALL_FETCH_VERIFIED ${ARTIFACT} sha512=${EXPECTED} path=${JAR}"
     ;;
   *)
