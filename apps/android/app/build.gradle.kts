@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -147,7 +148,7 @@ android {
                 test.testLogging.exceptionFormat =
                     org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 test.doFirst {
-                    val dir = java.io.File(robolectricDependencyDir)
+                    val dir = File(robolectricDependencyDir)
                     val names = dir.list()?.sorted()?.joinToString(", ").orEmpty()
                     println("robolectric.dependency.dir=$robolectricDependencyDir exists=${dir.isDirectory} files=[$names]")
                 }
