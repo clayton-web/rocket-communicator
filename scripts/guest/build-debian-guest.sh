@@ -12,6 +12,7 @@ SUBUID_COUNT=64
 SLOT_SPAN=16
 SLOTS=3
 SUBUID_BASE=100000
+NODE_VERSION=22.14.0
 OUTPUT=""
 PLAN=0
 
@@ -52,7 +53,7 @@ if [[ ! -f "$TEMPLATE" ]]; then
   echo "lima template is missing" >&2
   exit 2
 fi
-if ! grep -qx 'mounts: \[\]' "$TEMPLATE"; then
+if ! grep -Fxq 'mounts: []' "$TEMPLATE"; then
   echo "lima template must set mounts: []" >&2
   exit 2
 fi
@@ -60,6 +61,20 @@ if grep -q '/Users' "$TEMPLATE"; then
   echo "lima template must not reference /Users" >&2
   exit 2
 fi
+if grep -q 'CAP_SYS_ADMIN' "$TEMPLATE"; then
+  echo "lima template must not grant CAP_SYS_ADMIN" >&2
+  exit 2
+fi
+if grep -Eq 'privileged:[[:space:]]*true' "$TEMPLATE"; then
+  echo "lima template must not enable privileged mode" >&2
+  exit 2
+fi
+for required in 'cpus: 4' 'memory: 6GiB' 'disk: 40GiB' 'nestedVirtualization: false' 'mounts: []'; do
+  if ! grep -Fxq "$required" "$TEMPLATE"; then
+    echo "lima template missing ${required}" >&2
+    exit 2
+  fi
+done
 
 plan_text() {
   cat <<EOF
@@ -71,10 +86,18 @@ subuid_count: ${SUBUID_COUNT}
 slot_span: ${SLOT_SPAN}
 slots: ${SLOTS}
 subuid: rocket:${SUBUID_BASE}:${SUBUID_COUNT}
+packages: uidmap openssl node-${NODE_VERSION} chromium-runtime
+user: rocket
+setuid: newuidmap newgidmap
+cpus: 4
+memory: 6GiB
+disk: 40GiB
 lima_mounts: []
 lima_install: no
 host_security: unchanged
 users_mount: absent
+privileged: no
+cap_sys_admin: no
 EOF
 }
 
@@ -100,26 +123,46 @@ mkdir -p "$OUTPUT"
 ROOTFS="${OUTPUT}/rootfs"
 debootstrap --arch="${ARCH}" --variant=minbase "${RELEASE}" "$ROOTFS" http://deb.debian.org/debian
 
-install -d -m 0755 "${ROOTFS}/etc/rocket"
-cat >"${ROOTFS}/etc/subuid" <<EOF
-root:65536:65536
-rocket:${SUBUID_BASE}:${SUBUID_COUNT}
-EOF
-cp "${ROOTFS}/etc/subuid" "${ROOTFS}/etc/subgid"
-cat >"${ROOTFS}/etc/rocket/slots" <<EOF
-range ${SUBUID_COUNT}
-span ${SLOT_SPAN}
-slots ${SLOTS}
-base ${SUBUID_BASE}
-EOF
-cat >"${ROOTFS}/etc/rocket/network-deny" <<EOF
-# Filled on the Mac before a credential is placed. Empty denies nothing extra.
-# gateway <guest-host-gateway>
-# mac-lan <cidr>
-EOF
+PROVISION="${ROOT}/provision-guest.sh"
+if [[ ! -f "$PROVISION" ]]; then
+  echo "guest provision script is missing" >&2
+  exit 2
+fi
+install -d -m 0755 "${ROOTFS}/tmp"
+install -m 0755 "$PROVISION" "${ROOTFS}/tmp/provision-guest.sh"
+if [[ -r /etc/resolv.conf ]]; then
+  cp /etc/resolv.conf "${ROOTFS}/etc/resolv.conf"
+fi
+mkdir -p "${ROOTFS}/proc" "${ROOTFS}/sys" "${ROOTFS}/dev"
+cleanup_mounts() {
+  umount "${ROOTFS}/proc" 2>/dev/null || true
+  umount "${ROOTFS}/sys" 2>/dev/null || true
+  umount "${ROOTFS}/dev" 2>/dev/null || true
+}
+trap cleanup_mounts EXIT
+mount -t proc proc "${ROOTFS}/proc"
+mount -t sysfs sysfs "${ROOTFS}/sys"
+mount --bind /dev "${ROOTFS}/dev"
+chroot "$ROOTFS" /tmp/provision-guest.sh
+rm -f "${ROOTFS}/tmp/provision-guest.sh"
+cleanup_mounts
+trap - EXIT
+
 # The guest has no /Users and no host home bind.
 if [[ -e "${ROOTFS}/Users" ]]; then
   echo "rootfs contains /Users" >&2
+  exit 2
+fi
+if ! grep -q '^rocket:' "${ROOTFS}/etc/passwd"; then
+  echo "rocket user was not created" >&2
+  exit 2
+fi
+if ! grep -q "^rocket:${SUBUID_BASE}:${SUBUID_COUNT}$" "${ROOTFS}/etc/subuid"; then
+  echo "rocket subuid range was not written" >&2
+  exit 2
+fi
+if ! grep -q "^rocket:${SUBUID_BASE}:${SUBUID_COUNT}$" "${ROOTFS}/etc/subgid"; then
+  echo "rocket subgid range was not written" >&2
   exit 2
 fi
 cp "$TEMPLATE" "${OUTPUT}/lima.yaml"
