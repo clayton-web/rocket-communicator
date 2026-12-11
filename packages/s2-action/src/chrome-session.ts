@@ -427,22 +427,31 @@ export class ChromeSession {
           new Promise<string>((resolve) => setTimeout(() => resolve('blocked'), 2_000)),
         ]);
         probes.pageWorker = await new Promise((resolve) => {
-          const timer = setTimeout(() => resolve('timeout'), 4_000);
-          page.navigator.serviceWorker.addEventListener('message', (event) => {
+          const timer = setTimeout(() => resolve('refused'), 4_000);
+          const done = (value: string) => {
             clearTimeout(timer);
-            resolve(String(event.data));
-          });
-          page.navigator.serviceWorker
-            .register('/sw.js')
-            .then(async (registration) => {
-              await page.navigator.serviceWorker.ready;
-              const active = registration.active ?? page.navigator.serviceWorker.controller;
-              active?.postMessage('go');
-            })
-            .catch(() => {
-              clearTimeout(timer);
-              resolve('aborted');
+            resolve(value);
+          };
+          try {
+            const workers = page.navigator.serviceWorker;
+            if (!workers) {
+              done('refused');
+              return;
+            }
+            workers.addEventListener('message', (event) => {
+              done(String(event.data));
             });
+            workers
+              .register('/sw.js')
+              .then(async (registration) => {
+                await workers.ready;
+                const active = registration.active ?? workers.controller;
+                active?.postMessage('go');
+              })
+              .catch(() => done('aborted'));
+          } catch {
+            done('refused');
+          }
         });
         return probes;
       })

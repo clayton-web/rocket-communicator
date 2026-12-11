@@ -41,7 +41,7 @@ describe('action cycle', () => {
 
   it('blocks host sockets, host files, and the parent loopback from the confined driver', async () => {
     const result = await run('bypass');
-    expect(result.ok).toBe(true);
+    expect(result.ok, JSON.stringify(result.details)).toBe(true);
     expect(result.effects).toBe(0);
     expect(result.details.gateTcp).toBe('connected');
     expect(['ENOENT', 'EACCES']).toContain(result.details.unix);
