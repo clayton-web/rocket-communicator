@@ -505,11 +505,10 @@ jobs:
         run: |
           set -euo pipefail
           jar="${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-instrumented-12-robolectric-7732740-i7.jar"
-          test -f "${jar}"
-          # offline=true with no dependency dir looks in the module directory.
-          cp -a "${jar}" app/android-all-instrumented-12-robolectric-7732740-i7.jar
-          ln -f "${jar}" "${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-12-robolectric-7732740.jar"
-          cp -a "${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-12-robolectric-7732740.jar" app/
+          if [[ ! -f "${jar}" ]]; then
+            echo "::error::SDK 31 android-all is not a file at ${jar}"
+            exit 1
+          fi
           ./gradlew testDebugUnitTest --no-daemon
 
       - name: Android api-contract compile

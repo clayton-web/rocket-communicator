@@ -73,10 +73,15 @@ val supabasePublishableKey =
 val ownerWorkspaceDomain =
     configProperty("aicaa.ownerWorkspaceDomain", "", "AICAA_OWNER_WORKSPACE_DOMAIN")
 
-// Same directory the CI cache restores. Tests must not download android-all.
+// SDK 31 in Robolectric 4.14.1 is android-all-instrumented 12-robolectric-7732740-i7.
+// Offline mode looks only in robolectric.dependency.dir for that filename.
+// If the property is absent, the directory is the module working directory.
+val robolectricAndroidAllJar = "android-all-instrumented-12-robolectric-7732740-i7.jar"
 val robolectricDependencyDir: String =
-    System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")
-        ?: "${System.getProperty("user.home")}/.cache/robolectric"
+    File(
+        System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.takeIf { it.isNotEmpty() }
+            ?: File(System.getProperty("user.home"), ".cache/robolectric").path,
+    ).absolutePath
 
 android {
     namespace = "com.aicommunication.assistant"
@@ -148,9 +153,12 @@ android {
                 test.testLogging.exceptionFormat =
                     org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 test.doFirst {
-                    val dir = File(robolectricDependencyDir)
-                    val names = dir.list()?.sorted()?.joinToString(", ").orEmpty()
-                    println("robolectric.dependency.dir=$robolectricDependencyDir exists=${dir.isDirectory} files=[$names]")
+                    val jar = File(robolectricDependencyDir, robolectricAndroidAllJar)
+                    if (!jar.isFile) {
+                        throw org.gradle.api.GradleException(
+                            "SDK 31 Robolectric android-all is not a file at ${jar.absolutePath}",
+                        )
+                    }
                 }
             }
         }
