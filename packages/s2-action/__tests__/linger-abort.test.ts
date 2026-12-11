@@ -87,7 +87,7 @@ describe('linger abort', () => {
         expect(innerPid).toBeGreaterThan(0);
         const open = execFileSync(
           'nsenter',
-          ['-t', String(innerPid), '-n', 'node', '-e', gateProbe],
+          ['-t', String(innerPid), '-U', '--preserve-credentials', '-n', 'node', '-e', gateProbe],
           { encoding: 'utf8' },
         );
         expect(open).toBe('');
@@ -109,9 +109,11 @@ describe('linger abort', () => {
         expect(result.effects).toBe(0);
         expect(result.ok).toBe(false);
         expect(() =>
-          execFileSync('nsenter', ['-t', String(innerPid), '-n', 'node', '-e', gateProbe], {
-            encoding: 'utf8',
-          }),
+          execFileSync(
+            'nsenter',
+            ['-t', String(innerPid), '-U', '--preserve-credentials', '-n', 'node', '-e', gateProbe],
+            { encoding: 'utf8' },
+          ),
         ).toThrow();
         expect(existsSync(runDir)).toBe(false);
       } finally {
