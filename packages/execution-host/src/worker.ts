@@ -217,6 +217,34 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  async function readLatch(): Promise<'clear' | 'set' | 'unreadable'> {
+    if (!options.orgStop) return 'clear';
+    try {
+      return (await options.orgStop.isSet()) ? 'set' : 'clear';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`execution_org_stop read failed: ${message}`);
+      return 'unreadable';
+    }
+  }
+
+  /** An external latch cancels in-flight work the same way stop_everything does. */
+  async function holdForExternalLatch(now: number): Promise<void> {
+    const live = coordinator
+      .tasks()
+      .some(
+        (task) =>
+          task.status === 'queued' ||
+          task.status === 'running' ||
+          task.status === 'awaiting_approval',
+      );
+    options.launcher.stop?.();
+    halted = true;
+    if (!live) return;
+    graceful = true;
+    await coordinator.stopEverything(now);
+  }
+
   async function recordOrgStop(
     reason: 'stop_everything' | 'kill' | 'shutdown',
     nowMs: number,
@@ -259,6 +287,11 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       return;
     }
     if (control.kind === 'approve') {
+      const gate = await readLatch();
+      if (gate !== 'clear') {
+        if (gate === 'set') await holdForExternalLatch(now);
+        return;
+      }
       const started = approvalStarted.get(taskId);
       if (started === undefined || now - started > APPROVAL_WINDOW_MS) {
         remember(taskId, 'approval_window');
@@ -469,6 +502,8 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     tickCount += 1;
     const now = options.now();
     await queue.sweepLost(now);
+    const latch = await readLatch();
+    if (latch === 'set') await holdForExternalLatch(now);
     const controls = await queue.claimControls({
       organizationId: options.organizationId,
       workerId: options.workerId,
@@ -481,11 +516,15 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(control.id, options.workerId, 'finished');
     }
     await expireApprovals(now);
+    const beforeRelease = await readLatch();
+    if (beforeRelease === 'set') await holdForExternalLatch(now);
+    if (beforeRelease !== 'clear') halted = true;
     if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
-    if (await options.orgStop?.isSet()) halted = true;
     if (!halted) await claimTasks(now);
     await options.beforeStep?.();
-    await coordinator.step(now);
+    const releaseGate = beforeRelease === 'clear' ? await readLatch() : beforeRelease;
+    if (releaseGate === 'set') await holdForExternalLatch(now);
+    if (releaseGate === 'clear') await coordinator.step(now);
     trackApprovals(now);
     if (!halted) launchAssigned();
     await syncUsage();
