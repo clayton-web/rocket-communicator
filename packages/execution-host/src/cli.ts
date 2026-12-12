@@ -133,6 +133,7 @@ export async function runHost(
       await db.close();
     }
   }
+  const stop = new AbortController();
   const plannerConfig = readLivePlannerConfig(env);
   const livePlanner =
     plannerConfig.enabled && plannerConfig.apiKey
@@ -140,20 +141,20 @@ export async function runHost(
           apiKey: plannerConfig.apiKey,
           baseUrl: plannerConfig.baseUrl,
           model: plannerConfig.model,
+          signal: stop.signal,
           modelFetch: async (url, init) => {
             const response = await fetch(url, init);
-            return { status: response.status, text: () => response.text() };
+            return { status: response.status, headers: response.headers, body: response.body };
           },
           pageFetch: async (url, init) => {
             const response = await fetch(url, init);
-            return { status: response.status, text: () => response.text() };
+            return { status: response.status, headers: response.headers, body: response.body };
           },
           latch: fileStopLatch(),
         })
       : undefined;
   if (plannerConfig.apiKey) delete env.OPENAI_API_KEY;
   const url = takeDatabaseUrl(env, args.databaseUrlEnv);
-  const stop = new AbortController();
   const onStop = () => stop.abort();
   process.on('SIGTERM', onStop);
   process.on('SIGINT', onStop);

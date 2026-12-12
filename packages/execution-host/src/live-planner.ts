@@ -3,6 +3,7 @@ import { access } from 'node:fs/promises';
 import {
   assessStep6Browse,
   inspectResponse,
+  isPrivateAddress,
   STEP6_BROWSE_TARGETS,
   step6FallbackTarget,
   type Step6BrowseTarget,
@@ -14,10 +15,18 @@ export const STEP6_READONLY_CAPABILITY = 'step6.readonly';
 /** Emergency-stop latch. Exit 77 writes this file. This path never removes it. */
 export const ORG_STOP_LATCH_PATH = '/var/lib/rocket/org-stop';
 
+/**
+ * Default model id carried from the existing price table.
+ * The owner confirms this name before any key is placed.
+ */
 const DEFAULT_MODEL = 'gpt-6.2-sol';
 const DEFAULT_BASE = 'https://api.openai.com/v1';
 const MAX_PAGE_CHARS = 4_000;
 const MAX_ANSWER_CHARS = 2_000;
+const MAX_MODEL_CHARS = 32_000;
+const FETCH_TIMEOUT_MS = 20_000;
+const MAX_REDIRECTS = 3;
+const STOP_POLL_MS = 50;
 
 export interface StopLatch {
   isSet(): Promise<boolean>;
@@ -30,8 +39,20 @@ export interface LivePlannerConfig {
   readonly model: string;
 }
 
+function httpsBase(value: string | undefined): string | null {
+  const raw = value && value.length > 0 ? value.replace(/\/$/, '') : DEFAULT_BASE;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return null;
+    const path = url.pathname.replace(/\/$/, '');
+    return `${url.origin}${path}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Off unless the flag is exactly `true` and an API key is present.
+ * Off unless the flag is exactly `true`, an API key is present, and the base URL is https.
  * Placing the key is a separate owner step. This function does not log it.
  */
 export function readLivePlannerConfig(
@@ -42,18 +63,15 @@ export function readLivePlannerConfig(
     typeof env.OPENAI_API_KEY === 'string' && env.OPENAI_API_KEY.length > 0
       ? env.OPENAI_API_KEY
       : null;
-  const baseUrl =
-    typeof env.OPENAI_BASE_URL === 'string' && env.OPENAI_BASE_URL.length > 0
-      ? env.OPENAI_BASE_URL.replace(/\/$/, '')
-      : DEFAULT_BASE;
+  const baseUrl = httpsBase(env.OPENAI_BASE_URL);
   const model =
     typeof env.OPENAI_MODEL === 'string' && env.OPENAI_MODEL.length > 0
       ? env.OPENAI_MODEL
       : DEFAULT_MODEL;
   return {
-    enabled: flag === 'true' && apiKey !== null,
+    enabled: flag === 'true' && apiKey !== null && baseUrl !== null,
     apiKey,
-    baseUrl,
+    baseUrl: baseUrl ?? DEFAULT_BASE,
     model,
   };
 }
@@ -86,16 +104,28 @@ export type Step6Outcome =
   | { readonly kind: 'stopped' };
 
 export interface LivePlanner {
-  answer(input: { readonly objective: string }): Promise<Step6Outcome>;
+  answer(input: {
+    readonly objective: string;
+    readonly signal?: AbortSignal;
+  }): Promise<Step6Outcome>;
+}
+
+export interface FetchResult {
+  readonly status: number;
+  readonly headers: { get(name: string): string | null };
+  readonly body: ReadableStream<Uint8Array> | null;
 }
 
 type FetchImpl = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
-) => Promise<{
-  status: number;
-  text(): Promise<string>;
-}>;
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    redirect: 'manual' | 'error';
+    signal: AbortSignal;
+  },
+) => Promise<FetchResult>;
 
 export interface LivePlannerOptions {
   readonly apiKey: string;
@@ -106,6 +136,8 @@ export interface LivePlannerOptions {
   /** Database or test latch. Combined with the file latch. No argument skips either. */
   readonly latch: StopLatch;
   readonly fileLatch?: StopLatch;
+  /** Host stop signal. Combined with the latch and the fetch timeout. */
+  readonly signal?: AbortSignal;
   /** Test-only map from a permitted https URL to a local fixture URL. */
   readonly locatePage?: (permittedUrl: string) => string;
 }
@@ -143,46 +175,169 @@ async function stopped(options: LivePlannerOptions): Promise<boolean> {
   return options.latch.isSet();
 }
 
-async function readPage(
-  options: LivePlannerOptions,
-  url: string,
-): Promise<{ ok: true; excerpt: string } | { ok: false; transport: boolean; reason: string }> {
-  const located = options.locatePage ? options.locatePage(url) : url;
-  let status = 0;
-  let body = '';
-  try {
-    const response = await options.pageFetch(located, { method: 'GET', headers: {} });
-    status = response.status;
-    body = await response.text();
-  } catch {
-    return { ok: false, transport: true, reason: 'unreachable' };
-  }
-  const inspected = inspectResponse({ status, body });
-  if (inspected.action === 'stop') {
-    return { ok: false, transport: false, reason: inspected.reason };
-  }
-  return { ok: true, excerpt: clip(body, MAX_PAGE_CHARS) };
+function privateHost(hostname: string): boolean {
+  return isPrivateAddress(hostname) || hostname.toLowerCase() === 'localhost';
 }
 
-async function browse(options: LivePlannerOptions, url: string): Promise<Step6Outcome> {
+async function cancelBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
+  if (!body) return;
+  try {
+    await body.cancel();
+  } catch {
+    // The stream may already be closed.
+  }
+}
+
+/** Read at most `max` characters, then cancel the rest of the stream. */
+async function readCapped(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (text.length < max) {
+      if (signal.aborted) throw new Error('aborted');
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  return text.slice(0, max);
+}
+
+function bindSignal(
+  options: LivePlannerOptions,
+  outer: AbortSignal | undefined,
+): { signal: AbortSignal; close: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const poll = setInterval(() => {
+    void stopped(options).then((halt) => {
+      if (halt) controller.abort();
+    });
+  }, STOP_POLL_MS);
+  const abort = () => controller.abort();
+  outer?.addEventListener('abort', abort);
+  options.signal?.addEventListener('abort', abort);
+  if (outer?.aborted || options.signal?.aborted) controller.abort();
+  return {
+    signal: controller.signal,
+    close() {
+      clearTimeout(timer);
+      clearInterval(poll);
+      outer?.removeEventListener('abort', abort);
+      options.signal?.removeEventListener('abort', abort);
+    },
+  };
+}
+
+type PageRead =
+  | { readonly ok: true; readonly excerpt: string; readonly finalUrl: string }
+  | { readonly ok: false; readonly transport: boolean; readonly reason: string };
+
+async function readPage(
+  options: LivePlannerOptions,
+  startUrl: string,
+  signal: AbortSignal,
+): Promise<PageRead> {
+  let current = startUrl;
+  for (let redirects = 0; ; redirects += 1) {
+    const decision = assessStep6Browse(current);
+    if (!decision.ok) return { ok: false, transport: false, reason: decision.reason };
+    if (privateHost(new URL(current).hostname)) {
+      return { ok: false, transport: false, reason: 'private-destination' };
+    }
+    const located = options.locatePage ? options.locatePage(current) : current;
+    let response: FetchResult;
+    try {
+      response = await options.pageFetch(located, {
+        method: 'GET',
+        headers: {},
+        redirect: 'manual',
+        signal,
+      });
+    } catch {
+      return { ok: false, transport: true, reason: 'unreachable' };
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await cancelBody(response.body);
+      if (redirects >= MAX_REDIRECTS) {
+        return { ok: false, transport: false, reason: 'redirect-limit' };
+      }
+      const location = response.headers.get('location');
+      if (!location) return { ok: false, transport: false, reason: 'redirect' };
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        return { ok: false, transport: false, reason: 'redirect' };
+      }
+      if (privateHost(next.hostname)) {
+        return { ok: false, transport: false, reason: 'private-destination' };
+      }
+      const assessed = assessStep6Browse(next.href);
+      if (!assessed.ok) return { ok: false, transport: false, reason: assessed.reason };
+      current = next.href;
+      continue;
+    }
+    if (response.status >= 400) {
+      await cancelBody(response.body);
+      const blocked = response.status === 401 || response.status === 403 || response.status === 429;
+      return { ok: false, transport: !blocked, reason: 'http-status' };
+    }
+    const excerpt = await readCapped(response.body, MAX_PAGE_CHARS, signal);
+    const inspected = inspectResponse({ status: response.status, body: excerpt });
+    if (inspected.action === 'stop') {
+      return { ok: false, transport: false, reason: inspected.reason };
+    }
+    return { ok: true, excerpt, finalUrl: current };
+  }
+}
+
+/**
+ * Replace the weather host and keep the requested path. A site root would drop
+ * the page the model asked for; the fallback host is checked again before fetch.
+ */
+function fallbackUrlFor(current: string, fallback: Step6BrowseTarget): string | null {
+  const host = fallback.hosts[0];
+  if (!host) return null;
+  const parsed = new URL(current);
+  return `https://${host}${parsed.pathname}${parsed.search}`;
+}
+
+async function browse(
+  options: LivePlannerOptions,
+  url: string,
+  signal: AbortSignal,
+): Promise<Step6Outcome> {
   const decision = assessStep6Browse(url);
   if (!decision.ok) return { kind: 'refused', reason: decision.reason };
-  const first = await readPage(options, url);
-  if (first.ok) return { kind: 'browse', url, host: decision.host, excerpt: first.excerpt };
+  const first = await readPage(options, url, signal);
+  if (first.ok)
+    return { kind: 'browse', url: first.finalUrl, host: decision.host, excerpt: first.excerpt };
   if (!first.transport) return { kind: 'refused', reason: first.reason };
   const fallback: Step6BrowseTarget | null = step6FallbackTarget(decision.targetId);
   if (!fallback) return { kind: 'refused', reason: first.reason };
-  const fallbackUrl = `https://${fallback.hosts[0]}/`;
-  const again = assessStep6Browse(fallbackUrl);
+  const nextUrl = fallbackUrlFor(url, fallback);
+  if (!nextUrl) return { kind: 'refused', reason: first.reason };
+  const again = assessStep6Browse(nextUrl);
   if (!again.ok) return { kind: 'refused', reason: again.reason };
-  const second = await readPage(options, fallbackUrl);
+  const second = await readPage(options, nextUrl, signal);
   if (!second.ok) return { kind: 'refused', reason: second.reason };
-  return { kind: 'browse', url: fallbackUrl, host: again.host, excerpt: second.excerpt };
+  return { kind: 'browse', url: second.finalUrl, host: again.host, excerpt: second.excerpt };
 }
 
 /**
  * OpenAI-backed read-only planner. Callers must pass mocked fetch in tests.
- * A set emergency-stop latch returns `stopped` and does not call the model or browse.
+ * A set emergency-stop latch aborts an in-flight fetch and returns `stopped`.
  */
 export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
   return {
@@ -190,49 +345,59 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
       if (await stopped(options)) return { kind: 'stopped' };
       const objective = input.objective.trim();
       if (objective.length === 0) return { kind: 'refused', reason: 'missing-objective' };
-      let raw = '';
+      const bound = bindSignal(options, input.signal);
       try {
-        const response = await options.modelFetch(`${options.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${options.apiKey}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: options.model,
-            messages: [
-              { role: 'system', content: systemPrompt() },
-              { role: 'user', content: clip(objective, MAX_ANSWER_CHARS) },
-            ],
-          }),
-        });
-        raw = await response.text();
-      } catch {
-        return { kind: 'refused', reason: 'model-unreachable' };
-      }
-      if (await stopped(options)) return { kind: 'stopped' };
-      let parsed: unknown;
-      try {
-        const envelope = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
-        const content = envelope.choices?.[0]?.message?.content ?? '';
-        parsed = JSON.parse(content);
-      } catch {
+        let raw = '';
+        try {
+          const response = await options.modelFetch(`${options.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${options.apiKey}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: options.model,
+              messages: [
+                { role: 'system', content: systemPrompt() },
+                { role: 'user', content: clip(objective, MAX_ANSWER_CHARS) },
+              ],
+            }),
+            redirect: 'error',
+            signal: bound.signal,
+          });
+          raw = await readCapped(response.body, MAX_MODEL_CHARS, bound.signal);
+        } catch {
+          if ((await stopped(options)) || input.signal?.aborted || options.signal?.aborted) {
+            return { kind: 'stopped' };
+          }
+          return { kind: 'refused', reason: 'model-unreachable' };
+        }
+        if (await stopped(options)) return { kind: 'stopped' };
+        let parsed: unknown;
+        try {
+          const envelope = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
+          const content = envelope.choices?.[0]?.message?.content ?? '';
+          parsed = JSON.parse(content);
+        } catch {
+          return { kind: 'refused', reason: 'invalid-model-output' };
+        }
+        if (!isRecord(parsed) || typeof parsed.type !== 'string') {
+          return { kind: 'refused', reason: 'invalid-model-output' };
+        }
+        if (parsed.type === 'answer' && typeof parsed.text === 'string' && parsed.text.trim()) {
+          return { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) };
+        }
+        if (parsed.type === 'browse' && typeof parsed.url === 'string') {
+          return browse(options, parsed.url, bound.signal);
+        }
+        if (parsed.type === 'consequential') {
+          const summary = typeof parsed.summary === 'string' ? clip(parsed.summary, 500) : '';
+          return { kind: 'needs_gate', summary };
+        }
         return { kind: 'refused', reason: 'invalid-model-output' };
+      } finally {
+        bound.close();
       }
-      if (!isRecord(parsed) || typeof parsed.type !== 'string') {
-        return { kind: 'refused', reason: 'invalid-model-output' };
-      }
-      if (parsed.type === 'answer' && typeof parsed.text === 'string' && parsed.text.trim()) {
-        return { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) };
-      }
-      if (parsed.type === 'browse' && typeof parsed.url === 'string') {
-        return browse(options, parsed.url);
-      }
-      if (parsed.type === 'consequential') {
-        const summary = typeof parsed.summary === 'string' ? clip(parsed.summary, 500) : '';
-        return { kind: 'needs_gate', summary };
-      }
-      return { kind: 'refused', reason: 'invalid-model-output' };
     },
   };
 }
