@@ -295,9 +295,12 @@ export function createEvidenceConsequentialPort(
 
 export interface ScriptedUsage {
   readonly inputTokens: number;
-  readonly cachedInputTokens: number;
+  /** Omit when the provider did not report cached input. Zero is a report, not the default. */
+  readonly cachedInputTokens?: number;
   readonly outputTokens: number;
   readonly source: 'provider' | 'estimated';
+  /** Set only when the provider response included a cost. Never derived from the price table. */
+  readonly providerReportedUsd?: number | null;
 }
 
 export interface ScriptedTurn {
@@ -467,12 +470,13 @@ interface MutableLedgerRow {
   capability: string;
   callSequence: number;
   inputTokens: number;
-  cachedInputTokens: number;
+  cachedInputTokens: number | null;
   outputTokens: number;
   durationMs: number;
   costNano: number;
   pricingVersion: string;
   measurement: 'actual' | 'estimated';
+  providerReportedUsd: number | null;
   state: SpendLedgerRow['state'];
   recordedAtMs: number;
   refusal: 'provider_billing_limit' | null;
@@ -499,6 +503,12 @@ function viewTask(task: TaskState): TaskView {
 
 function copyRow(row: MutableLedgerRow): SpendLedgerRow {
   return { ...row };
+}
+
+/** A provider cost is recorded only when the response included a finite non-negative amount. */
+function finiteReportedUsd(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return value;
 }
 
 export function createExecutionCoordinator(
@@ -704,12 +714,13 @@ export function createExecutionCoordinator(
       capability: task.capability,
       callSequence: task.providerCalls + 1,
       inputTokens: 0,
-      cachedInputTokens: 0,
+      cachedInputTokens: null,
       outputTokens: 0,
       durationMs,
       costNano: task.reservationNano,
       pricingVersion: '',
       measurement: 'estimated',
+      providerReportedUsd: null,
       state: 'outstanding',
       recordedAtMs: nowMs,
       refusal: null,
@@ -720,13 +731,19 @@ export function createExecutionCoordinator(
   }
 
   function settle(row: MutableLedgerRow, usage: ScriptedUsage): void {
-    const priced = priceUsage(row.provider, row.model, usage);
+    const priced = priceUsage(row.provider, row.model, {
+      inputTokens: usage.inputTokens,
+      cachedInputTokens: usage.cachedInputTokens ?? 0,
+      outputTokens: usage.outputTokens,
+    });
     row.inputTokens = usage.inputTokens;
-    row.cachedInputTokens = usage.cachedInputTokens;
+    row.cachedInputTokens =
+      typeof usage.cachedInputTokens === 'number' ? usage.cachedInputTokens : null;
     row.outputTokens = usage.outputTokens;
     row.costNano = priced.nano;
     row.pricingVersion = priced.pricingVersion;
     row.measurement = usage.source === 'provider' ? 'actual' : 'estimated';
+    row.providerReportedUsd = finiteReportedUsd(usage.providerReportedUsd);
     row.provider = priced.provider;
     row.model = priced.model;
     setState(row, 'settled');
@@ -838,12 +855,13 @@ export function createExecutionCoordinator(
         capability: task.capability,
         callSequence: task.providerCalls,
         inputTokens: 0,
-        cachedInputTokens: 0,
+        cachedInputTokens: null,
         outputTokens: 0,
         durationMs: turn.activeMs ?? 0,
         costNano: 0,
         pricingVersion: '',
         measurement: 'estimated',
+        providerReportedUsd: null,
         state: 'released',
         recordedAtMs: nowMs,
         refusal: 'provider_billing_limit',

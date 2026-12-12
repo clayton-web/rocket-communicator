@@ -128,6 +128,8 @@ lcov.info
 junit.xml
 **/test-results/
 **/playwright-report/
+.robolectric/
+apps/android/app/android-all-*.jar
 
 # P1.2 browser harness artifacts (reports, traces, screenshots, captured app log).
 # Never commit: these are diagnostic outputs, not sources.

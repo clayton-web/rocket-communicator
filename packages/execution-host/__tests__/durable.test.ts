@@ -243,10 +243,17 @@ describe('durable execution host', () => {
           row.costAmount === null || (Number.isFinite(row.costAmount) && row.costAmount >= 0),
       ),
     ).toBe(true);
-    expect(rows.find((row) => row.kind === 'ai_cost_commitment')?.commitmentState).toBe(
-      'uncertain',
-    );
-    expect(rows.some((row) => row.kind === 'calculated_cost')).toBe(true);
+    const commitment = rows.find((row) => row.kind === 'ai_cost_commitment');
+    expect(commitment?.commitmentState).toBe('uncertain');
+    expect(commitment?.measurementClass).toBe('calculated');
+    expect(commitment?.costAmount).toBeCloseTo(0.000036);
+    const reservation = rows.find((row) => row.kind === 'reservation');
+    expect(reservation?.commitmentState).toBe('uncertain');
+    expect(reservation?.costAmount).toBeCloseTo(0.001);
+    expect(rows.some((row) => row.kind === 'calculated_cost')).toBe(false);
+    expect(rows.find((row) => row.kind === 'cached_input_tokens')?.quantity).toBe(0);
+    expect(rows.find((row) => row.kind === 'uncached_input_tokens')?.quantity).toBe(8);
+    expect(rows.some((row) => row.kind === 'provider_reported_cost')).toBe(false);
   });
 
   it('treats a stale host heartbeat as host loss for prepared-only actions', async () => {

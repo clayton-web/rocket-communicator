@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -72,6 +73,21 @@ val supabasePublishableKey =
 val ownerWorkspaceDomain =
     configProperty("aicaa.ownerWorkspaceDomain", "", "AICAA_OWNER_WORKSPACE_DOMAIN")
 
+// Robolectric 4.14.1 DefaultSdkProvider, preinstrumented i7.
+// @Config(sdk = [31]) is 12-robolectric-7732740-i7.
+// compileSdk/targetSdk 35 is 15-robolectric-12650502-i7. Screen tests open
+// that second jar even when the class @Config says 31.
+val robolectricAndroidAllJars =
+    listOf(
+        "android-all-instrumented-12-robolectric-7732740-i7.jar",
+        "android-all-instrumented-15-robolectric-12650502-i7.jar"
+    )
+val robolectricDependencyDir: String =
+    File(
+        System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.takeIf { it.isNotEmpty() }
+            ?: File(System.getProperty("user.home"), ".cache/robolectric").path
+    ).absolutePath
+
 android {
     namespace = "com.aicommunication.assistant"
     compileSdk = 35
@@ -136,6 +152,24 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all { test ->
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricDependencyDir)
+                test.testLogging.exceptionFormat =
+                    org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                test.doFirst {
+                    val missing =
+                        robolectricAndroidAllJars.map { name ->
+                            File(robolectricDependencyDir, name)
+                        }.filterNot { it.isFile }
+                    if (missing.isNotEmpty()) {
+                        throw org.gradle.api.GradleException(
+                            "Robolectric android-all is not a file at " +
+                                missing.joinToString { it.absolutePath }
+                        )
+                    }
+                }
+            }
         }
     }
 
