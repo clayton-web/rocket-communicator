@@ -17,6 +17,13 @@ import { verifyInstalledGuestFirewall } from './guest-firewall.js';
 import { runOnDatabase } from './session.js';
 import type { HostReport } from './worker.js';
 
+/** A stop exit. systemd RestartPreventExitStatus must include this. */
+export const ORG_STOP_EXIT_STATUS = 77;
+
+export function exitStatusForReport(report: HostReport): number {
+  return report.halted ? ORG_STOP_EXIT_STATUS : 0;
+}
+
 interface FixtureTask {
   id?: string;
   taskId: string;
@@ -178,6 +185,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   try {
     const report = await runHost(parseArgs(argv));
     process.stdout.write(`${JSON.stringify(publicReport(report))}\n`);
+    if (exitStatusForReport(report) !== 0) process.exitCode = ORG_STOP_EXIT_STATUS;
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     process.stderr.write(`${KNOWN_ERRORS.has(message) ? message : 'execution_host_failed'}\n`);

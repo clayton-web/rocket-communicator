@@ -28,7 +28,7 @@ The template uses Apple's `vz` virtualization, checks the Debian cloud image dig
 
 `/etc/rocket/network-deny` is not enforced and is not rewritten on later boots. A launched scenario is confined by its unshare network namespace, which does not inherit the guest firewall.
 
-Root, not the `rocket` user, installs the firewall. The authoritative rules are `scripts/guest/firewall.v4.rules` and `scripts/guest/firewall.v6.rules`. The oneshot is wanted by `sysinit.target` and `multi-user.target`, pulls in `network-pre.target` with `Wants=`, and is ordered `Before=network-pre.target`. It deletes any marker, loads those files with `iptables-restore` and `ip6tables-restore`, and compares the live save to a canonical save of the same files taken in a throwaway network namespace. `iptables-save` rewrites rule text, so the checked-in file is not compared as raw text. Only a match writes `/run/rocket/guest-firewall`. That marker is mode `0444`, owned by root, and holds the boot id and the sha256 of the two files. The worker never runs `iptables` and does not compare rulesets itself. Before it claims or starts a task it accepts the marker only when the owner is root, the mode is not group- or world-writable, the boot id is the current boot, and the hash is the hash of those files. Anything else exits `guest_firewall_missing` or `guest_firewall_unverified` and does not claim. The worker service unit is a separate change; it will declare `Requires=` and `After=` on `rocket-guest-firewall.service`.
+Root, not the `rocket` user, installs the firewall. The authoritative rules are `scripts/guest/firewall.v4.rules` and `scripts/guest/firewall.v6.rules`. The oneshot is wanted by `sysinit.target` and `multi-user.target`, pulls in `network-pre.target` with `Wants=`, and is ordered `Before=network-pre.target`. It deletes any marker, loads those files with `iptables-restore` and `ip6tables-restore`, and compares the live save to a canonical save of the same files taken in a throwaway network namespace. `iptables-save` rewrites rule text, so the checked-in file is not compared as raw text. Only a match writes `/run/rocket/guest-firewall`. That marker is mode `0444`, owned by root, and holds the boot id and the sha256 of the two files. The worker never runs `iptables`. It hashes the root-owned copies at `/usr/local/lib/rocket/guest`, the same directory as `cli.js`. Before it claims or starts a task it accepts the marker only when the owner is root, the mode is not group- or world-writable, the boot id is the current boot, and the hash is the hash of those files. Anything else exits `guest_firewall_missing` or `guest_firewall_unverified` and does not claim. The worker unit declares `Requires=` and `After=` on `rocket-guest-firewall.service`, so restarting the firewall unit stops the worker. That stop exits 77, writes `/var/lib/rocket/org-stop`, and the shutdown path writes `execution_org_stop`. Do not restart the firewall unit to reload rules. The unit runs `rocket-guest-firewall check` as root before start, and a timer runs that check about every 30 seconds. A rules mismatch removes the marker at once. A check that cannot run (a missing tool, `unshare`, or a save error) leaves the marker until the second consecutive failure, which removes it and logs an alert. A check that matches leaves the marker where it is and clears that counter.
 
 The rules drop new traffic to non-global addresses and still allow loopback, established replies (including `limactl shell`), Lima DNS, and DHCP only to the Lima gateway `192.168.5.2` and the usernet and limited broadcasts. There is no general outbound block.
 
@@ -41,11 +41,11 @@ limactl stop rocket-guest
 limactl delete rocket-guest
 ```
 
-Live mode is not the default and requires `--worker-id` and `--org`. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Put the value in the guest's root-owned `0600` file and export it into the process. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
+Live mode is not the default and requires `--worker-id` and `--org`. The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. That file holds `ROCKET_EXECUTION_DATABASE_URL`, `ROCKET_WORKER_ID`, and `ROCKET_ORGANIZATION_ID`. The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 
 `stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it. A systemd auto-restart must not clear that stop (EDD-61).
 
-Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`.
+Resuming after a stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`. Restarting `rocket-guest-firewall.service` also stops this worker, because the worker unit `Requires=` it, and that stop writes both the database row and `/var/lib/rocket/org-stop`.
 
 1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
 2. Delete the organization's stop row:
@@ -65,13 +65,15 @@ WHERE worker_id = '<worker-id>'
 
 Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
 
-4. Start the worker.
+4. As root, remove `/var/lib/rocket/org-stop`.
+5. If the unit is start-limited, `systemctl reset-failed rocket-guest-worker.service`.
+6. `systemctl start rocket-guest-worker.service`.
 
 ## Target environment
 
 Authoritative description of the confined guest. Other documents point here and do not restate it.
 
-The guest is Debian 12 under Lima (provisionally preferred, EDD-57). `mounts` and `hostLoopback` are in the template paragraph above. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The service `PATH` is `/usr/local/bin:/usr/bin:/bin` and includes no sbin directory. A login-shell `PATH` is not the service `PATH`. Every system tool is resolved by absolute path in `packages/s2-action/src/tool-path.ts` (added by PR #54). Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
+The guest is Debian 12 under Lima (provisionally preferred, EDD-57). `mounts` and `hostLoopback` are in the template paragraph above. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The worker unit sets `PATH` to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. A login-shell `PATH` is a different file. Every system tool is still resolved by absolute path in `packages/s2-action/src/tool-path.ts`. Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
 
 GitHub Actions `ubuntu-24.04` does not represent this guest. Validate as a non-root user with the S2 test invocation:
 

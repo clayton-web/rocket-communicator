@@ -193,8 +193,10 @@ jobs:
       - name: Verify guest firewall in a network namespace
         run: |
           set -euo pipefail
-          sudo apt-get install -y iptables
+          sudo apt-get install -y iptables nftables
           sudo bash scripts/guest/verify-firewall-namespace.sh
+          sudo bash scripts/guest/worker-supervision.test.sh
+          bash scripts/guest/firewall-inability.test.sh
 
       # Designated S2 isolation job only. This is not a reusable script and it
       # is not used by production or any other job. GitHub-hosted runners set
