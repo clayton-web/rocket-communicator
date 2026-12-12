@@ -82,6 +82,28 @@ None of these is callable by Rocket Core. The demonstrated runs used Grok Bot's 
 - **Re-aim (owner t167u, t168u):** the first functional sequence is SEQ-A, then WP-RC-A′ ∥ WP-CC-1′, then WP-AGENT-1 (MS-G1), then WP-PILOT-1 (MS-G2). MS-A stays the deterministic synthetic milestone. Hosting follows the director's Hobby ruling (DECISION_REGISTER §2c).
 - Software verified to exist (read-only check, 2026-12-04): rocket-communicator, rocket-pm-dashboard, rocket-inspection-app and rocketlogic. A "Rocket Documents" coming-soon entry exists in `rocketlogic/lib/products.ts`. No functioning agent exists, which matches RCA#820.
 
+### Initial professional software ecosystem (Director t170u and t171u, Dec 12, 2026, 12:17 PM PT; EDD-77)
+
+Strategic direction. It authorizes nothing and does not change the current sequence: initial Android operational readiness stays the immediate priority.
+
+| Platform       | Use                                                                       |
+| -------------- | ------------------------------------------------------------------------- |
+| MLS Paragon    | Authoritative professional listing and market research                    |
+| Touchbase      | Real estate showing scheduling and coordination                           |
+| Dropbox Sign   | Electronic signature preparation, delivery and tracking                   |
+| Lone Wolf      | Real estate contract and form preparation                                 |
+| Buildium       | Property management, rent data, tenancy records and financial information |
+| Equifax Canada | Authorized credit checks and tenant screening                             |
+
+- These platforms are prioritized as early operational-learning and authenticated-execution use cases after initial Step 6 validation.
+- Software-first execution hierarchy: (1) approved APIs and existing integrations; (2) deterministic software and reusable procedures; (3) specialized hybrid AI workflows; (4) secure authenticated browser execution; (5) general computer interaction where necessary and authorized.
+- Prefer API-based integration for Buildium and Dropbox Sign where existing subscriptions, permissions and commercial terms support it. Evaluate permitted authenticated browser access for Paragon, Touchbase and Lone Wolf.
+- Equifax Canada: prefer an approved API integration under existing commercial arrangements; otherwise evaluate permitted secure authenticated browser execution. It supports future integration with rental application processing, Buildium, Rocket Documents and Dropbox Sign. It requires verified applicant consent, an authorized purpose, appropriate access controls, privacy protection, restricted data retention, and human oversight of screening decisions. Credit inquiries and their charges stay subject to applicable authorization controls. Raw credit reports are never retained in general AI memory or shared operational learning records.
+- Workflows within and across these platforms are learned and optimized progressively from actual operational experience.
+- Preserve user and organization isolation, applicable licensing restrictions, data privacy, credential security and human authority over consequential actions.
+- No separate intelligence, memory or learning system per platform: reuse the existing Rocket Core architecture and capability infrastructure. No separate development work packages, additional audits or premature integrations.
+- This direction authorizes no credential placement, authenticated access, credit inquiry, additional expenditure, external communications or consequential actions.
+
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
 
 These run in the existing Android app (RCA#797 §1):
