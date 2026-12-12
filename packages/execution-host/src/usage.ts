@@ -7,7 +7,10 @@ export interface UsageEntry {
   readonly model: string;
   readonly capability: string;
   readonly inputTokens: number;
+  /** Null when the provider did not report cached input. Zero is a reported zero. */
+  readonly cachedInputTokens: number | null;
   readonly outputTokens: number;
+  readonly providerReportedUsd: number | null;
   readonly measurement: 'actual' | 'estimated';
   readonly pricingVersion: string;
 }
