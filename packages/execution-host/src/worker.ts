@@ -286,6 +286,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (!taskId) return;
     if (control.kind === 'cancel') {
       if (coordinator.task(taskId)) {
+        options.launcher.abort?.(taskId);
         remember(taskId, 'cancelled');
         await coordinator.cancel(taskId);
         return;

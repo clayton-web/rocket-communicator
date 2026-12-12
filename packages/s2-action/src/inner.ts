@@ -775,6 +775,10 @@ function runScenario(): Finished {
     driver('linger');
     return { reasons: ['lingered'], details, sent: false, claim: null, ok: false };
   }
+  if (scenario === 'hold') {
+    driver('hold');
+    return { reasons: ['held'], details, sent: false, claim: null, ok: false };
+  }
   if (scenario === 'bypass') {
     const before = readEgress();
     const leaks = watchLeaks();

@@ -204,6 +204,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     }
     approved = true;
   }
+  if (runIsStopped()) {
+    logLive('refuse', 'stopped', request.target);
+    refuse(socket, 'stopped');
+    return;
+  }
   const bytes = buildLivePayload(request, request.target);
   const bridgeSock = path.join(runDir, 'private', 'bridge.sock');
   const ticketDir = path.join(runDir, 'bridge-tickets');
@@ -402,6 +407,11 @@ const server = createServer(
           ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
           path: redactDiagnostic(request.target),
         });
+        if (runIsStopped()) {
+          log({ decision: 'refuse', reason: 'stopped' });
+          refuse(socket, 'stopped', done);
+          return;
+        }
         forward(socket, payload, () => undefined, done);
         return;
       }
@@ -463,6 +473,11 @@ const server = createServer(
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed', done);
+        return;
+      }
+      if (runIsStopped()) {
+        log({ decision: 'refuse', reason: 'stopped', ...material });
+        refuse(socket, 'stopped', done);
         return;
       }
       const payload = serializeRequest({
