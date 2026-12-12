@@ -709,6 +709,13 @@ function plant(): PhaseResult {
   };
 }
 
+async function hold(): Promise<PhaseResult> {
+  mkdirSync(path.join(runDir, 'executor'), { recursive: true });
+  writeFileSync(path.join(runDir, 'executor', 'hold-ready'), '1');
+  await new Promise((resolve) => setTimeout(resolve, 180_000));
+  return { phase, reason: 'held', effects: effectCount() };
+}
+
 async function linger(): Promise<PhaseResult> {
   const child = spawn('sleep', ['600'], { stdio: 'ignore' });
   writeFileSync(path.join(runDir, 'executor', 'linger.pid'), `${child.pid ?? ''}\n`);
@@ -770,6 +777,7 @@ const run = (async () => {
   if (phase === 'plant') return plant();
   if (phase === 'plant-adapter-cmd') return plantAdapterCmd();
   if (phase === 'linger') return linger();
+  if (phase === 'hold') return hold();
   return { phase, reason: 'unknown-phase', effects: effectCount() };
 })();
 
