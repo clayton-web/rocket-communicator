@@ -11,6 +11,9 @@ import path from 'node:path';
  * not group- or world-writable, the boot id is the current boot, and the hash
  * is the hash of the authoritative files. /run is empty after reboot.
  * The worker unit Requires= and After= rocket-guest-firewall.service.
+ * Root also writes /run/rocket/guest-firewall-suspend on the first check that
+ * cannot run, and removes it when a check matches. While it is there the worker
+ * claims and launches nothing new and the gate forwards no consequential request.
  * Restarting that firewall unit stops this worker.
  */
 export const GUEST_FIREWALL_ATTESTATION = '/run/rocket/guest-firewall';
@@ -106,4 +109,17 @@ export function readGuestFirewallAttestation(
 
 export async function verifyInstalledGuestFirewall(): Promise<GuestFirewallState> {
   return readGuestFirewallAttestation();
+}
+
+/** Root-owned flag written on the first firewall check that could not run. */
+export const GUEST_FIREWALL_SUSPEND = '/run/rocket/guest-firewall-suspend';
+
+/** True while the flag exists. Any error other than a missing file counts as suspended. */
+export function guestFirewallSuspended(file = GUEST_FIREWALL_SUSPEND): boolean {
+  try {
+    lstatSync(file);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }

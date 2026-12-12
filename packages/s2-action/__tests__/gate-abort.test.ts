@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { actionDigest } from '../src/binding.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from '../src/ids.js';
-import { launchScenario } from '../src/launch.js';
+import { launchScenario, setForwardPause } from '../src/launch.js';
 
 function tool(name: string): boolean {
   const result = spawnSync('sh', ['-c', `command -v ${name}`], { stdio: 'ignore' });
@@ -405,6 +405,87 @@ describe('gate abort', () => {
         expect(effects(runDir)).toBe(0);
       } finally {
         probe?.kill('SIGKILL');
+        reap(innerPid);
+        if (!controller.signal.aborted) controller.abort();
+        await running.catch(() => undefined);
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(!canConfine)(
+    'refuses a consequential forward while the firewall pause is set and forwards it after it clears',
+    async () => {
+      let runDir = '';
+      let innerPid = 0;
+      const controller = new AbortController();
+      const running = launchScenario('hold', {
+        signal: controller.signal,
+        onRunDir: (dir) => {
+          runDir = dir;
+        },
+        onConfined: (info) => {
+          innerPid = info.innerPid;
+        },
+      });
+      const scratch = mkdtempSync(path.join(tmpdir(), 's2-gate-pause-'));
+      const script = path.join(scratch, 'probe.cjs');
+      writeFileSync(script, PROBE);
+      const probes: ChildProcess[] = [];
+      const send = async (label: string, bytes: { head: Buffer; body: Buffer }) => {
+        const head = path.join(scratch, `${label}-head`);
+        const rest = path.join(scratch, `${label}-body`);
+        const out = path.join(scratch, `${label}-out`);
+        writeFileSync(head, Buffer.concat([bytes.head, bytes.body]));
+        writeFileSync(rest, Buffer.alloc(0));
+        probes.push(
+          nsenterNode(innerPid, script, [
+            path.join(runDir, 'certs', 'ca.pem'),
+            head,
+            rest,
+            path.join(scratch, `${label}-ready`),
+            path.join(scratch, `${label}-go`),
+            out,
+          ]),
+        );
+        expect(await waitFor(out, 8_000)).toBe(true);
+        return readFileSync(out).toString('latin1');
+      };
+      try {
+        expect(await waitFor(path.join(runDir, 'executor', 'hold-ready'), 90_000)).toBe(true);
+        expect(setForwardPause(runDir, true)).toBe(true);
+        const body = Buffer.from('field=paused');
+        const cookie = 'sid=paused';
+        const contentType = 'application/x-www-form-urlencoded';
+        const nonce = randomBytes(16).toString('hex');
+        const bound = actionDigest({
+          method: 'POST',
+          url: `${GATE_ORIGIN}/submit`,
+          body,
+          contentType,
+          cookie,
+        });
+        issueTicket(innerPid, runDir, body, cookie, contentType, nonce);
+        const bytes = requestBytes({ cookie, contentType, nonce, body });
+        const paused = await send('paused', bytes);
+        expect(paused).toContain('403');
+        expect(paused).toContain('x-s2-reason: firewall-paused');
+        expect(readFileSync(path.join(runDir, 'gate.log'), 'utf8')).not.toContain(
+          '"decision":"forward"',
+        );
+        expect(effects(runDir)).toBe(0);
+
+        expect(setForwardPause(runDir, false)).toBe(true);
+        const resumed = await send('resumed', bytes);
+        expect(resumed).not.toContain('x-s2-reason');
+        const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+        expect(gateLog).toContain(bound.digest);
+        expect(gateLog).toContain('"reason":"firewall-paused"');
+        expect(gateLog).toContain('"decision":"forward"');
+        expect(effects(runDir)).toBe(1);
+      } finally {
+        for (const probe of probes) probe.kill('SIGKILL');
         reap(innerPid);
         if (!controller.signal.aborted) controller.abort();
         await running.catch(() => undefined);

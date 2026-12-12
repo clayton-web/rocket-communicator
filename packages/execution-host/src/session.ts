@@ -43,6 +43,7 @@ export interface SessionOptions {
   readonly pollMs?: number;
   readonly maxPolls?: number;
   readonly guestFirewall?: () => Promise<GuestFirewallState>;
+  readonly claimsSuspended?: () => boolean | Promise<boolean>;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -162,6 +163,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       },
     },
     guestFirewall: options.guestFirewall,
+    claimsSuspended: options.claimsSuspended,
   });
 
   if (options.drive) await options.drive(host);

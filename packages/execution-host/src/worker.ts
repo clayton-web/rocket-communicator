@@ -76,6 +76,11 @@ export interface ExecutionHostOptions {
    * treated as unverified so a caller cannot skip the check by omission.
    */
   readonly guestFirewall?: () => Promise<GuestFirewallState>;
+  /**
+   * Root's first-failure flag. While true no task is claimed or launched and
+   * in-flight gates refuse consequential forwards. A throw counts as true.
+   */
+  readonly claimsSuspended?: () => boolean | Promise<boolean>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -376,6 +381,23 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  let suspendedBefore = false;
+
+  async function readSuspension(): Promise<boolean> {
+    let suspended = true;
+    try {
+      suspended = options.claimsSuspended ? await options.claimsSuspended() : false;
+    } catch {
+      suspended = true;
+    }
+    if (suspended !== suspendedBefore) {
+      console.error(suspended ? 'guest_firewall_suspended' : 'guest_firewall_resumed');
+    }
+    suspendedBefore = suspended;
+    options.launcher.pauseForwards?.(suspended);
+    return suspended;
+  }
+
   async function requireFirewall(): Promise<void> {
     let status: GuestFirewallState = 'unverified';
     try {
@@ -550,13 +572,14 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (beforeRelease !== 'clear') halted = true;
     if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
     await requireFirewall();
-    if (!halted) await claimTasks(now);
+    const suspended = await readSuspension();
+    if (!halted && !suspended) await claimTasks(now);
     await options.beforeStep?.();
     const releaseGate = beforeRelease === 'clear' ? await readLatch() : beforeRelease;
     if (releaseGate === 'set') await holdForExternalLatch(now);
     if (releaseGate === 'clear') await coordinator.step(now);
     trackApprovals(now);
-    if (!halted) launchAssigned();
+    if (!halted && !suspended) launchAssigned();
     abortTerminalInFlight();
     await syncUsage();
     await finishTerminal();
