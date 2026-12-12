@@ -45,7 +45,7 @@ function hostWithAbortLog(now: () => number, slots: 1 | 2 | 3 = 1) {
     ...launcher,
     abort(taskId: string) {
       aborted.push(taskId);
-      launcher.abort(taskId);
+      launcher.abort?.(taskId);
     },
   };
   const queue = createMemoryQueue();
