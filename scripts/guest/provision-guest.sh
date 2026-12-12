@@ -56,8 +56,8 @@ rocket_path() {
 install_firewall_files() {
   install -d -m 0755 /usr/local/sbin /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants
   rm -f /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
-  install -d -m 0755 /usr/local/lib/rocket
-  cat > /usr/local/lib/rocket/firewall.v4.rules <<'ENDV4'
+  install -d -m 0755 -o root -g root /usr/local/lib/rocket/guest /var/lib/rocket
+  cat > /usr/local/lib/rocket/guest/firewall.v4.rules <<'ENDV4'
 *filter
 :INPUT ACCEPT [0:0]
 :FORWARD ACCEPT [0:0]
@@ -91,7 +91,7 @@ install_firewall_files() {
 -A OUTPUT -j ROCKET_GUEST
 COMMIT
 ENDV4
-  cat > /usr/local/lib/rocket/firewall.v6.rules <<'ENDV6'
+  cat > /usr/local/lib/rocket/guest/firewall.v6.rules <<'ENDV6'
 *filter
 :INPUT ACCEPT [0:0]
 :FORWARD ACCEPT [0:0]
@@ -108,18 +108,56 @@ ENDV4
 -A OUTPUT -j ROCKET_GUEST
 COMMIT
 ENDV6
-  chmod 0644 /usr/local/lib/rocket/firewall.v4.rules /usr/local/lib/rocket/firewall.v6.rules
+  chown root:root /usr/local/lib/rocket/guest /usr/local/lib/rocket/guest/firewall.v4.rules /usr/local/lib/rocket/guest/firewall.v6.rules /var/lib/rocket
+  chmod 0755 /usr/local/lib/rocket/guest /var/lib/rocket
+  chmod 0644 /usr/local/lib/rocket/guest/firewall.v4.rules /usr/local/lib/rocket/guest/firewall.v6.rules
   cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
 #!/bin/bash
 # Load the authoritative ruleset and attest it. The worker does not run iptables.
 # The checked-in file is not iptables-save's canonical text. This renders that
 # file in a throwaway network namespace and compares the live save to that
-# rendering. `check` compares without loading. It removes the marker only
-# when that compare fails. The oneshot calls this with no argument, which loads first.
+# rendering. `check` compares without loading. A rules mismatch removes the
+# marker immediately. An inability to run the check (missing tool, unshare,
+# or save failure) must happen twice in a row before the marker is removed.
+# The oneshot calls this with no argument, which loads first.
 set -euo pipefail
-V4=/usr/local/lib/rocket/firewall.v4.rules
-V6=/usr/local/lib/rocket/firewall.v6.rules
+V4=/usr/local/lib/rocket/guest/firewall.v4.rules
+V6=/usr/local/lib/rocket/guest/firewall.v6.rules
 MARKER=/run/rocket/guest-firewall
+COUNTER=/run/rocket/firewall-check-failures
+
+note_inability() {
+  local counter="$1" marker="$2" reason="$3"
+  local count=0 dir tmp
+  echo "firewall check inability: ${reason}" >&2
+  if [[ -f "${counter}" ]]; then
+    count="$(tr -d '[:space:]' < "${counter}")"
+    [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+  fi
+  count=$((count + 1))
+  dir="$(dirname "${counter}")"
+  install -d -m 0755 "${dir}"
+  tmp="$(mktemp "${dir}/firewall-check-failures.XXXXXX")"
+  printf '%s\n' "${count}" >"${tmp}"
+  chmod 0644 "${tmp}"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    chown root:root "${tmp}"
+  fi
+  mv -f "${tmp}" "${counter}"
+  if [[ "${count}" -ge 2 ]]; then
+    rm -f "${marker}"
+    echo "ALERT: guest firewall could not be checked twice; marker removed" >&2
+  fi
+}
+
+note_success() {
+  rm -f "$1"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 mode="${1:-apply}"
 
 tool() {
@@ -145,46 +183,75 @@ canonical_save() {
   ' bash "$restore" "$save" "$rules"
 }
 
-IPT="$(tool iptables-restore)"
-IP6="$(tool ip6tables-restore)"
-SAVE4="$(tool iptables-save)"
-SAVE6="$(tool ip6tables-save)"
-UNSHARE="$(tool unshare)"
+IPT="$(tool iptables-restore)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-restore"
+  exit 1
+}
+IP6="$(tool ip6tables-restore)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-restore"
+  exit 1
+}
+SAVE4="$(tool iptables-save)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-save"
+  exit 1
+}
+SAVE6="$(tool ip6tables-save)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-save"
+  exit 1
+}
+UNSHARE="$(tool unshare)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
 
-if [[ "$mode" == "apply" ]]; then
-  # A failed load must not leave the previous marker in place.
-  rm -f "$MARKER"
-  "$IPT" <"$V4"
-  "$IP6" <"$V6"
-elif [[ "$mode" != "check" ]]; then
+if [[ "${mode}" == "apply" ]]; then
+  if ! "${IPT}" <"${V4}" || ! "${IP6}" <"${V6}"; then
+    rm -f "${MARKER}"
+    echo "firewall load failed" >&2
+    exit 1
+  fi
+elif [[ "${mode}" != "check" ]]; then
   echo "unknown firewall mode: ${mode}" >&2
   exit 1
 fi
 
-live4="$("$SAVE4" -t filter | normalize)"
-live6="$("$SAVE6" -t filter | normalize)"
-canon4="$(canonical_save "$IPT" "$SAVE4" "$V4" | normalize)"
-canon6="$(canonical_save "$IP6" "$SAVE6" "$V6" | normalize)"
-if [[ "$live4" != "$canon4" || "$live6" != "$canon6" ]]; then
-  rm -f "$MARKER"
+live4="$("${SAVE4}" -t filter | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-save"
+  exit 1
+}
+live6="$("${SAVE6}" -t filter | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-save"
+  exit 1
+}
+canon4="$(canonical_save "${IPT}" "${SAVE4}" "${V4}" | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
+canon6="$(canonical_save "${IP6}" "${SAVE6}" "${V6}" | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
+if [[ "${live4}" != "${canon4}" || "${live6}" != "${canon6}" ]]; then
+  rm -f "${MARKER}" "${COUNTER}"
   echo "live firewall rules differ from the canonical save" >&2
-  diff -u <(printf '%s\n' "$canon4") <(printf '%s\n' "$live4") >&2 || true
-  diff -u <(printf '%s\n' "$canon6") <(printf '%s\n' "$live6") >&2 || true
+  diff -u <(printf '%s\n' "${canon4}") <(printf '%s\n' "${live4}") >&2 || true
+  diff -u <(printf '%s\n' "${canon6}") <(printf '%s\n' "${live6}") >&2 || true
   exit 1
 fi
 
-hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
+note_success "${COUNTER}"
+hash="$(cat "${V4}" "${V6}" | sha256sum | awk '{print $1}')"
 boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
-next="$(printf 'boot-id %s\nhash %s\n' "$boot" "$hash")"
-if [[ "$mode" == "check" && -f "$MARKER" && "$(cat "$MARKER")" == "$next" ]]; then
+next="$(printf 'boot-id %s\nhash %s\n' "${boot}" "${hash}")"
+if [[ "${mode}" == "check" && -f "${MARKER}" && "$(cat "${MARKER}")" == "${next}" ]]; then
   exit 0
 fi
 install -d -m 0755 /run/rocket
 tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
-printf '%s' "$next" >"$tmp"
-chown root:root "$tmp"
-chmod 0444 "$tmp"
-mv -f "$tmp" "$MARKER"
+printf '%s' "${next}" >"${tmp}"
+chown root:root "${tmp}"
+chmod 0444 "${tmp}"
+mv -f "${tmp}" "${MARKER}"
 FIREWALL
   chmod 0755 /usr/local/sbin/rocket-guest-firewall
   cat >/etc/systemd/system/rocket-guest-firewall.service <<'EOF'
@@ -215,8 +282,7 @@ EOF
 #!/bin/bash
 # Exit 0 when the worker may start. A latched stop refuses the start.
 set -euo pipefail
-file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
-if [[ -e "${file}" ]]; then
+if [[ -e /var/lib/rocket/org-stop ]]; then
   echo "org stop is latched" >&2
   exit 1
 fi
@@ -230,21 +296,18 @@ set -euo pipefail
 if [[ "${EXIT_STATUS:-}" != "77" ]]; then
   exit 0
 fi
-file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
-install -d -m 0755 "$(dirname "${file}")"
-printf 'stopped\n' >"${file}"
-if [[ "$(id -u)" -eq 0 ]]; then
-  chown root:root "${file}"
-fi
-chmod 0644 "${file}"
+install -d -m 0755 -o root -g root /var/lib/rocket
+printf 'stopped\n' >/var/lib/rocket/org-stop
+chown root:root /var/lib/rocket/org-stop
+chmod 0644 /var/lib/rocket/org-stop
 STOP_RECORD
   chmod 0755 /usr/local/sbin/rocket-guest-stop-record
   cat > /usr/local/bin/rocket-guest-worker <<'WORKER_BIN'
 #!/bin/bash
 # Live worker. The unit supplies PATH and /etc/rocket/worker.env.
-# That env file holds the database URL and is not stored in this script.
+# That file is root:root mode 0600 and is not written by this script.
 set -euo pipefail
-exec /usr/local/bin/node /usr/local/lib/rocket/execution-host/cli.js --live \
+exec /usr/local/bin/node /usr/local/lib/rocket/guest/cli.js --live \
   --worker-id "${ROCKET_WORKER_ID}" \
   --organization-id "${ROCKET_ORGANIZATION_ID}"
 WORKER_BIN
@@ -303,6 +366,29 @@ CHECK_TIMER
     /etc/systemd/system/multi-user.target.wants/rocket-guest-worker.service
   ln -sfn /etc/systemd/system/rocket-guest-firewall-check.timer \
     /etc/systemd/system/timers.target.wants/rocket-guest-firewall-check.timer
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl daemon-reload
+    systemctl enable rocket-guest-firewall.service
+    systemctl enable rocket-guest-worker.service
+    systemctl enable --now rocket-guest-firewall-check.timer
+  fi
+}
+
+run_guest_firewall() {
+  local marker=/run/rocket/guest-firewall
+  if [[ -f "${marker}" && ! -L "${marker}" ]]; then
+    local uid mode boot marker_boot marker_hash
+    uid="$(stat -c '%u' "${marker}")"
+    mode="$(stat -c '%a' "${marker}")"
+    boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
+    marker_boot="$(awk '$1 == "boot-id" { print $2; exit }' "${marker}")"
+    marker_hash="$(awk '$1 == "hash" { print $2; exit }' "${marker}")"
+    if [[ "${uid}" == "0" && "${mode}" == "444" && "${marker_boot}" == "${boot}" && "${marker_hash}" =~ ^[0-9a-f]{64}$ ]]; then
+      /usr/local/sbin/rocket-guest-firewall check
+      return
+    fi
+  fi
+  /usr/local/sbin/rocket-guest-firewall
 }
 
 install_firewall_files
@@ -317,7 +403,7 @@ if [[ -f /etc/rocket/provisioned ]] \
   && [[ -x /usr/sbin/iptables ]] \
   && [[ -x /usr/sbin/ip6tables ]] \
   && [[ -x /usr/local/sbin/rocket-guest-firewall ]]; then
-  /usr/local/sbin/rocket-guest-firewall
+  run_guest_firewall
   exit 0
 fi
 
@@ -386,7 +472,7 @@ if ! id rocket >/dev/null 2>&1; then
   useradd --create-home --user-group --shell /bin/bash rocket
 fi
 rocket_path
-/usr/local/sbin/rocket-guest-firewall
+run_guest_firewall
 
 cat >/etc/subuid <<EOF
 root:65536:65536

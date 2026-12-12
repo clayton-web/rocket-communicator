@@ -94,6 +94,9 @@ describe('Debian guest build', () => {
     expect(guest).toContain('RestartPreventExitStatus=77');
     expect(guest).toContain('ExecStartPre=+/usr/local/sbin/rocket-guest-firewall check');
     expect(guest).toContain('OnUnitInactiveSec=30');
+    expect(guest).toContain('/usr/local/lib/rocket/guest/firewall.v4.rules');
+    expect(guest).toContain('systemctl daemon-reload');
+    expect(guest).toContain('systemctl enable --now rocket-guest-firewall-check.timer');
     expect(guest).toContain('Wants=network-pre.target');
     expect(guest).toContain('-d 255.255.255.255 --dport 67');
     expect(guest).not.toContain('-p udp --dport 67 -j RETURN');

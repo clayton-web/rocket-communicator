@@ -13,7 +13,8 @@ import { createSlotLauncher } from '../src/launcher.js';
 import { createMemoryQueue } from '../src/queue.js';
 import { createExecutionHost } from '../src/worker.js';
 
-const rules = readAuthoritativeRuleset();
+const repoRules = path.resolve(__dirname, '../../../scripts/guest');
+const rules = readAuthoritativeRuleset(repoRules);
 const hash = rulesetHash(rules.v4, rules.v6);
 const bootId = '11111111-1111-1111-1111-111111111111';
 const marker = `boot-id ${bootId}\nhash ${hash}\n`;

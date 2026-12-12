@@ -12,9 +12,9 @@ if [[ ! -x /usr/sbin/nft && ! -x /sbin/nft && ! -x /usr/bin/nft ]]; then
   exit 1
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
-install -d -m 0755 /usr/local/lib/rocket /usr/local/sbin
-install -m 0644 "$here/firewall.v4.rules" /usr/local/lib/rocket/firewall.v4.rules
-install -m 0644 "$here/firewall.v6.rules" /usr/local/lib/rocket/firewall.v6.rules
+install -d -m 0755 -o root -g root /usr/local/lib/rocket/guest /usr/local/sbin
+install -m 0644 -o root -g root "$here/firewall.v4.rules" /usr/local/lib/rocket/guest/firewall.v4.rules
+install -m 0644 -o root -g root "$here/firewall.v6.rules" /usr/local/lib/rocket/guest/firewall.v6.rules
 install -m 0755 "$here/rocket-guest-firewall" /usr/local/sbin/rocket-guest-firewall
 
 unshare --net /bin/bash -s <<'EOF'

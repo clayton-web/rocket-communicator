@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 /**
  * Trust model: the worker runs as rocket and never executes iptables. Root
@@ -11,15 +10,18 @@ import { fileURLToPath } from 'node:url';
  * write it. The worker accepts it only when the owner is root, the mode is
  * not group- or world-writable, the boot id is the current boot, and the hash
  * is the hash of the authoritative files. /run is empty after reboot.
- * The worker unit, in a follow-up, will declare Requires= and After= on
- * rocket-guest-firewall.service.
+ * The worker unit Requires= and After= rocket-guest-firewall.service.
+ * Restarting that firewall unit stops this worker.
  */
 export const GUEST_FIREWALL_ATTESTATION = '/run/rocket/guest-firewall';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const rulesDir = path.resolve(here, '../../../scripts/guest');
+/** Root-owned rules installed by the guest provision script. */
+export const GUEST_FIREWALL_RULES_DIR = '/usr/local/lib/rocket/guest';
 
-export function readAuthoritativeRuleset(dir = rulesDir): { v4: string; v6: string } {
+export function readAuthoritativeRuleset(dir = GUEST_FIREWALL_RULES_DIR): {
+  v4: string;
+  v6: string;
+} {
   return {
     v4: readFileSync(path.join(dir, 'firewall.v4.rules'), 'utf8'),
     v6: readFileSync(path.join(dir, 'firewall.v6.rules'), 'utf8'),
@@ -31,7 +33,7 @@ export function rulesetHash(v4: string, v6: string): string {
   return createHash('sha256').update(v4).update(v6).digest('hex');
 }
 
-export function authoritativeRulesetHash(dir = rulesDir): string {
+export function authoritativeRulesetHash(dir = GUEST_FIREWALL_RULES_DIR): string {
   const rules = readAuthoritativeRuleset(dir);
   return rulesetHash(rules.v4, rules.v6);
 }

@@ -1,8 +1,7 @@
 #!/bin/bash
 # Exit 0 when the worker may start. A latched stop refuses the start.
 set -euo pipefail
-file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
-if [[ -e "${file}" ]]; then
+if [[ -e /var/lib/rocket/org-stop ]]; then
   echo "org stop is latched" >&2
   exit 1
 fi

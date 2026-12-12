@@ -2,12 +2,48 @@
 # Load the authoritative ruleset and attest it. The worker does not run iptables.
 # The checked-in file is not iptables-save's canonical text. This renders that
 # file in a throwaway network namespace and compares the live save to that
-# rendering. `check` compares without loading. It removes the marker only
-# when that compare fails. The oneshot calls this with no argument, which loads first.
+# rendering. `check` compares without loading. A rules mismatch removes the
+# marker immediately. An inability to run the check (missing tool, unshare,
+# or save failure) must happen twice in a row before the marker is removed.
+# The oneshot calls this with no argument, which loads first.
 set -euo pipefail
-V4=/usr/local/lib/rocket/firewall.v4.rules
-V6=/usr/local/lib/rocket/firewall.v6.rules
+V4=/usr/local/lib/rocket/guest/firewall.v4.rules
+V6=/usr/local/lib/rocket/guest/firewall.v6.rules
 MARKER=/run/rocket/guest-firewall
+COUNTER=/run/rocket/firewall-check-failures
+
+note_inability() {
+  local counter="$1" marker="$2" reason="$3"
+  local count=0 dir tmp
+  echo "firewall check inability: ${reason}" >&2
+  if [[ -f "${counter}" ]]; then
+    count="$(tr -d '[:space:]' < "${counter}")"
+    [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+  fi
+  count=$((count + 1))
+  dir="$(dirname "${counter}")"
+  install -d -m 0755 "${dir}"
+  tmp="$(mktemp "${dir}/firewall-check-failures.XXXXXX")"
+  printf '%s\n' "${count}" >"${tmp}"
+  chmod 0644 "${tmp}"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    chown root:root "${tmp}"
+  fi
+  mv -f "${tmp}" "${counter}"
+  if [[ "${count}" -ge 2 ]]; then
+    rm -f "${marker}"
+    echo "ALERT: guest firewall could not be checked twice; marker removed" >&2
+  fi
+}
+
+note_success() {
+  rm -f "$1"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 mode="${1:-apply}"
 
 tool() {
@@ -33,43 +69,72 @@ canonical_save() {
   ' bash "$restore" "$save" "$rules"
 }
 
-IPT="$(tool iptables-restore)"
-IP6="$(tool ip6tables-restore)"
-SAVE4="$(tool iptables-save)"
-SAVE6="$(tool ip6tables-save)"
-UNSHARE="$(tool unshare)"
+IPT="$(tool iptables-restore)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-restore"
+  exit 1
+}
+IP6="$(tool ip6tables-restore)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-restore"
+  exit 1
+}
+SAVE4="$(tool iptables-save)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-save"
+  exit 1
+}
+SAVE6="$(tool ip6tables-save)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-save"
+  exit 1
+}
+UNSHARE="$(tool unshare)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
 
-if [[ "$mode" == "apply" ]]; then
-  # A failed load must not leave the previous marker in place.
-  rm -f "$MARKER"
-  "$IPT" <"$V4"
-  "$IP6" <"$V6"
-elif [[ "$mode" != "check" ]]; then
+if [[ "${mode}" == "apply" ]]; then
+  if ! "${IPT}" <"${V4}" || ! "${IP6}" <"${V6}"; then
+    rm -f "${MARKER}"
+    echo "firewall load failed" >&2
+    exit 1
+  fi
+elif [[ "${mode}" != "check" ]]; then
   echo "unknown firewall mode: ${mode}" >&2
   exit 1
 fi
 
-live4="$("$SAVE4" -t filter | normalize)"
-live6="$("$SAVE6" -t filter | normalize)"
-canon4="$(canonical_save "$IPT" "$SAVE4" "$V4" | normalize)"
-canon6="$(canonical_save "$IP6" "$SAVE6" "$V6" | normalize)"
-if [[ "$live4" != "$canon4" || "$live6" != "$canon6" ]]; then
-  rm -f "$MARKER"
+live4="$("${SAVE4}" -t filter | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "iptables-save"
+  exit 1
+}
+live6="$("${SAVE6}" -t filter | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "ip6tables-save"
+  exit 1
+}
+canon4="$(canonical_save "${IPT}" "${SAVE4}" "${V4}" | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
+canon6="$(canonical_save "${IP6}" "${SAVE6}" "${V6}" | normalize)" || {
+  note_inability "${COUNTER}" "${MARKER}" "unshare"
+  exit 1
+}
+if [[ "${live4}" != "${canon4}" || "${live6}" != "${canon6}" ]]; then
+  rm -f "${MARKER}" "${COUNTER}"
   echo "live firewall rules differ from the canonical save" >&2
-  diff -u <(printf '%s\n' "$canon4") <(printf '%s\n' "$live4") >&2 || true
-  diff -u <(printf '%s\n' "$canon6") <(printf '%s\n' "$live6") >&2 || true
+  diff -u <(printf '%s\n' "${canon4}") <(printf '%s\n' "${live4}") >&2 || true
+  diff -u <(printf '%s\n' "${canon6}") <(printf '%s\n' "${live6}") >&2 || true
   exit 1
 fi
 
-hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
+note_success "${COUNTER}"
+hash="$(cat "${V4}" "${V6}" | sha256sum | awk '{print $1}')"
 boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
-next="$(printf 'boot-id %s\nhash %s\n' "$boot" "$hash")"
-if [[ "$mode" == "check" && -f "$MARKER" && "$(cat "$MARKER")" == "$next" ]]; then
+next="$(printf 'boot-id %s\nhash %s\n' "${boot}" "${hash}")"
+if [[ "${mode}" == "check" && -f "${MARKER}" && "$(cat "${MARKER}")" == "${next}" ]]; then
   exit 0
 fi
 install -d -m 0755 /run/rocket
 tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
-printf '%s' "$next" >"$tmp"
-chown root:root "$tmp"
-chmod 0444 "$tmp"
-mv -f "$tmp" "$MARKER"
+printf '%s' "${next}" >"${tmp}"
+chown root:root "${tmp}"
+chmod 0444 "${tmp}"
+mv -f "${tmp}" "${MARKER}"

@@ -5,10 +5,7 @@ set -euo pipefail
 if [[ "${EXIT_STATUS:-}" != "77" ]]; then
   exit 0
 fi
-file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
-install -d -m 0755 "$(dirname "${file}")"
-printf 'stopped\n' >"${file}"
-if [[ "$(id -u)" -eq 0 ]]; then
-  chown root:root "${file}"
-fi
-chmod 0644 "${file}"
+install -d -m 0755 -o root -g root /var/lib/rocket
+printf 'stopped\n' >/var/lib/rocket/org-stop
+chown root:root /var/lib/rocket/org-stop
+chmod 0644 /var/lib/rocket/org-stop
