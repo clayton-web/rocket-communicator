@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stop-script bytes match the provision heredocs, the installed paths agree,
-# and a stop exit latches /var/lib/rocket/org-stop.
+# and a stop exit latches /var/lib/rocket/org-stop, which the start condition\n# honours regardless of the firewall state.
 set -euo pipefail
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "worker supervision test must run as root" >&2
@@ -79,6 +79,34 @@ else
   rm -f /var/lib/rocket/org-stop
   exit 1
 fi
+# Restoring the firewall must not resume work after a stop exit. The start
+# condition reads only the latch, a later fail-closed exit does not clear it,
+# and the unit runs the condition before the firewall check and never restarts on 77.
+if grep -qi 'firewall' "${here}/rocket-guest-stop-condition"; then
+  echo "stop condition depends on the firewall state" >&2
+  rm -f /var/lib/rocket/org-stop
+  exit 1
+fi
+EXIT_STATUS=1 "${here}/rocket-guest-stop-record"
+if [[ ! -e /var/lib/rocket/org-stop ]] || "${here}/rocket-guest-stop-condition"; then
+  echo "a later exit cleared the stop latch or the condition allowed a start" >&2
+  rm -f /var/lib/rocket/org-stop
+  exit 1
+fi
+unit="${here}/rocket-guest-worker.service"
+condition_line="$(grep -n '^ExecCondition=/usr/local/sbin/rocket-guest-stop-condition$' "${unit}" | cut -d: -f1)"
+firewall_line="$(grep -n '^ExecStartPre=+/usr/local/sbin/rocket-guest-firewall check$' "${unit}" | cut -d: -f1)"
+if [[ -z "${condition_line}" || -z "${firewall_line}" || "${condition_line}" -ge "${firewall_line}" ]]; then
+  echo "unit must run the stop condition before the firewall check" >&2
+  rm -f /var/lib/rocket/org-stop
+  exit 1
+fi
+if ! grep -qx 'RestartPreventExitStatus=77' "${unit}" || ! grep -qx 'Restart=on-failure' "${unit}" \
+  || ! grep -qx 'ExecStopPost=+/usr/local/sbin/rocket-guest-stop-record' "${unit}"; then
+  echo "unit restart policy does not keep a 77 exit stopped and recorded" >&2
+  rm -f /var/lib/rocket/org-stop
+  exit 1
+fi
 owner="$(stat -c '%u:%a' /var/lib/rocket)"
 if [[ "${owner}" != "0:755" ]]; then
   echo "/var/lib/rocket is ${owner}, want 0:755" >&2
@@ -86,4 +114,4 @@ if [[ "${owner}" != "0:755" ]]; then
   exit 1
 fi
 rm -f /var/lib/rocket/org-stop
-echo "stop latch blocks restart"
+echo "stop latch blocks restart even when the firewall is restored"
