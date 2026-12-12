@@ -205,7 +205,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         model: row.model,
         capability: row.capability,
         inputTokens: row.inputTokens,
+        cachedInputTokens: row.cachedInputTokens,
         outputTokens: row.outputTokens,
+        providerReportedUsd: row.providerReportedUsd,
         measurement: row.measurement,
         pricingVersion: row.pricingVersion,
       });

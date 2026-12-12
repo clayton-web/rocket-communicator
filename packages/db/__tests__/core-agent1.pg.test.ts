@@ -48,7 +48,9 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
       throw new Error(`Refusing to delete commitments in database ${database || 'unknown'}.`);
     }
     const db = client();
-    await db.coreUsageRecord.deleteMany({ where: { kind: 'ai_cost_commitment' } });
+    await db.coreUsageRecord.deleteMany({
+      where: { kind: { in: ['ai_cost_commitment', 'reservation'] } },
+    });
   }
 
   it.each([
@@ -336,7 +338,20 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
       where: { executionId: execution.id, kind: 'ai_cost_commitment' },
     });
     expect(commitment?.measurementClass).toBe('estimated');
-    expect(commitment?.costAmount).toBe(0.1);
+    expect(commitment?.costAmount).toBe(0.01);
+    const reservations = await db.coreUsageRecord.count({
+      where: { executionId: execution.id, kind: 'reservation' },
+    });
+    expect(reservations).toBe(1);
+    const reservation = await db.coreUsageRecord.findFirst({
+      where: { executionId: execution.id, kind: 'reservation' },
+    });
+    expect(reservation?.costAmount).toBe(0.1);
+    expect(
+      await db.coreUsageRecord.count({
+        where: { executionId: execution.id, kind: 'calculated_cost' },
+      }),
+    ).toBe(0);
   });
 
   it('lets only one confirm consume an approval', async () => {

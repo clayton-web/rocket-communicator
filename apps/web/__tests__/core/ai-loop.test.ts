@@ -127,6 +127,9 @@ describe('WP-AGENT-1 mocked AI loop', () => {
     });
     expect(result.status).toBe('completed');
     expect(result.outcomeKind).toBe('verified_read_back');
+    expect(result.spend?.calculated).toBeGreaterThan(0);
+    expect(result.spend?.measurementClass).toBe('estimated');
+    expect(result.spend?.committed).toBeGreaterThan(result.spend?.calculated ?? 0);
     expect(result.verificationReference).toBe(sha256('alpha'));
     expect(prompts[0]).toContain('Allowlisted public sites');
     expect(prompts[0]).toContain('Consequential actions wait for owner approval.');
