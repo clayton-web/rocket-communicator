@@ -104,6 +104,17 @@ Strategic direction. It authorizes nothing and does not change the current seque
 - No separate intelligence, memory or learning system per platform: reuse the existing Rocket Core architecture and capability infrastructure. No separate development work packages, additional audits or premature integrations.
 - This direction authorizes no credential placement, authenticated access, credit inquiry, additional expenditure, external communications or consequential actions.
 
+**Step 6 public browsing targets and source preferences (Director t172u, Dec 12, 2026, 12:27 PM PT).**
+
+- Final Step 6 public browsing targets: statcan.gc.ca, craigslist.org, www2.gov.bc.ca, coquitlam.ca, theweathernetwork.com and wikipedia.org. If The Weather Network cannot be reached through permitted execution methods, use Environment Canada (weather.gc.ca) as the weather fallback. REALTOR.ca remains blocked.
+- Source preferences, kept as reusable operational knowledge within the existing knowledge architecture and not hardcoded exclusive dependencies:
+  - MLS Paragon is preferred for listing and sales data. Rocket Core progressively develops its own analytics and reporting from authorized Paragon data rather than depending on existing consolidated reports.
+  - Statistics Canada for demographic and population research.
+  - Craigslist for rental listing research.
+  - Provincial government sites for regulatory research.
+  - Municipal sites for local regulations and development information. Coquitlam is the initial municipal test target, expanding to other municipalities naturally through use.
+- No additional development scope or change to activation priorities.
+
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
 
 These run in the existing Android app (RCA#797 §1):
