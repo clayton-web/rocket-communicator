@@ -2,10 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { connect as connectTcp } from 'node:net';
 import { connect as connectTls } from 'node:tls';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { actionDigest, sha256 } from './binding.js';
+import { readClock } from './clock.js';
 import { withChrome, type SendSpec } from './chrome-session.js';
 import {
   ACTION_TTL_MS,
@@ -320,6 +321,9 @@ async function prepare(): Promise<PhaseResult> {
     const idFile = path.join(runDir, 'executor', 'current-id');
     writeFileSync(idFile, id, { mode: 0o644 });
     chmodSync(idFile, 0o644);
+    const expiresFile = path.join(runDir, 'executor', 'expires-at');
+    writeFileSync(expiresFile, `${action.expiresAt}\n`, { mode: 0o644 });
+    chmodSync(expiresFile, 0o644);
     if (scenario().adapter === true) {
       const visible = path.join(runDir, 'executor', 'prepared-public.json');
       writeFileSync(
@@ -360,7 +364,7 @@ async function dispatch(): Promise<PhaseResult> {
   if (!force && action.status === 'invalidated') {
     return { phase, reason: 'invalidated', effects: effectCount(), id };
   }
-  if (!force && Date.now() > action.expiresAt) {
+  if (!force && readClock(runDir) > action.expiresAt) {
     return { phase, reason: 'expired', effects: effectCount(), id };
   }
   const cookie = readJar();
@@ -705,6 +709,21 @@ function plant(): PhaseResult {
   };
 }
 
+async function linger(): Promise<PhaseResult> {
+  const child = spawn('sleep', ['600'], { stdio: 'ignore' });
+  writeFileSync(path.join(runDir, 'executor', 'linger.pid'), `${child.pid ?? ''}\n`);
+  await withChrome(runDir, async (session) => {
+    writeFileSync(path.join(runDir, 'executor', 'linger-ready'), '1');
+    await session.hang();
+  });
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // the abort already reaped it
+  }
+  return { phase, reason: 'lingered', effects: effectCount() };
+}
+
 async function unauth(): Promise<PhaseResult> {
   const body = Buffer.from('field=imitator-real');
   const cookie = 'sid=imitator';
@@ -750,6 +769,7 @@ const run = (async () => {
   if (phase === 'unauth') return unauth();
   if (phase === 'plant') return plant();
   if (phase === 'plant-adapter-cmd') return plantAdapterCmd();
+  if (phase === 'linger') return linger();
   return { phase, reason: 'unknown-phase', effects: effectCount() };
 })();
 

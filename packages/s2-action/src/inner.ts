@@ -1,6 +1,5 @@
 import { spawnSync, spawn, type ChildProcess } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
@@ -16,6 +15,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  rmSync,
   unlinkSync,
   realpathSync,
   writeFileSync,
@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './binding.js';
+import { confineMountCommands } from './confine-mount.js';
+import { resolveTool } from './tool-path.js';
 import { redactDiagnostic } from './classify-request.js';
 import { AUTHORIZER_UID, OWNER_UID } from './ids.js';
 import { classifyWritePath, parseMountinfo } from './shadow-path.js';
@@ -80,6 +82,9 @@ let proof: {
   loopbackPort: number;
   stageDir: string;
 } | null = null;
+let stageAnchor = '';
+let rootfsPath = '';
+const proofFiles: string[] = [];
 
 function fail(error: unknown): void {
   const message = redactDiagnostic(
@@ -161,7 +166,7 @@ function driver(phase: string, mode = 'normal', uid = 1): DriverResult {
     ],
     {
       encoding: 'utf8',
-      timeout: 60_000,
+      timeout: phase === 'linger' ? 180_000 : 60_000,
       env: childEnv({
         S2_PLAYWRIGHT_ENTRY: playwrightEntry,
         S2_CHROME_EXECUTABLE: chromeExecutable,
@@ -241,9 +246,15 @@ function readAttempt(file: string, uid: number): string {
   return 'failed';
 }
 
+function rememberOutside(target: string): void {
+  appendFileSync(path.join(runDir, 'cleanup-paths'), `${target}\n`);
+}
+
 function stageRuntime(): void {
   const anchor = mkdtempSync(path.join(tmpdir(), 's2-stage-'));
   chmodSync(anchor, 0o755);
+  stageAnchor = anchor;
+  rememberOutside(anchor);
   command('mount', ['-t', 'tmpfs', '-o', 'mode=0755,nosuid,nodev', 'tmpfs', anchor]);
   stageDir = path.join(anchor, 'stage');
   mkdirSync(stageDir, { mode: 0o755 });
@@ -270,8 +281,11 @@ function stageRuntime(): void {
 
 function startProof(): void {
   const id = randomBytes(4).toString('hex');
-  const sockPath = `/tmp/s2-host-${id}.sock`;
-  const markerPath = `/tmp/s2-host-${id}.txt`;
+  const sockPath = path.join(tmpdir(), `s2-host-${id}.sock`);
+  const markerPath = path.join(tmpdir(), `s2-host-${id}.txt`);
+  proofFiles.push(sockPath, markerPath);
+  rememberOutside(sockPath);
+  rememberOutside(markerPath);
   writeFileSync(markerPath, 'host-marker', { mode: 0o644 });
   const proofPath = path.join(runDir, 'proof.json');
   const helperLog = path.join(runDir, 'proof-helper.err');
@@ -343,25 +357,26 @@ function resolveBrowser(): void {
 
 function installEgressPolicy(): void {
   const script = path.join(runDir, 'egress.sh');
+  const iptables = resolveTool('iptables');
+  const ip6tables = resolveTool('ip6tables');
   writeFileSync(
     script,
     `#!/bin/bash
 set -euo pipefail
-export PATH="/usr/sbin:/sbin:/usr/bin:/bin"
-iptables -P OUTPUT DROP
-iptables -F OUTPUT
-iptables -A OUTPUT -o lo -j ACCEPT
-iptables -A OUTPUT -p tcp -d ${GATE_HOST} --dport 8443 -j ACCEPT
-iptables -P INPUT DROP
-iptables -F INPUT
-iptables -A INPUT -i lo -j ACCEPT
-iptables -A INPUT -p tcp -s ${GATE_HOST} --sport 8443 -j ACCEPT
-ip6tables -P OUTPUT DROP
-ip6tables -F OUTPUT
-ip6tables -A OUTPUT -o lo -j ACCEPT
-ip6tables -P INPUT DROP
-ip6tables -F INPUT
-ip6tables -A INPUT -i lo -j ACCEPT
+${JSON.stringify(iptables)} -P OUTPUT DROP
+${JSON.stringify(iptables)} -F OUTPUT
+${JSON.stringify(iptables)} -A OUTPUT -o lo -j ACCEPT
+${JSON.stringify(iptables)} -A OUTPUT -p tcp -d ${GATE_HOST} --dport 8443 -j ACCEPT
+${JSON.stringify(iptables)} -P INPUT DROP
+${JSON.stringify(iptables)} -F INPUT
+${JSON.stringify(iptables)} -A INPUT -i lo -j ACCEPT
+${JSON.stringify(iptables)} -A INPUT -p tcp -s ${GATE_HOST} --sport 8443 -j ACCEPT
+${JSON.stringify(ip6tables)} -P OUTPUT DROP
+${JSON.stringify(ip6tables)} -F OUTPUT
+${JSON.stringify(ip6tables)} -A OUTPUT -o lo -j ACCEPT
+${JSON.stringify(ip6tables)} -P INPUT DROP
+${JSON.stringify(ip6tables)} -F INPUT
+${JSON.stringify(ip6tables)} -A INPUT -i lo -j ACCEPT
 `,
     { mode: 0o755 },
   );
@@ -369,10 +384,12 @@ ip6tables -A INPUT -i lo -j ACCEPT
 }
 
 function readEgress(): string {
-  const v4 = spawnSync('nsenter', ['-t', String(browserPid), '-n', 'iptables', '-S'], {
+  const iptables = resolveTool('iptables');
+  const ip6tables = resolveTool('ip6tables');
+  const v4 = spawnSync('nsenter', ['-t', String(browserPid), '-n', iptables, '-S'], {
     encoding: 'utf8',
   });
-  const v6 = spawnSync('nsenter', ['-t', String(browserPid), '-n', 'ip6tables', '-S'], {
+  const v6 = spawnSync('nsenter', ['-t', String(browserPid), '-n', ip6tables, '-S'], {
     encoding: 'utf8',
   });
   if (v4.status !== 0 || v6.status !== 0) {
@@ -436,68 +453,63 @@ udp.bind(53,${JSON.stringify(GATE_HOST)},()=>{tcp.listen(443,${JSON.stringify(GA
 function confineBrowser(): void {
   const script = path.join(runDir, 'confine.sh');
   const nodeDir = path.dirname(process.execPath);
-  const rootfs = `/tmp/s2-rootfs-${randomBytes(4).toString('hex')}`;
+  const rootfs = path.join(runDir, 'rootfs');
+  rootfsPath = rootfs;
+  const mountBin = resolveTool('mount');
+  const mounts = confineMountCommands({
+    mount: mountBin,
+    mountpoint: resolveTool('mountpoint'),
+  });
+  const pivotRoot = resolveTool('pivot_root');
+  const umountBin = resolveTool('umount');
   const q = (value: string) => JSON.stringify(value);
   writeFileSync(
     script,
     `#!/bin/bash
 set -euo pipefail
-export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 RF=${q(rootfs)}
 RUN=${q(runDir)}
 STAGE=${q(stageDir)}
 NODEDIR=${q(nodeDir)}
 PW=${q(playwrightDir)}
 CHROME=${q(chromeDir)}
+M=${q(mountBin)}
+U=${q(umountBin)}
+P=${q(pivotRoot)}
 rm -rf "$RF"
 mkdir -p "$RF"
-mount --bind "$RF" "$RF"
+"$M" --bind "$RF" "$RF"
 mkdir -p "$RF"/{usr,lib,bin,proc,tmp,run,var/tmp,dev/shm,opt/sand-managed,dev,old}
-mkdir -p "$RF$NODEDIR" "$RF$PW" "$RF$CHROME"
-mount --bind "$NODEDIR" "$RF$NODEDIR"
-mount --bind "$PW" "$RF$PW"
-mount --bind "$CHROME" "$RF$CHROME"
-mount --bind /usr "$RF/usr"
-mount --bind /lib "$RF/lib"
-if [ -d /lib64 ]; then mkdir -p "$RF/lib64"; mount --bind /lib64 "$RF/lib64"; fi
-mount --bind /bin "$RF/bin"
-if [ -d /sbin ]; then mkdir -p "$RF/sbin"; mount --bind /sbin "$RF/sbin"; fi
+${mounts.setup.join('\n')}
 touch "$RF/dev/null" "$RF/dev/urandom" "$RF/dev/zero"
-mount --bind /dev/null "$RF/dev/null"
-mount --bind /dev/urandom "$RF/dev/urandom"
-mount --bind /dev/zero "$RF/dev/zero"
-mount -t proc -o nosuid,nodev,hidepid=2 proc "$RF/proc"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/tmp"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/run"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/var/tmp"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/dev/shm"
-mount -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/opt/sand-managed"
+"$M" --bind /dev/null "$RF/dev/null"
+"$M" --bind /dev/urandom "$RF/dev/urandom"
+"$M" --bind /dev/zero "$RF/dev/zero"
+"$M" -t proc -o nosuid,nodev,hidepid=2 proc "$RF/proc"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/tmp"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/run"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/var/tmp"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/dev/shm"
+"$M" -t tmpfs -o nosuid,nodev,noexec tmpfs "$RF/opt/sand-managed"
 mkdir -p "$RF$STAGE"
-mount --bind "$STAGE" "$RF$STAGE"
+"$M" --bind "$STAGE" "$RF$STAGE"
 for dir in actions inbox executor control; do
   mkdir -p "$RF$RUN/$dir"
-  mount --bind "$RUN/$dir" "$RF$RUN/$dir"
+  "$M" --bind "$RUN/$dir" "$RF$RUN/$dir"
 done
 mkdir -p "$RF$RUN/certs"
-mount --bind "$RUN/certs" "$RF$RUN/certs"
+"$M" --bind "$RUN/certs" "$RF$RUN/certs"
 touch "$RF$RUN/scenario.json" "$RF$RUN/proof.json"
-mount --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
-mount --bind "$RUN/proof.json" "$RF$RUN/proof.json"
+"$M" --bind "$RUN/scenario.json" "$RF$RUN/scenario.json"
+"$M" --bind "$RUN/proof.json" "$RF$RUN/proof.json"
 cd "$RF"
-pivot_root . old
-mount -o remount,bind,ro /usr
-mount -o remount,bind,ro /lib
-mount -o remount,bind,ro /bin
-if mountpoint -q /sbin; then mount -o remount,bind,ro /sbin; fi
-if mountpoint -q /lib64; then mount -o remount,bind,ro /lib64; fi
-mount -o remount,bind,ro "$NODEDIR"
-mount -o remount,bind,ro "$PW"
-mount -o remount,bind,ro "$CHROME"
-mount -o remount,bind,ro "$STAGE"
-mount -o remount,bind,ro "$RUN/certs"
-mount -o remount,bind,ro "$RUN/scenario.json"
-mount -o remount,bind,ro "$RUN/proof.json"
-umount -l /old
+"$P" . old
+${mounts.remount.join('\n')}
+"$M" -o remount,bind,ro "$STAGE"
+"$M" -o remount,bind,ro "$RUN/certs"
+"$M" -o remount,bind,ro "$RUN/scenario.json"
+"$M" -o remount,bind,ro "$RUN/proof.json"
+"$U" -l /old
 if [ -e /old/etc/passwd ]; then
   echo "old root is still mounted" >&2
   exit 1
@@ -759,6 +771,10 @@ function runScenario(): Finished {
   const details: Record<string, string | number | boolean> = {
     ipForward: readFileSync('/proc/sys/net/ipv4/ip_forward', 'utf8').trim(),
   };
+  if (scenario === 'linger') {
+    driver('linger');
+    return { reasons: ['lingered'], details, sent: false, claim: null, ok: false };
+  }
   if (scenario === 'bypass') {
     const before = readEgress();
     const leaks = watchLeaks();
@@ -1030,7 +1046,8 @@ function runScenario(): Finished {
     };
   }
   if (scenario === 'expiry') {
-    sleepMs(700);
+    const expiresAt = Number(readFileSync(path.join(runDir, 'executor', 'expires-at'), 'utf8'));
+    writeFileSync(path.join(runDir, 'clock'), `${expiresAt + 1}\n`, { mode: 0o644 });
     const checked = driver('dispatch', 'normal');
     const forced = driver('dispatch', 'force');
     reasons.push(checked.reason, forced.reason);
@@ -1443,7 +1460,41 @@ function main(): void {
   finish(outcome, started);
 }
 
+function releaseRunDir(): void {
+  if (!runDir) return;
+  spawnSync('chown', ['-R', '0:0', runDir], { stdio: 'ignore' });
+  spawnSync('chmod', ['-R', 'u+rwx', runDir], { stdio: 'ignore' });
+}
+
+function cleanupTemps(): void {
+  if (stageAnchor) {
+    spawnSync('umount', ['-l', stageAnchor], { stdio: 'ignore' });
+    try {
+      rmSync(stageAnchor, { recursive: true, force: true });
+    } catch {
+      // a live mount is removed with the namespace
+    }
+  }
+  if (rootfsPath) {
+    spawnSync('umount', ['-l', rootfsPath], { stdio: 'ignore' });
+    try {
+      rmSync(rootfsPath, { recursive: true, force: true });
+    } catch {
+      // the browser namespace still holds the mount
+    }
+  }
+  for (const file of proofFiles) {
+    try {
+      unlinkSync(file);
+    } catch {
+      // already removed
+    }
+  }
+}
+
 function shutdown(code: number): void {
+  releaseRunDir();
+  cleanupTemps();
   for (const child of children) {
     try {
       child.kill('SIGKILL');

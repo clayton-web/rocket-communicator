@@ -103,7 +103,7 @@ subuid_count: ${SUBUID_COUNT}
 slot_span: ${SLOT_SPAN}
 slots: ${SLOTS}
 subuid: rocket:${SUBUID_BASE}:${SUBUID_COUNT}
-packages: uidmap openssl node-${NODE_VERSION} chromium-runtime
+packages: uidmap openssl iptables node-${NODE_VERSION} chromium-runtime
 user: rocket
 setuid: newuidmap newgidmap
 cpus: 4

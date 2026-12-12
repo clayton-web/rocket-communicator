@@ -1,5 +1,5 @@
 import { createPublicKey } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { launchScenario } from '@aicaa/s2-action';
 import { describe, expect, it } from 'vitest';
 
@@ -19,7 +19,7 @@ function enrolledSpki(runDir: string): string {
 
 describe('S2 harness history import', () => {
   it('imports an authorized harness run', async () => {
-    const launched = await launchScenario('authorized');
+    const launched = await launchScenario('authorized', { retainRunDir: true });
     expect(launched.error, JSON.stringify(launched)).toBeUndefined();
     expect(launched.ok).toBe(true);
     const runDir = launched.runDir;
@@ -51,6 +51,7 @@ describe('S2 harness history import', () => {
       expect(dumped).not.toContain(COOKIE);
       expect(dumped).not.toContain('BEGIN PRIVATE KEY');
     } finally {
+      rmSync(runDir, { recursive: true, force: true });
       await db.close();
     }
   });

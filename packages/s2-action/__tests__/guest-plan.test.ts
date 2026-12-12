@@ -59,7 +59,9 @@ describe('Debian guest build', () => {
     expect(plan.stdout).toContain('subuid_count: 64');
     expect(plan.stdout).toContain('slot_span: 16');
     expect(plan.stdout).toContain('subuid: rocket:100000:64');
-    expect(plan.stdout).toContain('packages: uidmap openssl node-22.14.0 chromium-runtime');
+    expect(plan.stdout).toContain(
+      'packages: uidmap openssl iptables node-22.14.0 chromium-runtime',
+    );
     expect(plan.stdout).toContain('user: rocket');
     expect(plan.stdout).toContain('setuid: newuidmap newgidmap');
     expect(plan.stdout).toContain('cpus: 4');
@@ -83,6 +85,15 @@ describe('Debian guest build', () => {
     expect(guest).toContain('MulticastDNS=no');
     expect(guest).toContain('unshare network namespace');
     expect(guest).not.toContain('Filled on the Mac');
+    expect(guest).toContain('if [[ ! -f /etc/rocket/network-deny ]]');
+    expect(guest).toContain('100.64.0.0/10');
+    expect(guest).toContain('192.168.5.2');
+    expect(guest).toContain('fe80::/10');
+    expect(guest).toContain('Before=network-pre.target');
+    expect(guest).toContain('Wants=network-pre.target');
+    expect(guest).toContain('-d 255.255.255.255 --dport 67');
+    expect(guest).not.toContain('-p udp --dport 67 -j RETURN');
+    expect(guest).not.toContain('-P OUTPUT DROP');
     const refused = spawnSync('bash', [script, '--install-lima'], { encoding: 'utf8' });
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toMatch(/not installed/);

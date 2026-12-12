@@ -82,7 +82,8 @@ tool pivot_root /usr/sbin/pivot_root
 tool newuidmap /usr/bin/newuidmap
 tool newgidmap /usr/bin/newgidmap
 tool unshare /usr/bin/unshare
-firewall-mechanism absent
+firewall-mechanism present
+firewall-marker ok
 EOF
 )" "22" >/dev/null
   [[ "${FAILURES}" -eq 0 ]] || fail "good report recorded failures"
@@ -279,6 +280,11 @@ test_running_guest() {
     assert_grep "${out}" 'PASS port-forwards'
     assert_grep "${out}" 'PASS host-loopback'
     assert_not_grep "${out}" 'MUTATED'
+  elif [[ "${expect_firewall}" == "fail" ]]; then
+    assert_eq "${rc}" "1" "missing-firewall exit"
+    assert_grep "${out}" 'FAIL firewall-attestation'
+    assert_not_grep "${out}" 'MUTATED'
+    assert_grep "${out}" 'PASS host-loopback'
   else
     assert_eq "${rc}" "0" "firewall-present exit"
     assert_grep "${out}" 'PASS firewall-attestation'
@@ -334,7 +340,7 @@ grep -q 'first step' "${HERE}/preflight.sh" || fail "usage does not say this is 
 
 test_source_contract
 LOOPBACK_MODE="refused"
-test_running_guest "no" "skip"
+test_running_guest "no" "fail"
 LOOPBACK_MODE="refused"
 test_running_guest "yes" "pass"
 test_failures

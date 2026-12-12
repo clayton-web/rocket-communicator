@@ -15,6 +15,7 @@ import { deriveOperationKey, type IntendedOperation } from './operation-key.js';
 import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
+import type { GuestFirewallState } from './guest-firewall.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -70,6 +71,11 @@ export interface ExecutionHostOptions {
   readonly afterTick?: () => Promise<void>;
   /** Missing claim refuses the approve control. An unsigned row cannot advance a step. */
   readonly approvals?: ApprovalVerifier;
+  /**
+   * Required. Live hosts read the root attestation. A missing checker is
+   * treated as unverified so a caller cannot skip the check by omission.
+   */
+  readonly guestFirewall?: () => Promise<GuestFirewallState>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -363,6 +369,20 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  async function requireFirewall(): Promise<void> {
+    let status: GuestFirewallState = 'unverified';
+    try {
+      if (options.guestFirewall) status = await options.guestFirewall();
+    } catch {
+      status = 'unverified';
+    }
+    if (status === 'present') return;
+    halted = true;
+    const code = status === 'missing' ? 'guest_firewall_missing' : 'guest_firewall_unverified';
+    console.error(code);
+    throw new Error(code);
+  }
+
   async function claimTasks(now: number): Promise<void> {
     const free = coordinator.slots().filter((slot) => slot.taskId === null).length;
     if (free <= 0) return;
@@ -522,6 +542,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (beforeRelease === 'set') await holdForExternalLatch(now);
     if (beforeRelease !== 'clear') halted = true;
     if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
+    await requireFirewall();
     if (!halted) await claimTasks(now);
     await options.beforeStep?.();
     const releaseGate = beforeRelease === 'clear' ? await readLatch() : beforeRelease;
@@ -550,19 +571,28 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     async serve(input) {
       const pollMs = input.pollMs ?? POLL_MS;
       let polls = 0;
-      while (!input.signal.aborted) {
-        await tick();
-        polls += 1;
-        if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, pollMs);
-          const stop = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          if (input.signal.aborted) stop();
-          else input.signal.addEventListener('abort', stop, { once: true });
-        });
+      try {
+        while (!input.signal.aborted) {
+          await tick();
+          polls += 1;
+          if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, pollMs);
+            const stop = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            if (input.signal.aborted) stop();
+            else input.signal.addEventListener('abort', stop, { once: true });
+          });
+        }
+      } catch (error) {
+        try {
+          await shutdown(options.now());
+        } catch {
+          // The firewall failure is the error to surface.
+        }
+        throw error;
       }
       await shutdown(options.now());
     },

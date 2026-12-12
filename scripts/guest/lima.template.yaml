@@ -71,24 +71,204 @@ provision:
 
       # Not enforced. This file is not a packet filter and denies nothing.
       # A launched scenario is confined by its unshare network namespace.
+      # Write it once. Rewriting it on later boots wiped operator notes.
       install -d -m 0755 /etc/rocket
-      cat >/etc/rocket/network-deny <<'EOF'
+      if [[ ! -f /etc/rocket/network-deny ]]; then
+        cat >/etc/rocket/network-deny <<'EOF'
       # Not enforced. This file is not a packet filter and denies nothing.
       # A launched scenario is confined by its unshare network namespace.
       EOF
+      fi
+
+      rocket_path() {
+        local home file
+        home="$(getent passwd rocket 2>/dev/null | awk -F: 'NR==1 { print $6 }')"
+        if [[ -z "$home" || ! -d "$home" ]]; then
+          return 0
+        fi
+        file="${home}/.profile"
+        if [[ -f "$file" ]] && grep -q '/usr/sbin' "$file"; then
+          return 0
+        fi
+        # Login shells only. A service does not read this file; its unit must set PATH.
+        printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"' 'export PATH' >>"$file"
+        chown rocket:rocket "$file" || true
+      }
+
+      install_firewall_files() {
+        install -d -m 0755 /usr/local/sbin /etc/systemd/system/sysinit.target.wants /etc/systemd/system/multi-user.target.wants
+        rm -f /etc/systemd/system/network-pre.target.wants/rocket-guest-firewall.service
+        install -d -m 0755 /usr/local/lib/rocket
+        cat > /usr/local/lib/rocket/firewall.v4.rules <<'ENDV4'
+      *filter
+      :INPUT ACCEPT [0:0]
+      :FORWARD ACCEPT [0:0]
+      :OUTPUT ACCEPT [0:0]
+      :ROCKET_GUEST - [0:0]
+      -A ROCKET_GUEST -o lo -j RETURN
+      -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.3 --dport 53 -j RETURN
+      -A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
+      -A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 67 -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 68 -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 67 -j RETURN
+      -A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 68 -j RETURN
+      -A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 67 -j RETURN
+      -A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 68 -j RETURN
+      -A ROCKET_GUEST -d 0.0.0.0/8 -j DROP
+      -A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
+      -A ROCKET_GUEST -d 127.0.0.0/8 -j DROP
+      -A ROCKET_GUEST -d 100.64.0.0/10 -j DROP
+      -A ROCKET_GUEST -d 169.254.0.0/16 -j DROP
+      -A ROCKET_GUEST -d 172.16.0.0/12 -j DROP
+      -A ROCKET_GUEST -d 192.0.0.0/24 -j DROP
+      -A ROCKET_GUEST -d 192.0.2.0/24 -j DROP
+      -A ROCKET_GUEST -d 192.168.0.0/16 -j DROP
+      -A ROCKET_GUEST -d 198.18.0.0/15 -j DROP
+      -A ROCKET_GUEST -d 198.51.100.0/24 -j DROP
+      -A ROCKET_GUEST -d 203.0.113.0/24 -j DROP
+      -A ROCKET_GUEST -d 240.0.0.0/4 -j DROP
+      -A OUTPUT -j ROCKET_GUEST
+      COMMIT
+      ENDV4
+        cat > /usr/local/lib/rocket/firewall.v6.rules <<'ENDV6'
+      *filter
+      :INPUT ACCEPT [0:0]
+      :FORWARD ACCEPT [0:0]
+      :OUTPUT ACCEPT [0:0]
+      :ROCKET_GUEST - [0:0]
+      -A ROCKET_GUEST -o lo -j RETURN
+      -A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
+      -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 134 -j RETURN
+      -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 135 -j RETURN
+      -A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
+      -A ROCKET_GUEST -d fc00::/7 -j DROP
+      -A ROCKET_GUEST -d fe80::/10 -j DROP
+      -A OUTPUT -j ROCKET_GUEST
+      COMMIT
+      ENDV6
+        chmod 0644 /usr/local/lib/rocket/firewall.v4.rules /usr/local/lib/rocket/firewall.v6.rules
+        cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
+      #!/bin/bash
+      # Load the authoritative ruleset and attest it. The worker does not run iptables.
+      # The checked-in file is not iptables-save's canonical text. This renders that
+      # file in a throwaway network namespace and compares the live save to that
+      # rendering. `check` compares without loading, so a later edit of the live
+      # table is visible. The oneshot calls this with no argument, which loads first.
+      set -euo pipefail
+      V4=/usr/local/lib/rocket/firewall.v4.rules
+      V6=/usr/local/lib/rocket/firewall.v6.rules
+      MARKER=/run/rocket/guest-firewall
+      mode="${1:-apply}"
+
+      # Drop any previous marker before loading. A failed run must not leave one behind.
+      rm -f "$MARKER"
+
+      tool() {
+        local name="$1" dir
+        for dir in /usr/sbin /sbin /usr/bin /bin; do
+          if [[ -x "${dir}/${name}" ]]; then
+            printf '%s\n' "${dir}/${name}"
+            return 0
+          fi
+        done
+        echo "missing ${name}" >&2
+        return 1
+      }
+      normalize() {
+        grep -v '^#' | sed -E 's/\[[0-9]+:[0-9]+\]/[0:0]/g; s/[[:space:]]+$//' | sed '/^$/d'
+      }
+      canonical_save() {
+        local restore="$1" save="$2" rules="$3"
+        "$UNSHARE" --net /bin/bash -c '
+          set -euo pipefail
+          "$1" <"$3"
+          "$2" -t filter
+        ' bash "$restore" "$save" "$rules"
+      }
+
+      IPT="$(tool iptables-restore)"
+      IP6="$(tool ip6tables-restore)"
+      SAVE4="$(tool iptables-save)"
+      SAVE6="$(tool ip6tables-save)"
+      UNSHARE="$(tool unshare)"
+
+      if [[ "$mode" == "apply" ]]; then
+        "$IPT" <"$V4"
+        "$IP6" <"$V6"
+      elif [[ "$mode" != "check" ]]; then
+        echo "unknown firewall mode: ${mode}" >&2
+        exit 1
+      fi
+
+      live4="$("$SAVE4" -t filter | normalize)"
+      live6="$("$SAVE6" -t filter | normalize)"
+      canon4="$(canonical_save "$IPT" "$SAVE4" "$V4" | normalize)"
+      canon6="$(canonical_save "$IP6" "$SAVE6" "$V6" | normalize)"
+      if [[ "$live4" != "$canon4" || "$live6" != "$canon6" ]]; then
+        echo "live firewall rules differ from the canonical save" >&2
+        diff -u <(printf '%s\n' "$canon4") <(printf '%s\n' "$live4") >&2 || true
+        diff -u <(printf '%s\n' "$canon6") <(printf '%s\n' "$live6") >&2 || true
+        exit 1
+      fi
+
+      install -d -m 0755 /run/rocket
+      hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
+      boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
+      tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
+      printf 'boot-id %s\nhash %s\n' "$boot" "$hash" >"$tmp"
+      chown root:root "$tmp"
+      chmod 0444 "$tmp"
+      mv -f "$tmp" "$MARKER"
+      FIREWALL
+        chmod 0755 /usr/local/sbin/rocket-guest-firewall
+        cat >/etc/systemd/system/rocket-guest-firewall.service <<'EOF'
+      [Unit]
+      Description=Drop guest traffic to private addresses and the Lima host gateway
+      DefaultDependencies=no
+      After=local-fs.target
+      Before=network-pre.target
+      Before=sysinit.target
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/rocket-guest-firewall
+
+      [Install]
+      WantedBy=sysinit.target
+      WantedBy=multi-user.target
+      EOF
+        ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
+          /etc/systemd/system/sysinit.target.wants/rocket-guest-firewall.service
+        ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
+          /etc/systemd/system/multi-user.target.wants/rocket-guest-firewall.service
+      }
+
+      install_firewall_files
+      rocket_path
 
       if [[ -f /etc/rocket/provisioned ]] \
         && [[ "$(tr -d '[:space:]' </etc/rocket/provisioned)" == "${NODE_VERSION}" ]] \
         && node --version 2>/dev/null | grep -q "^v${NODE_VERSION}$" \
         && test -u /usr/bin/newuidmap \
         && test -u /usr/bin/newgidmap \
-        && id rocket >/dev/null 2>&1; then
+        && id rocket >/dev/null 2>&1 \
+        && [[ -x /usr/sbin/iptables ]] \
+        && [[ -x /usr/sbin/ip6tables ]] \
+        && [[ -x /usr/local/sbin/rocket-guest-firewall ]]; then
+        /usr/local/sbin/rocket-guest-firewall
         exit 0
       fi
 
       PACKAGES=(
         uidmap
         openssl
+        iptables
         ca-certificates
         curl
         xz-utils
@@ -149,6 +329,8 @@ provision:
       if ! id rocket >/dev/null 2>&1; then
         useradd --create-home --user-group --shell /bin/bash rocket
       fi
+      rocket_path
+      /usr/local/sbin/rocket-guest-firewall
 
       cat >/etc/subuid <<EOF
       root:65536:65536
