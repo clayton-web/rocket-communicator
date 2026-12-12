@@ -315,4 +315,60 @@ describe('read-only Step 6 planner', () => {
     expect(await pending).toEqual({ kind: 'stopped' });
     expect(Date.now() - began).toBeLessThan(1_000);
   });
+
+  it('stops a hanging page fetch when the latch flips after about 200 ms', async () => {
+    let stopped = false;
+    let start: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: { isSet: async () => stopped },
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async (_url, init) => {
+        start();
+        await new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+        return textResult(200, 'late');
+      },
+    });
+    const pending = planner.answer({ objective: 'population' });
+    await started;
+    const began = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    stopped = true;
+    await expect(pending).resolves.toEqual({ kind: 'stopped' });
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
+  it('maps a page-body read failure to a refusal instead of rejecting', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async () => ({
+        status: 200,
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error('broken stream'));
+          },
+        }),
+      }),
+    });
+    await expect(planner.answer({ objective: 'population' })).resolves.toEqual({
+      kind: 'refused',
+      reason: 'read-failed',
+    });
+  });
 });

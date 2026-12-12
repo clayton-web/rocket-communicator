@@ -265,6 +265,9 @@ async function readPage(
         signal,
       });
     } catch {
+      if (signal.aborted || (await stopped(options))) {
+        return { ok: false, transport: false, reason: 'stopped' };
+      }
       return { ok: false, transport: true, reason: 'unreachable' };
     }
     if (response.status >= 300 && response.status < 400) {
@@ -293,7 +296,15 @@ async function readPage(
       const blocked = response.status === 401 || response.status === 403 || response.status === 429;
       return { ok: false, transport: !blocked, reason: 'http-status' };
     }
-    const excerpt = await readCapped(response.body, MAX_PAGE_CHARS, signal);
+    let excerpt: string;
+    try {
+      excerpt = await readCapped(response.body, MAX_PAGE_CHARS, signal);
+    } catch {
+      if (signal.aborted || (await stopped(options))) {
+        return { ok: false, transport: false, reason: 'stopped' };
+      }
+      return { ok: false, transport: false, reason: 'read-failed' };
+    }
     const inspected = inspectResponse({ status: response.status, body: excerpt });
     if (inspected.action === 'stop') {
       return { ok: false, transport: false, reason: inspected.reason };
@@ -323,6 +334,7 @@ async function browse(
   const first = await readPage(options, url, signal);
   if (first.ok)
     return { kind: 'browse', url: first.finalUrl, host: decision.host, excerpt: first.excerpt };
+  if (first.reason === 'stopped') return { kind: 'stopped' };
   if (!first.transport) return { kind: 'refused', reason: first.reason };
   const fallback: Step6BrowseTarget | null = step6FallbackTarget(decision.targetId);
   if (!fallback) return { kind: 'refused', reason: first.reason };
@@ -331,7 +343,10 @@ async function browse(
   const again = assessStep6Browse(nextUrl);
   if (!again.ok) return { kind: 'refused', reason: again.reason };
   const second = await readPage(options, nextUrl, signal);
-  if (!second.ok) return { kind: 'refused', reason: second.reason };
+  if (!second.ok) {
+    if (second.reason === 'stopped') return { kind: 'stopped' };
+    return { kind: 'refused', reason: second.reason };
+  }
   return { kind: 'browse', url: second.finalUrl, host: again.host, excerpt: second.excerpt };
 }
 
@@ -388,13 +403,23 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
           return { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) };
         }
         if (parsed.type === 'browse' && typeof parsed.url === 'string') {
-          return browse(options, parsed.url, bound.signal);
+          return await browse(options, parsed.url, bound.signal);
         }
         if (parsed.type === 'consequential') {
           const summary = typeof parsed.summary === 'string' ? clip(parsed.summary, 500) : '';
           return { kind: 'needs_gate', summary };
         }
         return { kind: 'refused', reason: 'invalid-model-output' };
+      } catch {
+        if (
+          (await stopped(options)) ||
+          input.signal?.aborted ||
+          options.signal?.aborted ||
+          bound.signal.aborted
+        ) {
+          return { kind: 'stopped' };
+        }
+        return { kind: 'refused', reason: 'read-failed' };
       } finally {
         bound.close();
       }
