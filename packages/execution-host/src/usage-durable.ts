@@ -133,7 +133,9 @@ function usageFor(row: SpendLedgerRow): CoreSpendUsage {
   return {
     inputTokens: row.inputTokens,
     outputTokens: row.outputTokens,
-    cachedInputTokens: row.cachedInputTokens,
+    ...(typeof row.cachedInputTokens === 'number'
+      ? { cachedInputTokens: row.cachedInputTokens }
+      : {}),
     calculatedUsd: nanoToUsd(row.costNano),
     pricingVersion: boundedVersion(row.pricingVersion),
     source: row.measurement === 'actual' ? 'provider' : 'estimated',

@@ -732,6 +732,7 @@ async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport
       measurementClass: row.measurementClass as CoreReport['measurementClasses'][number],
       commitmentState: row.commitmentState,
       callSequence: row.callSequence,
+      executionId: row.executionId,
     })),
   });
 }

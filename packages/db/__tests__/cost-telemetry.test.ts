@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   durableSpendByCapabilitySql,
@@ -210,6 +211,11 @@ describe('cost telemetry', () => {
         measurementClass: 'estimated',
       });
       expect(rows.find((row) => row.kind === 'reservation')?.costAmount).toBe(0.2);
+      expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
+        committed: 0.2,
+        calculated: 0.05,
+        measurementClass: 'estimated',
+      });
       const zeroCharge = await opened(db, org, 'telemetry-zero-charge');
       await reserveCoreSpend(db.prisma, {
         organizationId: org,
@@ -452,6 +458,154 @@ describe('cost telemetry', () => {
       });
       const enforced = await spendTotals(db, org, executionId);
       expect(enforced).toMatchObject({ ok: true, totals: { taskUsd: 1.25 } });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('returns the reservation amount when a later reserve finds the settled call', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-existing';
+      const { requestId, executionId } = await opened(db, org, 'telemetry-existing');
+      const base = {
+        organizationId: org,
+        requestId,
+        executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.4,
+        pricingVersion: 'price-v1',
+        limits: SPEND_LIMITS_OFF,
+      };
+      expect((await reserveCoreSpend(db.prisma, base)).outcome).toBe('reserved');
+      await settleCoreSpend(db.prisma, {
+        organizationId: org,
+        executionId,
+        callSequence: 1,
+        usage: {
+          inputTokens: 8,
+          outputTokens: 1,
+          calculatedUsd: 0.01,
+          pricingVersion: 'price-v1',
+          source: 'provider',
+        },
+      });
+      const again = await reserveCoreSpend(db.prisma, base);
+      expect(again).toMatchObject({ outcome: 'existing', amount: 0.4 });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not count a legacy reconciled uncertain call twice', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-legacy-reconcile';
+      const { requestId, executionId } = await opened(db, org, 'telemetry-legacy-reconcile');
+      await reserveCoreSpend(db.prisma, {
+        organizationId: org,
+        requestId,
+        executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 'price-v1',
+        limits: SPEND_LIMITS_OFF,
+      });
+      await settleCoreSpend(db.prisma, {
+        organizationId: org,
+        executionId,
+        callSequence: 1,
+        usage: null,
+      });
+      const legacyId = createHash('sha256')
+        .update(`ro:${executionId}:1`)
+        .digest('hex')
+        .slice(0, 32);
+      await db.prisma.coreUsageRecord.create({
+        data: {
+          id: legacyId,
+          executionId,
+          organizationId: org,
+          kind: 'calculated_cost',
+          quantity: null,
+          unit: 'usd',
+          costAmount: 0.04,
+          currency: 'USD',
+          pricingVersion: 'price-v1',
+          measurementClass: 'calculated',
+        },
+      });
+      const usage: CoreSpendUsage = {
+        inputTokens: 10,
+        outputTokens: 1,
+        calculatedUsd: 0.05,
+        pricingVersion: 'price-v1',
+        source: 'provider',
+      };
+      expect(
+        await recordReconciledSpend(db.prisma, {
+          organizationId: org,
+          executionId,
+          callSequence: 1,
+          usage,
+        }),
+      ).toEqual({ recorded: false });
+      const commitment = await db.prisma.coreUsageRecord.findFirst({
+        where: { executionId, kind: 'ai_cost_commitment' },
+      });
+      expect(commitment?.costAmount).toBe(0.3);
+      expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
+        committed: 0.3,
+        calculated: 0.04,
+        measurementClass: 'calculated',
+      });
+
+      const other = await opened(db, org, 'telemetry-legacy-random');
+      await reserveCoreSpend(db.prisma, {
+        organizationId: org,
+        requestId: other.requestId,
+        executionId: other.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 'price-v1',
+        limits: SPEND_LIMITS_OFF,
+      });
+      await settleCoreSpend(db.prisma, {
+        organizationId: org,
+        executionId: other.executionId,
+        callSequence: 1,
+        usage: null,
+      });
+      await db.prisma.coreUsageRecord.create({
+        data: {
+          id: 'cu_random_legacy',
+          executionId: other.executionId,
+          organizationId: org,
+          kind: 'calculated_cost',
+          quantity: null,
+          unit: 'usd',
+          costAmount: 0.04,
+          currency: 'USD',
+          pricingVersion: 'price-v1',
+          measurementClass: 'calculated',
+        },
+      });
+      expect(
+        await recordReconciledSpend(db.prisma, {
+          organizationId: org,
+          executionId: other.executionId,
+          callSequence: 1,
+          usage,
+        }),
+      ).toEqual({ recorded: true });
+      expect(await summarizeCoreSpend(db.prisma, org, other.executionId)).toEqual({
+        committed: 0.3,
+        calculated: 0.05,
+        measurementClass: 'calculated',
+      });
     } finally {
       await db.close();
     }

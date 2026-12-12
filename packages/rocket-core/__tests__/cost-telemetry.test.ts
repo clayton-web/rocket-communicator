@@ -145,4 +145,123 @@ describe('cost report telemetry', () => {
     expect(report.cost).toBe('n/a');
     expect(report.commitments.settledEstimated).toBe(0.2);
   });
+
+  it('pairs a reservation with its own execution when every execution uses call 1', () => {
+    const call = (
+      executionId: string,
+      kind: string,
+      costAmount: number,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      kind,
+      quantity: kind === 'reservation' ? 1 : null,
+      costAmount,
+      measurementClass: 'estimated' as const,
+      commitmentState: 'outstanding' as string | null,
+      callSequence: kind === 'reservation' ? null : 1,
+      executionId,
+      ...extra,
+    });
+    const report = buildCoreReport({
+      ...window,
+      requests: 4,
+      executions: [],
+      usage: [
+        call('ex-a', 'ai_cost_commitment', 0.4, { commitmentState: 'outstanding' }),
+        call('ex-b', 'ai_cost_commitment', 0.3, {
+          commitmentState: 'uncertain',
+          measurementClass: 'unavailable',
+        }),
+        call('ex-c', 'reservation', 0.2, { commitmentState: 'settled' }),
+        call('ex-c', 'ai_cost_commitment', 0.01, {
+          commitmentState: 'settled',
+          measurementClass: 'calculated',
+        }),
+        call('ex-d', 'ai_cost_commitment', 0.05, { commitmentState: 'settled' }),
+      ],
+    });
+    expect(report.commitments).toEqual({
+      outstanding: 0.4,
+      uncertain: 0.3,
+      settledEstimated: 0.25,
+    });
+    expect(report.cost).toEqual({ amount: 0.01, label: 'calculated' });
+    expect(report.estimatedUsd).toBeNull();
+  });
+
+  it('keeps a legacy settled commitment as a reservation when another execution reused call 1', () => {
+    const report = buildCoreReport({
+      ...window,
+      requests: 2,
+      executions: [],
+      usage: [
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.05,
+          measurementClass: 'estimated',
+          commitmentState: 'settled',
+          callSequence: 1,
+          executionId: 'legacy',
+        },
+        {
+          kind: 'reservation',
+          quantity: 1,
+          costAmount: 0.2,
+          measurementClass: 'estimated',
+          commitmentState: 'settled',
+          executionId: 'other',
+        },
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.01,
+          measurementClass: 'calculated',
+          commitmentState: 'settled',
+          callSequence: 1,
+          executionId: 'other',
+        },
+      ],
+    });
+    expect(report.commitments.settledEstimated).toBe(0.25);
+    expect(report.estimatedUsd).toBeNull();
+    expect(report.cost).toEqual({ amount: 0.01, label: 'calculated' });
+  });
+
+  it('does not count a legacy calculated_cost twice after that execution gained a reservation', () => {
+    const report = buildCoreReport({
+      ...window,
+      requests: 1,
+      executions: [],
+      usage: [
+        {
+          kind: 'reservation',
+          quantity: 1,
+          costAmount: 0.3,
+          measurementClass: 'estimated',
+          commitmentState: 'uncertain',
+          executionId: 'ex',
+        },
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.04,
+          measurementClass: 'calculated',
+          commitmentState: 'uncertain',
+          callSequence: 1,
+          executionId: 'ex',
+        },
+        {
+          kind: 'calculated_cost',
+          quantity: null,
+          costAmount: 0.04,
+          measurementClass: 'calculated',
+          commitmentState: null,
+          executionId: 'ex',
+        },
+      ],
+    });
+    expect(report.cost).toEqual({ amount: 0.04, label: 'calculated' });
+    expect(report.commitments.uncertain).toBe(0.3);
+  });
 });

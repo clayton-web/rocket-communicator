@@ -103,11 +103,22 @@ export async function reserveCoreSpend(
         where: { executionId: input.executionId, callSequence: input.callSequence },
       });
       if (existing) {
+        const reservation =
+          existing.callSequence === null
+            ? null
+            : await tx.coreUsageRecord.findFirst({
+                where: {
+                  organizationId: input.organizationId,
+                  executionId: input.executionId,
+                  kind: 'reservation',
+                  quantity: existing.callSequence,
+                },
+              });
         return {
           outcome: 'existing' as const,
           id: existing.id,
           state: existing.commitmentState,
-          amount: existing.costAmount,
+          amount: reservation?.costAmount ?? existing.costAmount,
         };
       }
       if (input.reservationUsd === null || !Number.isFinite(input.reservationUsd)) {
@@ -207,6 +218,14 @@ interface CommitmentRow {
 function usageRowId(executionId: string, callSequence: number, kind: string): string {
   return createHash('sha256')
     .update(`${kind}:${executionId}:${callSequence}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+/** Id the previous host reconcile used for one calculated_cost row. */
+function legacyCalculatedCostId(executionId: string, callSequence: number): string {
+  return createHash('sha256')
+    .update(`ro:${executionId}:${callSequence}`)
     .digest('hex')
     .slice(0, 32);
 }
@@ -439,6 +458,13 @@ export async function recordReconciledSpend(
       const reservationId = usageRowId(input.executionId, input.callSequence, 'reservation');
       const existing = await tx.coreUsageRecord.findFirst({ where: { id: reservationId } });
       if (existing) return { recorded: false as const };
+      const legacy = await tx.coreUsageRecord.findFirst({
+        where: {
+          id: legacyCalculatedCostId(input.executionId, input.callSequence),
+          kind: 'calculated_cost',
+        },
+      });
+      if (legacy) return { recorded: false as const };
       const row = await tx.coreUsageRecord.findFirst({
         where: {
           organizationId: input.organizationId,
@@ -719,6 +745,8 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
   }
   let committed = 0;
   let calculated = 0;
+  let sawCalculated = false;
+  let sawEstimatedActual = false;
   for (const row of rows) {
     if (row.kind === 'reservation') {
       committed += row.costAmount ?? 0;
@@ -732,20 +760,31 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
       const linked = row.callSequence !== null && reservedCalls.has(row.callSequence);
       if (counted && !linked) committed += row.costAmount ?? 0;
       if (
-        row.measurementClass === 'calculated' &&
+        linked &&
         row.costAmount !== null &&
-        (linked || row.commitmentState === 'settled' || row.commitmentState === 'uncertain')
+        (row.commitmentState === 'settled' || row.commitmentState === 'uncertain')
       ) {
         calculated += row.costAmount;
+        if (row.measurementClass === 'calculated') sawCalculated = true;
+        else if (row.measurementClass === 'estimated') sawEstimatedActual = true;
       }
       continue;
     }
-    if (row.kind === 'calculated_cost' && row.measurementClass === 'calculated') {
+    // Legacy calculated_cost is the actual only while this execution has no reservation row.
+    if (
+      row.kind === 'calculated_cost' &&
+      row.measurementClass === 'calculated' &&
+      reservedCalls.size === 0
+    ) {
       calculated += row.costAmount ?? 0;
+      sawCalculated = true;
     }
   }
-  const measurementClass =
-    calculated > 0 ? 'calculated' : committed > 0 ? 'estimated' : 'unavailable';
+  const measurementClass = sawCalculated
+    ? 'calculated'
+    : sawEstimatedActual || committed > 0
+      ? 'estimated'
+      : 'unavailable';
   return { committed, calculated, measurementClass };
 }
 

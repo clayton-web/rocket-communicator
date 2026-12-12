@@ -18,7 +18,7 @@ function row(
     capability: 'C1',
     callSequence,
     inputTokens: extra.inputTokens ?? 0,
-    cachedInputTokens: extra.cachedInputTokens ?? 0,
+    cachedInputTokens: extra.cachedInputTokens === undefined ? null : extra.cachedInputTokens,
     outputTokens: extra.outputTokens ?? 0,
     durationMs: 0,
     costNano,
@@ -101,6 +101,40 @@ describe('durable usage per call', () => {
       expect(rows.filter((entry) => entry.kind === 'provider_reported_cost')).toHaveLength(1);
       expect(rows.some((entry) => entry.kind === 'calculated_cost')).toBe(false);
       expect(rows.filter((entry) => entry.kind === 'input_tokens')).toHaveLength(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('writes cached input for a reported zero and skips the row when the count is absent', async () => {
+    const db = await createTestDatabase();
+    try {
+      const usage = createDurableUsage(db.prisma, 'org-cache');
+      await usage.sync(row(1, 'outstanding', 1_000_000));
+      await usage.sync(row(2, 'outstanding', 1_000_000));
+      await usage.sync(
+        row(1, 'settled', 10_000, {
+          inputTokens: 4,
+          outputTokens: 1,
+          measurement: 'actual',
+        }),
+      );
+      await usage.sync(
+        row(2, 'settled', 10_000, {
+          inputTokens: 4,
+          cachedInputTokens: 0,
+          outputTokens: 1,
+          measurement: 'actual',
+        }),
+      );
+      const executionId = usage.executionId('task');
+      const rows = await db.prisma.coreUsageRecord.findMany({
+        where: { executionId: executionId ?? '' },
+      });
+      const cached = rows.filter((entry) => entry.kind === 'cached_input_tokens');
+      expect(cached).toHaveLength(1);
+      expect(cached[0]?.quantity).toBe(0);
+      expect(rows.filter((entry) => entry.kind === 'uncached_input_tokens')).toHaveLength(1);
     } finally {
       await db.close();
     }

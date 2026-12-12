@@ -16,8 +16,10 @@ export interface ReportUsageRow {
   costAmount: number | null;
   measurementClass: MeasurementClass;
   commitmentState?: string | null;
-  /** Set on commitment rows. Reservation rows store the same number in quantity. */
+  /** Commitment rows. Reservation rows store the same number in quantity. */
   callSequence?: number | null;
+  /** Required to pair a commitment with its reservation. Call sequences repeat per execution. */
+  executionId?: string | null;
 }
 
 export interface CoreReport {
@@ -50,6 +52,11 @@ export interface CoreReport {
     historicalModelInput: 'not-reconstructable';
     ephemeralObservations: 'discarded';
   };
+}
+
+/** Call sequences are reused by every execution, so the pair is the identity. */
+function reservationKey(executionId: string | null | undefined, callSequence: number): string {
+  return `${executionId ?? ''}:${callSequence}`;
 }
 
 function emptyStatuses(): Record<CoreStatus, number> {
@@ -118,10 +125,12 @@ export function buildCoreReport(input: {
   let uncertain = 0;
   let settledEstimated = 0;
   let providerTokens: number | null = null;
-  const reservedCalls = new Set<number>();
+  const reservedCalls = new Set<string>();
+  const executionsWithReservation = new Set<string>();
   for (const row of input.usage) {
     if (row.kind === 'reservation' && typeof row.quantity === 'number') {
-      reservedCalls.add(row.quantity);
+      reservedCalls.add(reservationKey(row.executionId, row.quantity));
+      if (row.executionId) executionsWithReservation.add(row.executionId);
     }
   }
   for (const row of input.usage) {
@@ -138,7 +147,9 @@ export function buildCoreReport(input: {
       else if (row.commitmentState === 'uncertain') uncertain += amount;
       else settledEstimated += amount;
     } else if (row.kind === 'ai_cost_commitment' && amount !== null) {
-      const linked = typeof row.callSequence === 'number' && reservedCalls.has(row.callSequence);
+      const linked =
+        typeof row.callSequence === 'number' &&
+        reservedCalls.has(reservationKey(row.executionId, row.callSequence));
       if (row.measurementClass === 'calculated') {
         sawCalculated = true;
         calculated += amount;
@@ -153,6 +164,13 @@ export function buildCoreReport(input: {
         if (row.commitmentState === 'outstanding') outstanding += amount;
         else if (row.commitmentState === 'uncertain') uncertain += amount;
         else if (row.commitmentState === 'settled') settledEstimated += amount;
+      }
+    } else if (row.kind === 'calculated_cost' && amount !== null) {
+      // A legacy reconcile stored the actual here. Skip it once this execution
+      // also has a reservation, or the actual would be counted twice.
+      if (!(row.executionId && executionsWithReservation.has(row.executionId))) {
+        sawCalculated = true;
+        calculated += amount;
       }
     } else if (row.kind === 'provider_reported_cost' && amount !== null) {
       sawProviderReported = true;

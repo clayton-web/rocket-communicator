@@ -295,7 +295,8 @@ export function createEvidenceConsequentialPort(
 
 export interface ScriptedUsage {
   readonly inputTokens: number;
-  readonly cachedInputTokens: number;
+  /** Omit when the provider did not report cached input. Zero is a report, not the default. */
+  readonly cachedInputTokens?: number;
   readonly outputTokens: number;
   readonly source: 'provider' | 'estimated';
   /** Set only when the provider response included a cost. Never derived from the price table. */
@@ -469,7 +470,7 @@ interface MutableLedgerRow {
   capability: string;
   callSequence: number;
   inputTokens: number;
-  cachedInputTokens: number;
+  cachedInputTokens: number | null;
   outputTokens: number;
   durationMs: number;
   costNano: number;
@@ -713,7 +714,7 @@ export function createExecutionCoordinator(
       capability: task.capability,
       callSequence: task.providerCalls + 1,
       inputTokens: 0,
-      cachedInputTokens: 0,
+      cachedInputTokens: null,
       outputTokens: 0,
       durationMs,
       costNano: task.reservationNano,
@@ -730,9 +731,14 @@ export function createExecutionCoordinator(
   }
 
   function settle(row: MutableLedgerRow, usage: ScriptedUsage): void {
-    const priced = priceUsage(row.provider, row.model, usage);
+    const priced = priceUsage(row.provider, row.model, {
+      inputTokens: usage.inputTokens,
+      cachedInputTokens: usage.cachedInputTokens ?? 0,
+      outputTokens: usage.outputTokens,
+    });
     row.inputTokens = usage.inputTokens;
-    row.cachedInputTokens = usage.cachedInputTokens;
+    row.cachedInputTokens =
+      typeof usage.cachedInputTokens === 'number' ? usage.cachedInputTokens : null;
     row.outputTokens = usage.outputTokens;
     row.costNano = priced.nano;
     row.pricingVersion = priced.pricingVersion;
@@ -849,7 +855,7 @@ export function createExecutionCoordinator(
         capability: task.capability,
         callSequence: task.providerCalls,
         inputTokens: 0,
-        cachedInputTokens: 0,
+        cachedInputTokens: null,
         outputTokens: 0,
         durationMs: turn.activeMs ?? 0,
         costNano: 0,

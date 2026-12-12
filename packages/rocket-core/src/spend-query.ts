@@ -20,7 +20,8 @@ export interface SpendLedgerRow {
   readonly capability: string;
   readonly callSequence: number;
   readonly inputTokens: number;
-  readonly cachedInputTokens: number;
+  /** Null when the provider did not report a cached-input count. Zero is a report. */
+  readonly cachedInputTokens: number | null;
   readonly outputTokens: number;
   readonly durationMs: number;
   readonly costNano: number;
@@ -222,9 +223,10 @@ export function durableSpendSql(): string {
 }
 
 /**
- * Reported usage cost by provider and model. Settled commitment amounts are the
- * actual cost. Reservation rows are not included, so this is not the limit total.
- * The same model at two providers does not collapse.
+ * Mixes reserved and actual amounts: an outstanding or legacy settled commitment
+ * still holds the reservation, while a settled call that has a reservation row
+ * holds the actual cost. Reservation rows themselves are not included, so this
+ * is not the limit total. The same model at two providers does not collapse.
  */
 export function durableSpendByModelSql(): string {
   return `
@@ -250,7 +252,11 @@ export function durableSpendByModelSql(): string {
   `;
 }
 
-/** Reported usage cost by capability. Reservation rows are not included. */
+/**
+ * Same mix as the by-model query: outstanding and legacy settled rows contribute
+ * the reservation, and settled rows that have been replaced contribute the actual.
+ * Reservation rows are not included.
+ */
 export function durableSpendByCapabilitySql(): string {
   return `
     SELECT r.workflow_id AS capability,
