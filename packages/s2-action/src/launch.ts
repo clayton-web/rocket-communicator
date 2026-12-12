@@ -272,8 +272,11 @@ export async function launchScenario(
     options.onConfined?.({ innerPid, wrapperPid: child.pid ?? 0 });
     // inner.js has no SIGTERM handler. While it is inside spawnSync a handler
     // would not run anyway, so the grace SIGKILL is what ends the namespace.
-    // Cleanup of subordinate-owned files is done here, after the process is gone.
+    // The gate keeps accepting during that window unless bridge-stop is there
+    // before SIGTERM. Cleanup of subordinate-owned files is done here, after
+    // the process is gone.
     const onAbort = () => {
+      if (!deliverBridgeStop(runDir)) killGate(child, innerPid);
       abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
     };
     if (options.signal?.aborted) onAbort();
@@ -436,6 +439,82 @@ export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 
 /** How long a confined child may take to exit after SIGTERM before SIGKILL. */
 export const ABORT_GRACE_MS = 8_000;
+
+/** Same path gate.ts reads. Present means every later forward is refused. */
+function bridgeStopFile(runDir: string): string {
+  return path.join(runDir, 'bridge-stop');
+}
+
+/** Write the marker the gate already checks. True when the gate can see it. */
+function deliverBridgeStop(runDir: string): boolean {
+  const file = bridgeStopFile(runDir);
+  try {
+    writeFileSync(file, 'abort\n', { flag: 'wx', mode: 0o644 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+  }
+  return existsSync(file);
+}
+
+function descendantPids(root: number): number[] {
+  const found: number[] = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    found.push(current);
+    let listed = '';
+    try {
+      listed = execFileSync('ps', ['--ppid', String(current), '-o', 'pid='], { encoding: 'utf8' });
+    } catch {
+      continue;
+    }
+    for (const line of listed.split('\n')) {
+      const pid = Number(line.trim());
+      if (pid) pending.push(pid);
+    }
+  }
+  return found;
+}
+
+function processCommand(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function wrapperExited(holder: {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+}): boolean {
+  return holder.exitCode !== null || holder.signalCode !== null;
+}
+
+/**
+ * The stop file could not be written. Kill the gate so it cannot forward.
+ * After the wrapper has exited, do nothing: the pid may have been reused.
+ */
+function killGate(
+  holder: {
+    readonly exitCode: number | null;
+    readonly signalCode: NodeJS.Signals | null;
+  },
+  innerPid: number,
+): void {
+  if (wrapperExited(holder)) return;
+  let killed = false;
+  for (const pid of descendantPids(innerPid)) {
+    if (wrapperExited(holder)) return;
+    if (!processCommand(pid).includes('gate.js')) continue;
+    if (wrapperExited(holder)) return;
+    signalPid(pid, 'SIGKILL');
+    killed = true;
+  }
+  if (killed || wrapperExited(holder)) return;
+  signalPid(innerPid, 'SIGKILL');
+}
 
 /**
  * SIGTERM the inner process. util-linux unshare does not forward that signal.

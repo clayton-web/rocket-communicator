@@ -204,6 +204,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     }
     approved = true;
   }
+  if (runIsStopped()) {
+    logLive('refuse', 'stopped', request.target);
+    refuse(socket, 'stopped');
+    return;
+  }
   const bytes = buildLivePayload(request, request.target);
   const bridgeSock = path.join(runDir, 'private', 'bridge.sock');
   const ticketDir = path.join(runDir, 'bridge-tickets');
@@ -302,6 +307,17 @@ function refuse(socket: import('node:tls').TLSSocket, reason: string, done?: () 
   socket.end(bytes);
 }
 
+function waitForwardHold(): void {
+  const hold = path.join(runDir, 'forward-hold');
+  if (!existsSync(hold)) return;
+  writeFileSync(path.join(runDir, 'forward-holding'), '1');
+  const until = Date.now() + 3_000;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  while (existsSync(hold) && !runIsStopped() && Date.now() < until) {
+    Atomics.wait(nap, 0, 0, 5);
+  }
+}
+
 function forward(
   socket: import('node:tls').TLSSocket,
   payload: Buffer,
@@ -311,6 +327,12 @@ function forward(
   const upstream = connect(
     { path: sock, ca, servername: 'fixture', rejectUnauthorized: true },
     () => {
+      if (runIsStopped()) {
+        upstream.destroy();
+        log({ decision: 'refuse', reason: 'stopped' });
+        refuse(socket, 'stopped', onDone);
+        return;
+      }
       onSent();
       upstream.write(payload);
     },
@@ -402,6 +424,12 @@ const server = createServer(
           ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
           path: redactDiagnostic(request.target),
         });
+        waitForwardHold();
+        if (runIsStopped()) {
+          log({ decision: 'refuse', reason: 'stopped' });
+          refuse(socket, 'stopped', done);
+          return;
+        }
         forward(socket, payload, () => undefined, done);
         return;
       }
@@ -463,6 +491,12 @@ const server = createServer(
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed', done);
+        return;
+      }
+      waitForwardHold();
+      if (runIsStopped()) {
+        log({ decision: 'refuse', reason: 'stopped', ...material });
+        refuse(socket, 'stopped', done);
         return;
       }
       const payload = serializeRequest({
