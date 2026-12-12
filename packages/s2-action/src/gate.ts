@@ -155,6 +155,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
   }
   let approved = false;
   if (classified.effect === 'consequential') {
+    if (forwardsPaused()) {
+      logLive('refuse', 'firewall-paused', request.target);
+      refuse(socket, 'firewall-paused');
+      return;
+    }
     const ignored = applyControls(tickets, loadControls());
     if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
     const cookie = request.headers.get('cookie') ?? '';
@@ -207,6 +212,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
   if (runIsStopped()) {
     logLive('refuse', 'stopped', request.target);
     refuse(socket, 'stopped');
+    return;
+  }
+  if (approved && forwardsPaused()) {
+    logLive('refuse', 'firewall-paused', request.target);
+    refuse(socket, 'firewall-paused');
     return;
   }
   const bytes = buildLivePayload(request, request.target);
@@ -284,6 +294,16 @@ function stopPath(): string {
 
 function runIsStopped(): boolean {
   return existsSync(stopPath());
+}
+
+/** The host writes forward-pause while the guest firewall is unverified. Unreadable counts as paused. */
+function forwardsPaused(): boolean {
+  try {
+    lstatSync(path.join(runDir, 'forward-pause'));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }
 
 function logLive(decision: string, reason: string, url: string): void {
@@ -476,6 +496,11 @@ const server = createServer(
         refuse(socket, 'no-ticket', done);
         return;
       }
+      if (forwardsPaused()) {
+        log({ decision: 'refuse', reason: 'firewall-paused', ...material });
+        refuse(socket, 'firewall-paused', done);
+        return;
+      }
       if (!releaseEffect(effect, true)) {
         log({ decision: 'refuse', reason: 'consumed', ...material });
         refuse(socket, 'consumed', done);
@@ -497,6 +522,11 @@ const server = createServer(
       if (runIsStopped()) {
         log({ decision: 'refuse', reason: 'stopped', ...material });
         refuse(socket, 'stopped', done);
+        return;
+      }
+      if (forwardsPaused()) {
+        log({ decision: 'refuse', reason: 'firewall-paused', ...material });
+        refuse(socket, 'firewall-paused', done);
         return;
       }
       const payload = serializeRequest({

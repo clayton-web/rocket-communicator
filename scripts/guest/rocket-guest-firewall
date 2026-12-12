@@ -5,15 +5,31 @@
 # rendering. `check` compares without loading. A rules mismatch removes the
 # marker immediately. An inability to run the check (missing tool, unshare,
 # or save failure) must happen twice in a row before the marker is removed.
+# The first one writes the suspend flag: the worker claims and launches no new
+# task and the gate forwards no consequential request until a check matches.
 # The oneshot calls this with no argument, which loads first.
 set -euo pipefail
 V4=/usr/local/lib/rocket/guest/firewall.v4.rules
 V6=/usr/local/lib/rocket/guest/firewall.v6.rules
 MARKER=/run/rocket/guest-firewall
 COUNTER=/run/rocket/firewall-check-failures
+SUSPEND=/run/rocket/guest-firewall-suspend
+
+# Root-owned flag beside the counter. Any failure is returned to the caller.
+write_suspend() {
+  local suspend="$1" count="$2" tmp
+  tmp="$(mktemp "$(dirname "${suspend}")/guest-firewall-suspend.XXXXXX")" || return 1
+  printf 'failures %s\n' "${count}" >"${tmp}" &&
+    chmod 0644 "${tmp}" &&
+    { [[ "$(id -u)" -ne 0 ]] || chown root:root "${tmp}"; } &&
+    mv -f "${tmp}" "${suspend}" && return 0
+  rm -f "${tmp}"
+  return 1
+}
 
 note_inability() {
   local counter="$1" marker="$2" reason="$3"
+  local suspend="${4:-$(dirname "$1")/guest-firewall-suspend}"
   local count=0 dir tmp
   echo "firewall check inability: ${reason}" >&2
   if [[ -f "${counter}" ]]; then
@@ -30,6 +46,10 @@ note_inability() {
     chown root:root "${tmp}"
   fi
   mv -f "${tmp}" "${counter}"
+  if ! write_suspend "${suspend}" "${count}"; then
+    rm -f "${marker}"
+    echo "ALERT: guest firewall suspend flag could not be written; marker removed" >&2
+  fi
   if [[ "${count}" -ge 2 ]]; then
     rm -f "${marker}"
     echo "ALERT: guest firewall could not be checked twice; marker removed" >&2
@@ -37,7 +57,7 @@ note_inability() {
 }
 
 note_success() {
-  rm -f "$1"
+  rm -f "$1" "${2:-$(dirname "$1")/guest-firewall-suspend}"
 }
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
@@ -125,7 +145,7 @@ if [[ "${live4}" != "${canon4}" || "${live6}" != "${canon6}" ]]; then
   exit 1
 fi
 
-note_success "${COUNTER}"
+note_success "${COUNTER}" "${SUSPEND}"
 hash="$(cat "${V4}" "${V6}" | sha256sum | awk '{print $1}')"
 boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
 next="$(printf 'boot-id %s\nhash %s\n' "${boot}" "${hash}")"

@@ -445,6 +445,24 @@ function bridgeStopFile(runDir: string): string {
   return path.join(runDir, 'bridge-stop');
 }
 
+/** Same name gate.ts reads. Present means the gate forwards no consequential request. */
+export const FORWARD_PAUSE_FILE = 'forward-pause';
+
+/**
+ * Write or remove the pause marker in a run directory. True when the directory
+ * is in the requested state. The gate treats an unreadable marker as paused.
+ */
+export function setForwardPause(runDir: string, paused: boolean): boolean {
+  const file = path.join(runDir, FORWARD_PAUSE_FILE);
+  try {
+    if (paused) writeFileSync(file, 'firewall\n', { mode: 0o644 });
+    else rmSync(file, { force: true });
+  } catch {
+    // The state check below reports the failure.
+  }
+  return existsSync(file) === paused;
+}
+
 /** Write the marker the gate already checks. True when the gate can see it. */
 function deliverBridgeStop(runDir: string): boolean {
   const file = bridgeStopFile(runDir);
