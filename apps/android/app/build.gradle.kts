@@ -80,7 +80,7 @@ val robolectricAndroidAllJar = "android-all-instrumented-12-robolectric-7732740-
 val robolectricDependencyDir: String =
     File(
         System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.takeIf { it.isNotEmpty() }
-            ?: File(System.getProperty("user.home"), ".cache/robolectric").path,
+            ?: File(System.getProperty("user.home"), ".cache/robolectric").path
     ).absolutePath
 
 android {
@@ -156,7 +156,7 @@ android {
                     val jar = File(robolectricDependencyDir, robolectricAndroidAllJar)
                     if (!jar.isFile) {
                         throw org.gradle.api.GradleException(
-                            "SDK 31 Robolectric android-all is not a file at ${jar.absolutePath}",
+                            "SDK 31 Robolectric android-all is not a file at ${jar.absolutePath}"
                         )
                     }
                 }
