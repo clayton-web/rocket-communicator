@@ -1,0 +1,7 @@
+#!/bin/bash
+# Live worker. The unit supplies PATH and /etc/rocket/worker.env.
+# That env file holds the database URL and is not stored in this script.
+set -euo pipefail
+exec /usr/local/bin/node /usr/local/lib/rocket/execution-host/cli.js --live \
+  --worker-id "${ROCKET_WORKER_ID}" \
+  --organization-id "${ROCKET_ORGANIZATION_ID}"

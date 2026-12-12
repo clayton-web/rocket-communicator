@@ -90,6 +90,10 @@ describe('Debian guest build', () => {
     expect(guest).toContain('192.168.5.2');
     expect(guest).toContain('fe80::/10');
     expect(guest).toContain('Before=network-pre.target');
+    expect(guest).toContain('User=rocket');
+    expect(guest).toContain('RestartPreventExitStatus=77');
+    expect(guest).toContain('ExecStartPre=+/usr/local/sbin/rocket-guest-firewall check');
+    expect(guest).toContain('OnUnitInactiveSec=30');
     expect(guest).toContain('Wants=network-pre.target');
     expect(guest).toContain('-d 255.255.255.255 --dport 67');
     expect(guest).not.toContain('-p udp --dport 67 -j RETURN');

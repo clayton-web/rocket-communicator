@@ -1,0 +1,6 @@
+[Unit]
+Description=Compare the live guest firewall to the authoritative rules
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rocket-guest-firewall check

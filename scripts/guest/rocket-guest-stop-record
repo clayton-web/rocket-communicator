@@ -1,0 +1,14 @@
+#!/bin/bash
+# Record a durable stop when the worker exits because it was stopped.
+# Other exit statuses must not latch, so a fail-closed exit can still restart.
+set -euo pipefail
+if [[ "${EXIT_STATUS:-}" != "77" ]]; then
+  exit 0
+fi
+file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
+install -d -m 0755 "$(dirname "${file}")"
+printf 'stopped\n' >"${file}"
+if [[ "$(id -u)" -eq 0 ]]; then
+  chown root:root "${file}"
+fi
+chmod 0644 "${file}"

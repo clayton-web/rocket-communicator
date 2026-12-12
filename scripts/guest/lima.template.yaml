@@ -156,16 +156,13 @@ provision:
       # Load the authoritative ruleset and attest it. The worker does not run iptables.
       # The checked-in file is not iptables-save's canonical text. This renders that
       # file in a throwaway network namespace and compares the live save to that
-      # rendering. `check` compares without loading, so a later edit of the live
-      # table is visible. The oneshot calls this with no argument, which loads first.
+      # rendering. `check` compares without loading. It removes the marker only
+      # when that compare fails. The oneshot calls this with no argument, which loads first.
       set -euo pipefail
       V4=/usr/local/lib/rocket/firewall.v4.rules
       V6=/usr/local/lib/rocket/firewall.v6.rules
       MARKER=/run/rocket/guest-firewall
       mode="${1:-apply}"
-
-      # Drop any previous marker before loading. A failed run must not leave one behind.
-      rm -f "$MARKER"
 
       tool() {
         local name="$1" dir
@@ -197,6 +194,8 @@ provision:
       UNSHARE="$(tool unshare)"
 
       if [[ "$mode" == "apply" ]]; then
+        # A failed load must not leave the previous marker in place.
+        rm -f "$MARKER"
         "$IPT" <"$V4"
         "$IP6" <"$V6"
       elif [[ "$mode" != "check" ]]; then
@@ -209,17 +208,22 @@ provision:
       canon4="$(canonical_save "$IPT" "$SAVE4" "$V4" | normalize)"
       canon6="$(canonical_save "$IP6" "$SAVE6" "$V6" | normalize)"
       if [[ "$live4" != "$canon4" || "$live6" != "$canon6" ]]; then
+        rm -f "$MARKER"
         echo "live firewall rules differ from the canonical save" >&2
         diff -u <(printf '%s\n' "$canon4") <(printf '%s\n' "$live4") >&2 || true
         diff -u <(printf '%s\n' "$canon6") <(printf '%s\n' "$live6") >&2 || true
         exit 1
       fi
 
-      install -d -m 0755 /run/rocket
       hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
       boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
+      next="$(printf 'boot-id %s\nhash %s\n' "$boot" "$hash")"
+      if [[ "$mode" == "check" && -f "$MARKER" && "$(cat "$MARKER")" == "$next" ]]; then
+        exit 0
+      fi
+      install -d -m 0755 /run/rocket
       tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
-      printf 'boot-id %s\nhash %s\n' "$boot" "$hash" >"$tmp"
+      printf '%s' "$next" >"$tmp"
       chown root:root "$tmp"
       chmod 0444 "$tmp"
       mv -f "$tmp" "$MARKER"
@@ -247,6 +251,100 @@ provision:
           /etc/systemd/system/sysinit.target.wants/rocket-guest-firewall.service
         ln -sfn /etc/systemd/system/rocket-guest-firewall.service \
           /etc/systemd/system/multi-user.target.wants/rocket-guest-firewall.service
+
+        install -d -m 0755 /usr/local/bin /etc/systemd/system/timers.target.wants
+        cat > /usr/local/sbin/rocket-guest-stop-condition <<'STOP_CONDITION'
+      #!/bin/bash
+      # Exit 0 when the worker may start. A latched stop refuses the start.
+      set -euo pipefail
+      file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
+      if [[ -e "${file}" ]]; then
+        echo "org stop is latched" >&2
+        exit 1
+      fi
+      STOP_CONDITION
+        chmod 0755 /usr/local/sbin/rocket-guest-stop-condition
+        cat > /usr/local/sbin/rocket-guest-stop-record <<'STOP_RECORD'
+      #!/bin/bash
+      # Record a durable stop when the worker exits because it was stopped.
+      # Other exit statuses must not latch, so a fail-closed exit can still restart.
+      set -euo pipefail
+      if [[ "${EXIT_STATUS:-}" != "77" ]]; then
+        exit 0
+      fi
+      file="${ROCKET_ORG_STOP_FILE:-/var/lib/rocket/org-stop}"
+      install -d -m 0755 "$(dirname "${file}")"
+      printf 'stopped\n' >"${file}"
+      if [[ "$(id -u)" -eq 0 ]]; then
+        chown root:root "${file}"
+      fi
+      chmod 0644 "${file}"
+      STOP_RECORD
+        chmod 0755 /usr/local/sbin/rocket-guest-stop-record
+        cat > /usr/local/bin/rocket-guest-worker <<'WORKER_BIN'
+      #!/bin/bash
+      # Live worker. The unit supplies PATH and /etc/rocket/worker.env.
+      # That env file holds the database URL and is not stored in this script.
+      set -euo pipefail
+      exec /usr/local/bin/node /usr/local/lib/rocket/execution-host/cli.js --live \
+        --worker-id "${ROCKET_WORKER_ID}" \
+        --organization-id "${ROCKET_ORGANIZATION_ID}"
+      WORKER_BIN
+        chmod 0755 /usr/local/bin/rocket-guest-worker
+        cat > /etc/systemd/system/rocket-guest-worker.service <<'WORKER_UNIT'
+      [Unit]
+      Description=Rocket guest execution worker
+      Requires=rocket-guest-firewall.service
+      After=rocket-guest-firewall.service
+      StartLimitIntervalSec=300
+      StartLimitBurst=5
+
+      [Service]
+      Type=simple
+      User=rocket
+      Group=rocket
+      Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      EnvironmentFile=/etc/rocket/worker.env
+      ExecCondition=/usr/local/sbin/rocket-guest-stop-condition
+      ExecStartPre=+/usr/local/sbin/rocket-guest-firewall check
+      ExecStart=/usr/local/bin/rocket-guest-worker
+      ExecStopPost=+/usr/local/sbin/rocket-guest-stop-record
+      Restart=on-failure
+      RestartSec=15
+      RestartPreventExitStatus=77
+      KillMode=control-group
+      TimeoutStopSec=30
+
+      [Install]
+      WantedBy=multi-user.target
+      WORKER_UNIT
+        chmod 0644 /etc/systemd/system/rocket-guest-worker.service
+        cat > /etc/systemd/system/rocket-guest-firewall-check.service <<'CHECK_UNIT'
+      [Unit]
+      Description=Compare the live guest firewall to the authoritative rules
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/rocket-guest-firewall check
+      CHECK_UNIT
+        chmod 0644 /etc/systemd/system/rocket-guest-firewall-check.service
+        cat > /etc/systemd/system/rocket-guest-firewall-check.timer <<'CHECK_TIMER'
+      [Unit]
+      Description=Re-check the guest firewall about every 30 seconds
+
+      [Timer]
+      OnBootSec=30
+      OnUnitInactiveSec=30
+      AccuracySec=1s
+
+      [Install]
+      WantedBy=timers.target
+      CHECK_TIMER
+        chmod 0644 /etc/systemd/system/rocket-guest-firewall-check.timer
+        ln -sfn /etc/systemd/system/rocket-guest-worker.service \
+          /etc/systemd/system/multi-user.target.wants/rocket-guest-worker.service
+        ln -sfn /etc/systemd/system/rocket-guest-firewall-check.timer \
+          /etc/systemd/system/timers.target.wants/rocket-guest-firewall-check.timer
       }
 
       install_firewall_files

@@ -443,7 +443,7 @@ WHERE worker_id = '<worker-id>'
 
 Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
 
-4. Start the worker.
+4. Start the worker. Also remove `/var/lib/rocket/org-stop` as root when that file is present. The guest unit will not start while it exists.
 
 ### Multiple execution hosts
 
