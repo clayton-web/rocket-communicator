@@ -13,7 +13,7 @@ import { takeDatabaseUrl } from './env.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
-import { verifyInstalledGuestFirewall } from './guest-firewall.js';
+import { guestFirewallSuspended, verifyInstalledGuestFirewall } from './guest-firewall.js';
 import { runOnDatabase } from './session.js';
 import type { HostReport } from './worker.js';
 
@@ -145,6 +145,7 @@ export async function runHost(
       once: args.once,
       signal: stop.signal,
       guestFirewall: verifyInstalledGuestFirewall,
+      claimsSuspended: () => guestFirewallSuspended(),
     });
   } finally {
     await prisma.$disconnect();

@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createExecutionCoordinator, SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { describe, expect, it } from 'vitest';
 import { createWakeLock } from '../src/caffeinate.js';
 import {
+  guestFirewallSuspended,
   readAuthoritativeRuleset,
   rulesetHash,
   validateGuestFirewallAttestation,
@@ -165,5 +166,96 @@ describe('worker firewall gate', () => {
       now: () => 0,
     });
     await expect(omitted.tick()).rejects.toThrow('guest_firewall_unverified');
+  });
+});
+
+describe('first-failure suspension', () => {
+  it('reads the root flag and fails closed when it cannot be read', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'rocket-suspend-'));
+    const flag = path.join(dir, 'guest-firewall-suspend');
+    expect(guestFirewallSuspended(flag)).toBe(false);
+    writeFileSync(flag, 'failures 1\n');
+    expect(guestFirewallSuspended(flag)).toBe(true);
+    // ENOTDIR: the path cannot be checked, so it counts as suspended.
+    expect(guestFirewallSuspended(path.join(flag, 'inner'))).toBe(true);
+  });
+
+  it('does not claim while suspended or when the flag check throws, and claims after it clears', async () => {
+    let suspended: boolean | 'throw' = true;
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-fw-'));
+    const queue = createMemoryQueue();
+    let claims = 0;
+    const claim = queue.claim.bind(queue);
+    queue.claim = async (input) => {
+      claims += 1;
+      return claim(input);
+    };
+    const running = createExecutionHost({
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      guestFirewall: async () => 'present',
+      claimsSuspended: () => {
+        if (suspended === 'throw') throw new Error('EACCES');
+        return suspended;
+      },
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 0,
+    });
+    await running.tick();
+    expect(claims).toBe(0);
+    suspended = 'throw';
+    await running.tick();
+    expect(claims).toBe(0);
+    expect(running.report().halted).toBe(false);
+    suspended = false;
+    await running.tick();
+    expect(claims).toBe(1);
+  });
+
+  it('pauses the gate of every in-flight scenario and aborts one it cannot tell', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-pause-'));
+    const runA = mkdtempSync(path.join(tmpdir(), 'rocket-run-'));
+    const missing = path.join(runA, 'gone', 'run');
+    const releases: Array<() => void> = [];
+    const signals = new Map<string, AbortSignal>();
+    const launcher = createSlotLauncher({
+      root,
+      launch: (scenario, options) => {
+        options.onRunDir?.(scenario === 'a' ? runA : missing);
+        if (options.signal) signals.set(scenario, options.signal);
+        return new Promise((resolve) => {
+          releases.push(() => resolve({ ok: true, effects: 0 }));
+        });
+      },
+    });
+    const request = (taskId: string, scenario: string) => ({
+      taskId,
+      slotIndex: 0,
+      profileDir: path.join(root, taskId),
+      runDir: path.join(root, taskId, 'run'),
+      uidStart: 100000,
+      uidCount: 16,
+      scenario,
+    });
+    const first = launcher.launch(request('task-a', 'a'));
+    const pause = path.join(runA, 'forward-pause');
+    expect(existsSync(pause)).toBe(false);
+    launcher.pauseForwards?.(true);
+    expect(existsSync(pause)).toBe(true);
+    expect(signals.get('a')?.aborted).toBe(false);
+    const second = launcher.launch(request('task-b', 'b'));
+    expect(signals.get('b')?.aborted).toBe(true);
+    launcher.pauseForwards?.(false);
+    expect(existsSync(pause)).toBe(false);
+    for (const release of releases) release();
+    await Promise.all([first, second]);
   });
 });

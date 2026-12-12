@@ -835,6 +835,56 @@ describe('execution host worker', () => {
   });
 });
 
+describe('guest firewall first-failure suspension', () => {
+  it('lets an in-flight task continue but claims and launches nothing new until the flag clears', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-host-'));
+    const queue = createMemoryQueue();
+    const base = createSlotLauncher({ root });
+    const pauses: boolean[] = [];
+    let suspended = false;
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      claimsSuspended: () => suspended,
+      coordinator: createExecutionCoordinator({
+        slots: 2,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: {
+        ...base,
+        pauseForwards: (paused: boolean) => {
+          pauses.push(paused);
+        },
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 0,
+    });
+    await enqueue(queue, { taskId: 'first', turns: [turn('a'), turn('b'), turn('c'), turn('d')] });
+    await host.tick();
+    expect(base.calls.map((call) => call.taskId)).toEqual(['first']);
+    const stepsBefore = host.report().tasks.find((task) => task.id === 'first');
+    suspended = true;
+    await enqueue(queue, { taskId: 'second', turns: [turn('e'), turn('f')] });
+    await host.tick();
+    await host.tick();
+    const during = host.report();
+    expect(during.halted).toBe(false);
+    expect(during.tasks.map((task) => task.id)).toEqual(['first']);
+    expect(during.tasks[0]).not.toEqual(stepsBefore);
+    expect(base.calls).toHaveLength(1);
+    expect(pauses).toContain(true);
+    suspended = false;
+    await host.tick();
+    expect(pauses.at(-1)).toBe(false);
+    expect(host.report().tasks.map((task) => task.id)).toContain('second');
+    expect(base.calls.map((call) => call.taskId)).toContain('second');
+  });
+});
+
 describe('queue claim', () => {
   it('gives concurrent claimers different rows and reclaims only an unstarted lease', async () => {
     expect(CLAIM_TASKS_SQL).toContain('FOR UPDATE SKIP LOCKED');

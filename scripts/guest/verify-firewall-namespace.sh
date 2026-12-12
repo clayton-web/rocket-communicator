@@ -1,7 +1,8 @@
 #!/bin/bash
 # Root CI test. Load the checked-in rules inside a throwaway network namespace,
 # run the verifier, and require the marker. A check of those same rules must
-# leave the marker in place. Each tamper must fail closed and remove it.
+# leave the marker in place. Each tamper must fail closed and remove it at
+# once, without counting it as an inability or waiting for a second failure.
 set -euo pipefail
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "firewall namespace test must run as root" >&2
@@ -20,6 +21,8 @@ install -m 0755 "$here/rocket-guest-firewall" /usr/local/sbin/rocket-guest-firew
 unshare --net /bin/bash -s <<'EOF'
 set -euo pipefail
 marker=/run/rocket/guest-firewall
+counter=/run/rocket/firewall-check-failures
+suspend=/run/rocket/guest-firewall-suspend
 apply() {
   /usr/local/sbin/rocket-guest-firewall
   if [[ ! -f "$marker" ]]; then
@@ -37,6 +40,10 @@ expect_removed() {
     echo "tamper ${name} left the marker" >&2
     exit 1
   fi
+  if [[ -e "$counter" ]]; then
+    echo "tamper ${name} was counted as an inability" >&2
+    exit 1
+  fi
   echo "tamper ${name} failed closed; marker removed"
   apply
 }
@@ -52,6 +59,15 @@ if [[ "$(stat -c '%i' "$marker")" != "$inode" || "$(cat "$marker")" != "$text" ]
   exit 1
 fi
 echo "check left the marker in place"
+
+printf '1\n' >"$counter"
+printf 'failures 1\n' >"$suspend"
+/usr/local/sbin/rocket-guest-firewall check
+if [[ -e "$counter" || -e "$suspend" ]]; then
+  echo "a matching check left the counter or the suspend flag" >&2
+  exit 1
+fi
+echo "a matching check cleared the counter and the suspend flag"
 
 iptables -D OUTPUT -j ROCKET_GUEST
 iptables -F ROCKET_GUEST
