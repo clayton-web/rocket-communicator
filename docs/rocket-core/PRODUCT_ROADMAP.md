@@ -104,16 +104,19 @@ Strategic direction. It authorizes nothing and does not change the current seque
 - No separate intelligence, memory or learning system per platform: reuse the existing Rocket Core architecture and capability infrastructure. No separate development work packages, additional audits or premature integrations.
 - This direction authorizes no credential placement, authenticated access, credit inquiry, additional expenditure, external communications or consequential actions.
 
-**Step 6 public browsing targets and source preferences (Director t172u, Dec 12, 2026, 12:27 PM PT).**
+**Step 6 public browsing targets and source preferences (Director t172u, Dec 12, 2026, 12:27 PM PT; revised by Director t173u, 12:31 PM PT).**
 
-- Final Step 6 public browsing targets: statcan.gc.ca, craigslist.org, www2.gov.bc.ca, coquitlam.ca, theweathernetwork.com and wikipedia.org. If The Weather Network cannot be reached through permitted execution methods, use Environment Canada (weather.gc.ca) as the weather fallback. REALTOR.ca remains blocked.
+- Final Step 6 public browsing targets: statcan.gc.ca, cmhc-schl.gc.ca, www2.gov.bc.ca, coquitlam.ca, theweathernetwork.com and wikipedia.org. If The Weather Network cannot be reached through permitted execution methods, use Environment Canada (weather.gc.ca) as the weather fallback. REALTOR.ca remains blocked.
 - Source preferences, kept as reusable operational knowledge within the existing knowledge architecture and not hardcoded exclusive dependencies:
-  - MLS Paragon is preferred for listing and sales data. Rocket Core progressively develops its own analytics and reporting from authorized Paragon data rather than depending on existing consolidated reports.
+  - Craigslist and MLS Paragon are both essential for identifying currently available rental listings and matching properties against client requirements.
+  - Craigslist is specifically for live rental listing discovery, not general rental market research.
+  - MLS Paragon is preferred for residential sales, historical listing data, comparable properties and professional rental listing searches. Rocket Core progressively develops its own analytics and reporting from authorized Paragon data rather than depending on existing consolidated reports.
+  - CMHC is for broader rental market statistics and housing research. It is not a replacement for Craigslist or Paragon.
   - Statistics Canada for demographic and population research.
-  - Craigslist for rental listing research.
   - Provincial government sites for regulatory research.
   - Municipal sites for local regulations and development information. Coquitlam is the initial municipal test target, expanding to other municipalities naturally through use.
-- No additional development scope or change to activation priorities.
+  - Craigslist is retained as an important early operational integration objective. Compliant access methods, such as permitted alerts, email processing and user-assisted execution, are identified when development reaches the rental matching workflow. The existing automated-browsing restriction (prohibited-sources.ts, OTD-09) remains in force pending an acceptable access method.
+- No additional development scope, no separate workstream, no delay to initial Android readiness, and no change to activation priorities.
 
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
 
