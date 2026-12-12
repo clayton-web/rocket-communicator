@@ -397,8 +397,6 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   function abortTerminalInFlight(): void {
     for (const task of coordinator.tasks()) {
       if (!inflight.has(task.id) || !TERMINAL.has(task.status)) continue;
-      // A completed task's scenario is not aborted: that failure was recorded as launch_failed.
-      if (task.status === 'completed') continue;
       options.launcher.abort?.(task.id);
     }
   }
@@ -450,7 +448,21 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       remember(row.taskId, gate !== 'clear' ? 'org_stop' : 'planner_disabled');
       return;
     }
-    const outcome = await options.livePlanner.answer({ objective: step6Objective(row) });
+    const stop = new AbortController();
+    const watch = setInterval(() => {
+      void readLatch().then((next) => {
+        if (next !== 'clear') stop.abort();
+      });
+    }, 50);
+    let outcome: Step6Outcome;
+    try {
+      outcome = await options.livePlanner.answer({
+        objective: step6Objective(row),
+        signal: stop.signal,
+      });
+    } finally {
+      clearInterval(watch);
+    }
     step6.push({ taskId: row.taskId, outcome });
     if (outcome.kind === 'stopped') {
       halted = true;

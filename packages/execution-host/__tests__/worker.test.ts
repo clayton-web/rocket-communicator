@@ -1309,7 +1309,7 @@ describe('host loop', () => {
     expect(await queue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'cancelled' });
   });
 
-  it('does not abort or relabel a task that has already completed', async () => {
+  it('aborts a completed task scenario and does not relabel the outcome', async () => {
     let aborted = false;
     let release: (result: { ok: boolean; effects: number }) => void = () => undefined;
     const gate = new Promise<{ ok: boolean; effects: number }>((resolve) => {
@@ -1340,7 +1340,7 @@ describe('host loop', () => {
     await enqueue(queue, { taskId: 'done', turns: [turn('only')] });
     await host.tick();
     expect(host.report().tasks[0]).toMatchObject({ status: 'completed', stopReason: null });
-    expect(aborted).toBe(false);
+    expect(aborted).toBe(true);
     release({ ok: false, effects: 0 });
     await gate;
     expect(host.report().reasons.done).toBeUndefined();
