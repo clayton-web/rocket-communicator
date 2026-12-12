@@ -7,7 +7,7 @@ import {
   withinSpendLimits,
 } from '@aicaa/rocket-core';
 
-import type { DbClient } from '../client/create-prisma-client.js';
+import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
 import { domainConflict, notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
 import { preserveConsequentialOutcomeInTransaction } from './s2-history.js';
@@ -103,11 +103,22 @@ export async function reserveCoreSpend(
         where: { executionId: input.executionId, callSequence: input.callSequence },
       });
       if (existing) {
+        const reservation =
+          existing.callSequence === null
+            ? null
+            : await tx.coreUsageRecord.findFirst({
+                where: {
+                  organizationId: input.organizationId,
+                  executionId: input.executionId,
+                  kind: 'reservation',
+                  quantity: existing.callSequence,
+                },
+              });
         return {
           outcome: 'existing' as const,
           id: existing.id,
           state: existing.commitmentState,
-          amount: existing.costAmount,
+          amount: reservation?.costAmount ?? existing.costAmount,
         };
       }
       if (input.reservationUsd === null || !Number.isFinite(input.reservationUsd)) {
@@ -167,18 +178,211 @@ export async function reserveCoreSpend(
   }
 }
 
+export interface CoreSpendUsage {
+  inputTokens: number;
+  outputTokens: number;
+  calculatedUsd: number;
+  pricingVersion: string;
+  /** provider: tokens came from the provider. estimated: a local bound, not a provider report. */
+  source: 'provider' | 'estimated';
+  /**
+   * Cached subset of inputTokens. Omit or null when the provider did not report it.
+   * Zero is a report. It is not the same as an absent field.
+   */
+  cachedInputTokens?: number | null;
+  /**
+   * Money the provider response itself included. Omit or null when it did not.
+   * Never copied from calculatedUsd.
+   */
+  providerReportedUsd?: number | null;
+}
+
 export interface SettleCoreSpendInput {
   organizationId: string;
   executionId: string;
   callSequence: number;
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-    calculatedUsd: number;
-    pricingVersion: string;
-    /** provider: the model reported these tokens. estimated: a local bound, not a provider report. */
-    source: 'provider' | 'estimated';
-  } | null;
+  usage: CoreSpendUsage | null;
+}
+
+interface CommitmentRow {
+  id: string;
+  executionId: string;
+  organizationId: string;
+  callSequence: number | null;
+  costAmount: number | null;
+  pricingVersion: string | null;
+  recordedAt: Date;
+  commitmentState: string | null;
+}
+
+function usageRowId(executionId: string, callSequence: number, kind: string): string {
+  return createHash('sha256')
+    .update(`${kind}:${executionId}:${callSequence}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+/** Id the previous host reconcile used for one calculated_cost row. */
+function legacyCalculatedCostId(executionId: string, callSequence: number): string {
+  return createHash('sha256')
+    .update(`ro:${executionId}:${callSequence}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function finiteNonNegative(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function costMeasurementClass(source: CoreSpendUsage['source']): 'calculated' | 'estimated' {
+  return source === 'provider' ? 'calculated' : 'estimated';
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (
+    current !== undefined &&
+    current !== null &&
+    typeof current === 'object' &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if ('code' in current && current.code === 'P2002') return true;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
+}
+
+/** The stored commitment amount is still the reservation, so it can be split off. */
+function reservationAmount(row: CommitmentRow): number | null {
+  if (row.callSequence === null || !finiteNonNegative(row.costAmount)) return null;
+  return row.costAmount;
+}
+
+async function writeReservation(
+  tx: DbTransaction,
+  row: CommitmentRow,
+  amount: number,
+  commitmentState: 'settled' | 'uncertain',
+): Promise<void> {
+  await tx.coreUsageRecord.create({
+    data: {
+      id: usageRowId(row.executionId, row.callSequence ?? 0, 'reservation'),
+      executionId: row.executionId,
+      organizationId: row.organizationId,
+      kind: 'reservation',
+      quantity: row.callSequence,
+      unit: 'usd',
+      costAmount: amount,
+      currency: 'USD',
+      pricingVersion: row.pricingVersion,
+      measurementClass: 'estimated',
+      commitmentState,
+      recordedAt: row.recordedAt,
+    },
+  });
+}
+
+async function writeMeasurement(
+  tx: DbTransaction,
+  row: CommitmentRow,
+  kind: string,
+  quantity: number | null,
+  unit: string,
+  costAmount: number | null,
+  currency: string | null,
+  measurementClass: 'provider_reported' | 'calculated' | 'estimated',
+  pricingVersion: string,
+): Promise<void> {
+  if (row.callSequence === null) return;
+  await tx.coreUsageRecord.create({
+    data: {
+      id: usageRowId(row.executionId, row.callSequence, kind),
+      executionId: row.executionId,
+      organizationId: row.organizationId,
+      kind,
+      quantity,
+      unit,
+      costAmount,
+      currency,
+      pricingVersion,
+      measurementClass,
+      commitmentState: null,
+      callSequence: null,
+    },
+  });
+}
+
+/** Token rows, and a provider cost only when the response included one. */
+async function writeReportedUsage(
+  tx: DbTransaction,
+  row: CommitmentRow,
+  usage: CoreSpendUsage,
+): Promise<void> {
+  const tokenClass = usage.source === 'provider' ? 'provider_reported' : 'estimated';
+  await writeMeasurement(
+    tx,
+    row,
+    'input_tokens',
+    usage.inputTokens,
+    'token',
+    null,
+    null,
+    tokenClass,
+    usage.pricingVersion,
+  );
+  await writeMeasurement(
+    tx,
+    row,
+    'output_tokens',
+    usage.outputTokens,
+    'token',
+    null,
+    null,
+    tokenClass,
+    usage.pricingVersion,
+  );
+  if (finiteNonNegative(usage.cachedInputTokens)) {
+    await writeMeasurement(
+      tx,
+      row,
+      'cached_input_tokens',
+      usage.cachedInputTokens,
+      'token',
+      null,
+      null,
+      tokenClass,
+      usage.pricingVersion,
+    );
+    const uncached = usage.inputTokens - usage.cachedInputTokens;
+    if (finiteNonNegative(uncached)) {
+      await writeMeasurement(
+        tx,
+        row,
+        'uncached_input_tokens',
+        uncached,
+        'token',
+        null,
+        null,
+        tokenClass,
+        usage.pricingVersion,
+      );
+    }
+  }
+  if (finiteNonNegative(usage.providerReportedUsd)) {
+    await writeMeasurement(
+      tx,
+      row,
+      'provider_reported_cost',
+      null,
+      'usd',
+      usage.providerReportedUsd,
+      'USD',
+      'provider_reported',
+      usage.pricingVersion,
+    );
+  }
 }
 
 /** Missing usage becomes uncertain and keeps the reservation. A second settle does not add cost. */
@@ -189,6 +393,7 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
         organizationId: input.organizationId,
         executionId: input.executionId,
         callSequence: input.callSequence,
+        kind: 'ai_cost_commitment',
       },
     });
     if (!row) throw notFound('Core spend commitment was not found in this organization.');
@@ -207,70 +412,89 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
       const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
       return { row: updated ?? row, transitioned: true as const };
     }
+    const reserved = reservationAmount(row);
     const claimed = await tx.coreUsageRecord.updateMany({
       where: { id: row.id, commitmentState: 'outstanding' },
       data: {
         commitmentState: 'settled',
-        measurementClass: 'estimated',
         pricingVersion: input.usage.pricingVersion,
         currency: 'USD',
+        ...(reserved === null
+          ? {}
+          : {
+              costAmount: input.usage.calculatedUsd,
+              measurementClass: costMeasurementClass(input.usage.source),
+            }),
       },
     });
     if (claimed.count !== 1) {
       const current = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
       return { row: current ?? row, transitioned: false as const };
     }
-    const tokenClass = input.usage.source === 'provider' ? 'provider_reported' : 'estimated';
-    await tx.coreUsageRecord.create({
-      data: {
-        id: newId('cu'),
-        executionId: input.executionId,
-        organizationId: input.organizationId,
-        kind: 'calculated_cost',
-        quantity: null,
-        unit: 'usd',
-        costAmount: input.usage.calculatedUsd,
-        currency: 'USD',
-        pricingVersion: input.usage.pricingVersion,
-        measurementClass: 'calculated',
-        commitmentState: null,
-        callSequence: null,
-        callClass: null,
-      },
-    });
-    await tx.coreUsageRecord.create({
-      data: {
-        id: newId('cu'),
-        executionId: input.executionId,
-        organizationId: input.organizationId,
-        kind: 'input_tokens',
-        quantity: input.usage.inputTokens,
-        unit: 'token',
-        costAmount: null,
-        currency: null,
-        pricingVersion: input.usage.pricingVersion,
-        measurementClass: tokenClass,
-        commitmentState: null,
-      },
-    });
-    await tx.coreUsageRecord.create({
-      data: {
-        id: newId('cu'),
-        executionId: input.executionId,
-        organizationId: input.organizationId,
-        kind: 'output_tokens',
-        quantity: input.usage.outputTokens,
-        unit: 'token',
-        costAmount: null,
-        currency: null,
-        pricingVersion: input.usage.pricingVersion,
-        measurementClass: tokenClass,
-        commitmentState: null,
-      },
-    });
+    if (reserved !== null) {
+      await writeReservation(tx, row, reserved, 'settled');
+    }
+    await writeReportedUsage(tx, row, input.usage);
     const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
     return { row: updated ?? row, transitioned: true as const };
   });
+}
+
+/**
+ * Records actual usage for one call whose commitment is already uncertain.
+ * The reservation stays on its own row. A replay of the same call does not add rows.
+ */
+export async function recordReconciledSpend(
+  db: DbClient,
+  input: {
+    organizationId: string;
+    executionId: string;
+    callSequence: number;
+    usage: CoreSpendUsage;
+  },
+) {
+  try {
+    return await db.$transaction(async (tx) => {
+      const reservationId = usageRowId(input.executionId, input.callSequence, 'reservation');
+      const existing = await tx.coreUsageRecord.findFirst({ where: { id: reservationId } });
+      if (existing) return { recorded: false as const };
+      const legacy = await tx.coreUsageRecord.findFirst({
+        where: {
+          id: legacyCalculatedCostId(input.executionId, input.callSequence),
+          kind: 'calculated_cost',
+        },
+      });
+      if (legacy) return { recorded: false as const };
+      const row = await tx.coreUsageRecord.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          executionId: input.executionId,
+          callSequence: input.callSequence,
+          kind: 'ai_cost_commitment',
+        },
+      });
+      if (!row || row.commitmentState !== 'uncertain') return { recorded: false as const };
+      const reserved = reservationAmount(row);
+      if (reserved !== null) {
+        const claimed = await tx.coreUsageRecord.updateMany({
+          where: { id: row.id, commitmentState: 'uncertain' },
+          data: {
+            costAmount: input.usage.calculatedUsd,
+            measurementClass: costMeasurementClass(input.usage.source),
+            pricingVersion: input.usage.pricingVersion,
+            currency: 'USD',
+          },
+        });
+        if (claimed.count !== 1) return { recorded: false as const };
+        await writeReservation(tx, row, reserved, 'uncertain');
+      }
+      await writeReportedUsage(tx, row, input.usage);
+      return { recorded: true as const };
+    });
+  } catch (error) {
+    if (isUniqueConflict(error)) return { recorded: false as const };
+    throw error;
+  }
 }
 
 /** A reservation is released only when the provider call was not sent. */
@@ -506,25 +730,61 @@ export async function findLatestCoreApproval(
 export async function summarizeCoreSpend(db: CoreDb, organizationId: string, executionId: string) {
   const rows = await db.coreUsageRecord.findMany({
     where: { organizationId, executionId },
-    select: { kind: true, commitmentState: true, costAmount: true, measurementClass: true },
+    select: {
+      kind: true,
+      commitmentState: true,
+      costAmount: true,
+      measurementClass: true,
+      quantity: true,
+      callSequence: true,
+    },
   });
+  const reservedCalls = new Set<number>();
+  for (const row of rows) {
+    if (row.kind === 'reservation' && row.quantity !== null) reservedCalls.add(row.quantity);
+  }
   let committed = 0;
   let calculated = 0;
+  let sawCalculated = false;
+  let sawEstimatedActual = false;
   for (const row of rows) {
+    if (row.kind === 'reservation') {
+      committed += row.costAmount ?? 0;
+      continue;
+    }
     if (row.kind === 'ai_cost_commitment') {
-      if (
+      const counted =
         row.commitmentState === 'outstanding' ||
         row.commitmentState === 'uncertain' ||
-        row.commitmentState === 'settled'
+        row.commitmentState === 'settled';
+      const linked = row.callSequence !== null && reservedCalls.has(row.callSequence);
+      if (counted && !linked) committed += row.costAmount ?? 0;
+      if (
+        linked &&
+        row.costAmount !== null &&
+        (row.commitmentState === 'settled' || row.commitmentState === 'uncertain')
       ) {
-        committed += row.costAmount ?? 0;
+        calculated += row.costAmount;
+        if (row.measurementClass === 'calculated') sawCalculated = true;
+        else if (row.measurementClass === 'estimated') sawEstimatedActual = true;
       }
-    } else if (row.measurementClass === 'calculated') {
+      continue;
+    }
+    // Legacy calculated_cost is the actual only while this execution has no reservation row.
+    if (
+      row.kind === 'calculated_cost' &&
+      row.measurementClass === 'calculated' &&
+      reservedCalls.size === 0
+    ) {
       calculated += row.costAmount ?? 0;
+      sawCalculated = true;
     }
   }
-  const measurementClass =
-    calculated > 0 ? 'calculated' : committed > 0 ? 'estimated' : 'unavailable';
+  const measurementClass = sawCalculated
+    ? 'calculated'
+    : sawEstimatedActual || committed > 0
+      ? 'estimated'
+      : 'unavailable';
   return { committed, calculated, measurementClass };
 }
 
