@@ -134,6 +134,7 @@ describe('durable execution host', () => {
     let now = 0;
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-durable-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wstop${stamp}`,
@@ -192,6 +193,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-kill-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wkill${stamp}`,
@@ -267,6 +269,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-loss-'));
     await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue: createMemoryQueue(),
       workerId,
@@ -421,6 +424,7 @@ describe('durable execution host', () => {
     });
     const workerId = `wctl${stamp}`;
     const first = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -557,6 +561,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-stale-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -678,6 +683,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-apr-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wapr${stamp}`,
@@ -789,6 +795,7 @@ describe('durable execution host', () => {
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-'));
       const target = `https://10.88.1.1:8443/${reason}-${stamp}`;
       await runOnDatabase(db.prisma, {
+        guestFirewall: async () => 'present',
         organizationId: org,
         queue,
         workerId: workerA,
@@ -835,6 +842,7 @@ describe('durable execution host', () => {
       });
       for (const workerId of [workerA, workerB]) {
         const restarted = await runOnDatabase(db.prisma, {
+          guestFirewall: async () => 'present',
           organizationId: org,
           queue,
           workerId,
@@ -861,6 +869,7 @@ describe('durable execution host', () => {
         org,
       );
       const resumed = await runOnDatabase(db.prisma, {
+        guestFirewall: async () => 'present',
         organizationId: org,
         queue,
         workerId: workerB,
@@ -923,6 +932,7 @@ describe('durable execution host', () => {
     });
     const workerA = `wca${stamp}`;
     const first = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: workerA,
@@ -979,6 +989,7 @@ describe('durable execution host', () => {
       org,
     );
     const resumed = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wcb${stamp}`,
@@ -1041,6 +1052,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-lease-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wnext${stamp}`,
@@ -1071,6 +1083,7 @@ describe('durable execution host', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-both-'));
     const target = `https://10.88.1.1:8443/both-${stamp}`;
     await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1109,6 +1122,7 @@ describe('durable execution host', () => {
       nowMs: 2,
     });
     const refused = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1126,6 +1140,7 @@ describe('durable execution host', () => {
       workerId,
     );
     const resumed = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1209,6 +1224,7 @@ describe('durable execution host', () => {
       },
     });
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wext${stamp}`,
