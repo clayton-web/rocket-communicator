@@ -69,7 +69,7 @@ export function createSlotLauncher(input: {
           });
           return { ok: result.ok, effects: result.effects };
         } finally {
-          running.delete(request.taskId);
+          if (running.get(request.taskId) === controller) running.delete(request.taskId);
         }
       }
       return { ok: true, effects: 0 };

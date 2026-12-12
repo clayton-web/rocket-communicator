@@ -276,7 +276,7 @@ export async function launchScenario(
     // before SIGTERM. Cleanup of subordinate-owned files is done here, after
     // the process is gone.
     const onAbort = () => {
-      if (!deliverBridgeStop(runDir)) killGate(innerPid);
+      if (!deliverBridgeStop(runDir)) killGate(child, innerPid);
       abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
     };
     if (options.signal?.aborted) onAbort();
@@ -485,15 +485,35 @@ function processCommand(pid: number): string {
   }
 }
 
-/** The stop file could not be written. Kill the gate so it cannot forward. */
-function killGate(innerPid: number): void {
+function wrapperExited(holder: {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+}): boolean {
+  return holder.exitCode !== null || holder.signalCode !== null;
+}
+
+/**
+ * The stop file could not be written. Kill the gate so it cannot forward.
+ * After the wrapper has exited, do nothing: the pid may have been reused.
+ */
+function killGate(
+  holder: {
+    readonly exitCode: number | null;
+    readonly signalCode: NodeJS.Signals | null;
+  },
+  innerPid: number,
+): void {
+  if (wrapperExited(holder)) return;
   let killed = false;
   for (const pid of descendantPids(innerPid)) {
+    if (wrapperExited(holder)) return;
     if (!processCommand(pid).includes('gate.js')) continue;
+    if (wrapperExited(holder)) return;
     signalPid(pid, 'SIGKILL');
     killed = true;
   }
-  if (!killed) signalPid(innerPid, 'SIGKILL');
+  if (killed || wrapperExited(holder)) return;
+  signalPid(innerPid, 'SIGKILL');
 }
 
 /**

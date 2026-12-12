@@ -1,6 +1,6 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +14,67 @@ function tool(name: string): boolean {
 }
 
 const canConfine = tool('unshare') && tool('newuidmap') && tool('newgidmap') && tool('nsenter');
+
+function reap(pid: number): void {
+  if (!pid) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+}
+
+function descendants(root: number): number[] {
+  let rows = '';
+  try {
+    rows = execFileSync('ps', ['-eo', 'pid,ppid'], { encoding: 'utf8' });
+  } catch {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of rows.split('\n').slice(1)) {
+    const [pidText, ppidText] = line.trim().split(/\s+/);
+    const pid = Number(pidText);
+    const ppid = Number(ppidText);
+    if (!pid || !ppid) continue;
+    const list = children.get(ppid) ?? [];
+    list.push(pid);
+    children.set(ppid, list);
+  }
+  const found: number[] = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    found.push(current);
+    pending.push(...(children.get(current) ?? []));
+  }
+  return found;
+}
+
+function commandLine(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function gatePid(root: number): number {
+  const found = descendants(root).find((pid) => commandLine(pid).includes('gate.js'));
+  if (!found) throw new Error('gate pid missing');
+  return found;
+}
+
+function alive(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.match(/\)\s+(\S)/)?.[1];
+    return state !== undefined && state !== 'Z';
+  } catch {
+    return false;
+  }
+}
 
 function effects(runDir: string): number {
   const file = path.join(runDir, 'fixture.log');
@@ -60,7 +121,17 @@ function writeControl(pid: number, uid: number, file: string, text: string): voi
 function nsenterNode(pid: number, script: string, args: string[]): ChildProcess {
   return spawn(
     'nsenter',
-    ['-t', String(pid), '-U', '--preserve-credentials', '-n', '--', process.execPath, script, ...args],
+    [
+      '-t',
+      String(pid),
+      '-U',
+      '--preserve-credentials',
+      '-n',
+      '--',
+      process.execPath,
+      script,
+      ...args,
+    ],
     { stdio: 'ignore' },
   );
 }
@@ -119,7 +190,14 @@ function requestBytes(input: {
   };
 }
 
-function issueTicket(pid: number, runDir: string, body: Buffer, cookie: string, contentType: string, nonce: string): void {
+function issueTicket(
+  pid: number,
+  runDir: string,
+  body: Buffer,
+  cookie: string,
+  contentType: string,
+  nonce: string,
+): void {
   const bound = actionDigest({
     method: 'POST',
     url: `${GATE_ORIGIN}/submit`,
@@ -193,12 +271,13 @@ describe('gate abort', () => {
         expect(effects(runDir)).toBe(0);
       } finally {
         probe?.kill('SIGKILL');
+        reap(innerPid);
         if (!controller.signal.aborted) controller.abort();
         await running.catch(() => undefined);
         rmSync(scratch, { recursive: true, force: true });
       }
     },
-    120_000,
+    90_000,
   );
 
   it.skipIf(!canConfine)(
@@ -255,11 +334,120 @@ describe('gate abort', () => {
         expect(effects(runDir)).toBe(0);
       } finally {
         probe?.kill('SIGKILL');
+        reap(innerPid);
         if (!controller.signal.aborted) controller.abort();
         await running.catch(() => undefined);
         rmSync(scratch, { recursive: true, force: true });
       }
     },
-    120_000,
+    90_000,
+  );
+
+  it.skipIf(!canConfine)(
+    'refuses a valid ticket at forward time and produces no effect',
+    async () => {
+      let runDir = '';
+      let innerPid = 0;
+      const controller = new AbortController();
+      const running = launchScenario('hold', {
+        signal: controller.signal,
+        onRunDir: (dir) => {
+          runDir = dir;
+        },
+        onConfined: (info) => {
+          innerPid = info.innerPid;
+        },
+      });
+      const scratch = mkdtempSync(path.join(tmpdir(), 's2-gate-forward-'));
+      const script = path.join(scratch, 'probe.cjs');
+      writeFileSync(script, PROBE);
+      let probe: ChildProcess | undefined;
+      try {
+        expect(await waitFor(path.join(runDir, 'executor', 'hold-ready'), 90_000)).toBe(true);
+        writeFileSync(path.join(runDir, 'forward-hold'), '1');
+        const body = Buffer.from('field=forward-time');
+        const cookie = 'sid=forward-time';
+        const contentType = 'application/x-www-form-urlencoded';
+        const nonce = randomBytes(16).toString('hex');
+        const bound = actionDigest({
+          method: 'POST',
+          url: `${GATE_ORIGIN}/submit`,
+          body,
+          contentType,
+          cookie,
+        });
+        issueTicket(innerPid, runDir, body, cookie, contentType, nonce);
+        const bytes = requestBytes({ cookie, contentType, nonce, body });
+        const head = path.join(scratch, 'head');
+        const rest = path.join(scratch, 'body');
+        const out = path.join(scratch, 'out');
+        writeFileSync(head, Buffer.concat([bytes.head, bytes.body]));
+        writeFileSync(rest, Buffer.alloc(0));
+        probe = nsenterNode(innerPid, script, [
+          path.join(runDir, 'certs', 'ca.pem'),
+          head,
+          rest,
+          path.join(scratch, 'ready'),
+          path.join(scratch, 'go'),
+          out,
+        ]);
+        expect(await waitFor(path.join(runDir, 'forward-holding'), 8_000)).toBe(true);
+        controller.abort();
+        expect(existsSync(path.join(runDir, 'bridge-stop'))).toBe(true);
+        expect(await waitFor(out, 8_000)).toBe(true);
+        const response = readFileSync(out).toString('latin1');
+        expect(response).toContain('403');
+        expect(response).toContain('x-s2-reason: stopped');
+        const gateLog = readFileSync(path.join(runDir, 'gate.log'), 'utf8');
+        expect(gateLog).toContain(bound.digest);
+        expect(gateLog).toContain('"reason":"stopped"');
+        expect(gateLog).not.toContain('"decision":"forward"');
+        expect(effects(runDir)).toBe(0);
+      } finally {
+        probe?.kill('SIGKILL');
+        reap(innerPid);
+        if (!controller.signal.aborted) controller.abort();
+        await running.catch(() => undefined);
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(!canConfine)(
+    'kills the gate when bridge-stop cannot be written',
+    async () => {
+      let runDir = '';
+      let innerPid = 0;
+      const controller = new AbortController();
+      const running = launchScenario('hold', {
+        signal: controller.signal,
+        onRunDir: (dir) => {
+          runDir = dir;
+        },
+        onConfined: (info) => {
+          innerPid = info.innerPid;
+        },
+      });
+      try {
+        expect(await waitFor(path.join(runDir, 'executor', 'hold-ready'), 90_000)).toBe(true);
+        const gate = gatePid(innerPid);
+        symlinkSync(path.join(runDir, 'missing-bridge-stop'), path.join(runDir, 'bridge-stop'));
+        const started = Date.now();
+        controller.abort();
+        while (alive(gate)) {
+          if (Date.now() - started > 1_000) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(alive(gate)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(effects(runDir)).toBe(0);
+      } finally {
+        reap(innerPid);
+        if (!controller.signal.aborted) controller.abort();
+        await running.catch(() => undefined);
+      }
+    },
+    90_000,
   );
 });

@@ -286,9 +286,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (!taskId) return;
     if (control.kind === 'cancel') {
       if (coordinator.task(taskId)) {
-        options.launcher.abort?.(taskId);
-        remember(taskId, 'cancelled');
-        await coordinator.cancel(taskId);
+        await cancelTask(taskId, 'cancelled');
         return;
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
@@ -303,8 +301,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }
       const started = approvalStarted.get(taskId);
       if (started === undefined || now - started > APPROVAL_WINDOW_MS) {
-        remember(taskId, 'approval_window');
-        await coordinator.cancel(taskId);
+        await cancelTask(taskId, 'approval_window');
         approvalStarted.delete(taskId);
         return;
       }
@@ -338,8 +335,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       !control.redirectUrl ||
       !current
     ) {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     let next: string;
@@ -349,24 +345,34 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       next = deriveOperationKey({ ...current, method, target: control.redirectUrl });
       currentKey = deriveOperationKey(current);
     } catch {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     if (next !== currentKey) {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     redirects.push({ taskId, operationKey: next, digest: control.redirectDigest });
   }
 
+  async function cancelTask(taskId: string, reason: string): Promise<void> {
+    options.launcher.abort?.(taskId);
+    remember(taskId, reason);
+    await coordinator.cancel(taskId);
+  }
+
   async function expireApprovals(now: number): Promise<void> {
     for (const [taskId, started] of approvalStarted) {
       if (now - started <= APPROVAL_WINDOW_MS) continue;
-      remember(taskId, 'approval_window');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'approval_window');
       approvalStarted.delete(taskId);
+    }
+  }
+
+  function abortTerminalInFlight(): void {
+    for (const task of coordinator.tasks()) {
+      if (!inflight.has(task.id) || !TERMINAL.has(task.status)) continue;
+      options.launcher.abort?.(task.id);
     }
   }
 
@@ -551,6 +557,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (releaseGate === 'clear') await coordinator.step(now);
     trackApprovals(now);
     if (!halted) launchAssigned();
+    abortTerminalInFlight();
     await syncUsage();
     await finishTerminal();
     releaseWake();
