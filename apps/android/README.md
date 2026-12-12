@@ -112,7 +112,7 @@ cd apps/android
 
 Root scripts: `pnpm android:assemble`, `pnpm android:test`, `pnpm android:ktlint`.
 
-Unit tests run Robolectric offline. `testOptions` sets `robolectric.offline=true` and `robolectric.dependency.dir` to the absolute path of `~/.cache/robolectric` (or `ROBOLECTRIC_DEPENDENCY_DIR`). The SDK 31 jar must be `android-all-instrumented-12-robolectric-7732740-i7.jar` in that directory. CI restores the directory and, on a cache miss, downloads that jar once before `testDebugUnitTest`. The job fails if the file is not there. A local run needs the same jar first:
+Unit tests run Robolectric offline. `testOptions` sets `robolectric.offline=true` and `robolectric.dependency.dir` to the absolute path of `~/.cache/robolectric` (or `ROBOLECTRIC_DEPENDENCY_DIR`). That directory must contain `android-all-instrumented-12-robolectric-7732740-i7.jar` (`@Config(sdk = [31])`) and `android-all-instrumented-15-robolectric-12650502-i7.jar` (compileSdk 35; screen tests open it even when the class config says 31). CI restores the directory and, on a cache miss, downloads each jar once before `testDebugUnitTest`. The job fails if either file is missing. A local run needs them first:
 
 ```bash
 bash apps/android/scripts/robolectric-android-all.sh fetch

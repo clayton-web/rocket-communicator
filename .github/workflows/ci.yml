@@ -504,11 +504,14 @@ jobs:
         working-directory: apps/android
         run: |
           set -euo pipefail
-          jar="${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-instrumented-12-robolectric-7732740-i7.jar"
-          if [[ ! -f "${jar}" ]]; then
-            echo "::error::SDK 31 android-all is not a file at ${jar}"
-            exit 1
-          fi
+          while read -r version _; do
+            [[ -z "${version}" || "${version}" == \#* ]] && continue
+            jar="${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-instrumented-${version}.jar"
+            if [[ ! -f "${jar}" ]]; then
+              echo "::error::Robolectric android-all is not a file at ${jar}"
+              exit 1
+            fi
+          done < robolectric-android-all.sha512
           ./gradlew testDebugUnitTest --no-daemon
 
       - name: Android api-contract compile
