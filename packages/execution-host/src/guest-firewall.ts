@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * Trust model: the worker runs as rocket and never executes iptables. Root
- * loads the checked-in ruleset, compares the live save to that file, and
- * writes /run/rocket/guest-firewall. rocket can read the marker and cannot
+ * loads the checked-in ruleset, compares the live save to a canonical save
+ * taken in a throwaway network namespace, and writes /run/rocket/guest-firewall.
+ * rocket can read the marker and cannot
  * write it. The worker accepts it only when the owner is root, the mode is
  * not group- or world-writable, the boot id is the current boot, and the hash
  * is the hash of the authoritative files. /run is empty after reboot.
@@ -33,19 +34,6 @@ export function rulesetHash(v4: string, v6: string): string {
 export function authoritativeRulesetHash(dir = rulesDir): string {
   const rules = readAuthoritativeRuleset(dir);
   return rulesetHash(rules.v4, rules.v6);
-}
-
-/** Drop save comments and zero counters so a live save can match the file. */
-export function normalizeRuleset(text: string): string {
-  const lines = text
-    .split('\n')
-    .map((line) => line.replace(/\[[0-9]+:[0-9]+\]/g, '[0:0]').trimEnd())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
-  return `${lines.join('\n')}\n`;
-}
-
-export function liveRulesMatch(live: string, authoritative: string): boolean {
-  return normalizeRuleset(live) === normalizeRuleset(authoritative);
 }
 
 export type GuestFirewallState = 'present' | 'missing' | 'unverified';

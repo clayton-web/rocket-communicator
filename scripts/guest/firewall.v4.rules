@@ -9,8 +9,12 @@
 -A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
 -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
 -A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
--A ROCKET_GUEST -p udp --dport 67 -j RETURN
--A ROCKET_GUEST -p udp --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 68 -j RETURN
 -A ROCKET_GUEST -d 0.0.0.0/8 -j DROP
 -A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
 -A ROCKET_GUEST -d 127.0.0.0/8 -j DROP

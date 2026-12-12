@@ -189,6 +189,12 @@ jobs:
           bash -n scripts/guest/provision-guest.sh
           bash scripts/guest/build-debian-guest.sh --plan
 
+      - name: Verify guest firewall in a network namespace
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y iptables
+          sudo bash scripts/guest/verify-firewall-namespace.sh
+
       # Designated S2 isolation job only. This is not a reusable script and it
       # is not used by production or any other job. GitHub-hosted runners set
       # kernel.apparmor_restrict_unprivileged_userns=1, which blocks the

@@ -5,8 +5,6 @@ import { createExecutionCoordinator, SPEND_LIMITS_OFF } from '@aicaa/rocket-core
 import { describe, expect, it } from 'vitest';
 import { createWakeLock } from '../src/caffeinate.js';
 import {
-  liveRulesMatch,
-  normalizeRuleset,
   readAuthoritativeRuleset,
   rulesetHash,
   validateGuestFirewallAttestation,
@@ -52,17 +50,6 @@ function host(firewall: () => Promise<'present' | 'missing' | 'unverified'>, sto
 }
 
 describe('authoritative firewall files', () => {
-  it('treats a counter-only save as the same ruleset', () => {
-    const live = rules.v4.replace('[0:0]', '[12:34]');
-    expect(liveRulesMatch(live, rules.v4)).toBe(true);
-    expect(normalizeRuleset(`# Generated\n${rules.v4}`)).toBe(normalizeRuleset(rules.v4));
-  });
-
-  it('fails when the live rules differ from the file', () => {
-    const live = rules.v4.replace('-j DROP', '-j ACCEPT');
-    expect(liveRulesMatch(live, rules.v4)).toBe(false);
-  });
-
   it('installs those exact files from the guest provision script', () => {
     const script = readFileSync(
       path.resolve(__dirname, '../../../scripts/guest/provision-guest.sh'),
@@ -70,6 +57,11 @@ describe('authoritative firewall files', () => {
     );
     expect(script).toContain(rules.v4);
     expect(script).toContain(rules.v6);
+    const verifier = readFileSync(
+      path.resolve(__dirname, '../../../scripts/guest/rocket-guest-firewall'),
+      'utf8',
+    );
+    expect(script).toContain(verifier);
   });
 });
 

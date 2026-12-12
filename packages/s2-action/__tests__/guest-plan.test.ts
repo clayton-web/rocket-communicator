@@ -90,6 +90,9 @@ describe('Debian guest build', () => {
     expect(guest).toContain('192.168.5.2');
     expect(guest).toContain('fe80::/10');
     expect(guest).toContain('Before=network-pre.target');
+    expect(guest).toContain('Wants=network-pre.target');
+    expect(guest).toContain('-d 255.255.255.255 --dport 67');
+    expect(guest).not.toContain('-p udp --dport 67 -j RETURN');
     expect(guest).not.toContain('-P OUTPUT DROP');
     const refused = spawnSync('bash', [script, '--install-lima'], { encoding: 'utf8' });
     expect(refused.status).not.toBe(0);

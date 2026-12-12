@@ -270,10 +270,9 @@ export async function launchScenario(
       options.slotIndex ?? null,
     );
     options.onConfined?.({ innerPid, wrapperPid: child.pid ?? 0 });
-    // inner.js handles SIGTERM only to note the signal. While it is inside
-    // spawnSync that handler does not run, so the grace SIGKILL is what ends
-    // the namespace. Cleanup of subordinate-owned files is done here, after
-    // the process is gone, not from that handler.
+    // inner.js has no SIGTERM handler. While it is inside spawnSync a handler
+    // would not run anyway, so the grace SIGKILL is what ends the namespace.
+    // Cleanup of subordinate-owned files is done here, after the process is gone.
     const onAbort = () => {
       abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
     };

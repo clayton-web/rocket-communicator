@@ -22,25 +22,34 @@ describe('confined mount order', () => {
 });
 
 describe('confine script tools', () => {
-  it('runs sbin tools by absolute path when PATH has no sbin', () => {
+  it('runs pivot_root by absolute path when PATH has no sbin', () => {
     const pivot = resolveTool('pivot_root');
     const mount = resolveTool('mount');
     const commands = confineMountCommands({
       mount,
       mountpoint: resolveTool('mountpoint'),
     });
-    const script = ['#!/bin/bash', 'set -euo pipefail', ...commands.remount, `${pivot} . old`].join(
-      '\n',
+    const generated = [...commands.remount, `${pivot} . old`].join('\n');
+    expect(generated).toContain(`${pivot} . old`);
+    expect(generated).not.toMatch(/(^|\n)pivot_root /);
+    const script = `
+set -euo pipefail
+${mount} --make-rprivate /
+root=$(mktemp -d)
+mkdir -p "$root/old"
+${mount} --bind "$root" "$root"
+cd "$root"
+${pivot} . old
+test -d old
+`;
+    const result = spawnSync(
+      'unshare',
+      ['--user', '--map-root-user', '--mount', 'bash', '-c', script],
+      { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' },
     );
-    expect(script).toContain(`${pivot} . old`);
-    expect(script).not.toMatch(/(^|\n)pivot_root /);
-    const result = spawnSync('bash', ['-c', script], {
-      env: { PATH: '/usr/bin:/bin' },
-      encoding: 'utf8',
-    });
     const text = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-    expect(text).not.toMatch(/command not found/);
-    expect(result.status).not.toBe(127);
+    expect(text, text).not.toMatch(/command not found/);
+    expect(result.status, text).toBe(0);
   });
 });
 

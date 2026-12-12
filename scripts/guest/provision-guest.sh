@@ -69,8 +69,12 @@ install_firewall_files() {
 -A ROCKET_GUEST -p tcp -d 192.168.5.3 --dport 53 -j RETURN
 -A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 53 -j RETURN
 -A ROCKET_GUEST -p tcp -d 192.168.5.2 --dport 53 -j RETURN
--A ROCKET_GUEST -p udp --dport 67 -j RETURN
--A ROCKET_GUEST -p udp --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.2 --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 192.168.5.255 --dport 68 -j RETURN
+-A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 67 -j RETURN
+-A ROCKET_GUEST -p udp -d 255.255.255.255 --dport 68 -j RETURN
 -A ROCKET_GUEST -d 0.0.0.0/8 -j DROP
 -A ROCKET_GUEST -d 10.0.0.0/8 -j DROP
 -A ROCKET_GUEST -d 127.0.0.0/8 -j DROP
@@ -107,11 +111,20 @@ ENDV6
   chmod 0644 /usr/local/lib/rocket/firewall.v4.rules /usr/local/lib/rocket/firewall.v6.rules
   cat >/usr/local/sbin/rocket-guest-firewall <<'FIREWALL'
 #!/bin/bash
-# Load the authoritative ruleset, compare the live save to that file, and
-# attest the hash for the rocket user. The worker does not run iptables.
+# Load the authoritative ruleset and attest it. The worker does not run iptables.
+# The checked-in file is not iptables-save's canonical text. This renders that
+# file in a throwaway network namespace and compares the live save to that
+# rendering. `check` compares without loading, so a later edit of the live
+# table is visible. The oneshot calls this with no argument, which loads first.
 set -euo pipefail
 V4=/usr/local/lib/rocket/firewall.v4.rules
 V6=/usr/local/lib/rocket/firewall.v6.rules
+MARKER=/run/rocket/guest-firewall
+mode="${1:-apply}"
+
+# Drop any previous marker before loading. A failed run must not leave one behind.
+rm -f "$MARKER"
+
 tool() {
   local name="$1" dir
   for dir in /usr/sbin /sbin /usr/bin /bin; do
@@ -126,21 +139,40 @@ tool() {
 normalize() {
   grep -v '^#' | sed -E 's/\[[0-9]+:[0-9]+\]/[0:0]/g; s/[[:space:]]+$//' | sed '/^$/d'
 }
+canonical_save() {
+  local restore="$1" save="$2" rules="$3"
+  "$UNSHARE" --net /bin/bash -c '
+    set -euo pipefail
+    "$1" <"$3"
+    "$2" -t filter
+  ' bash "$restore" "$save" "$rules"
+}
+
 IPT="$(tool iptables-restore)"
 IP6="$(tool ip6tables-restore)"
 SAVE4="$(tool iptables-save)"
 SAVE6="$(tool ip6tables-save)"
-"$IPT" <"$V4"
-"$IP6" <"$V6"
-live4="$( "$SAVE4" | normalize )"
-file4="$(normalize <"$V4")"
-live6="$( "$SAVE6" | normalize )"
-file6="$(normalize <"$V6")"
-if [[ "$live4" != "$file4" || "$live6" != "$file6" ]]; then
-  rm -f /run/rocket/guest-firewall
-  echo "live firewall rules differ from the authoritative file" >&2
+UNSHARE="$(tool unshare)"
+
+if [[ "$mode" == "apply" ]]; then
+  "$IPT" <"$V4"
+  "$IP6" <"$V6"
+elif [[ "$mode" != "check" ]]; then
+  echo "unknown firewall mode: ${mode}" >&2
   exit 1
 fi
+
+live4="$("$SAVE4" -t filter | normalize)"
+live6="$("$SAVE6" -t filter | normalize)"
+canon4="$(canonical_save "$IPT" "$SAVE4" "$V4" | normalize)"
+canon6="$(canonical_save "$IP6" "$SAVE6" "$V6" | normalize)"
+if [[ "$live4" != "$canon4" || "$live6" != "$canon6" ]]; then
+  echo "live firewall rules differ from the canonical save" >&2
+  diff -u <(printf '%s\n' "$canon4") <(printf '%s\n' "$live4") >&2 || true
+  diff -u <(printf '%s\n' "$canon6") <(printf '%s\n' "$live6") >&2 || true
+  exit 1
+fi
+
 install -d -m 0755 /run/rocket
 hash="$(cat "$V4" "$V6" | sha256sum | awk '{print $1}')"
 boot="$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)"
@@ -148,7 +180,7 @@ tmp="$(mktemp /run/rocket/guest-firewall.XXXXXX)"
 printf 'boot-id %s\nhash %s\n' "$boot" "$hash" >"$tmp"
 chown root:root "$tmp"
 chmod 0444 "$tmp"
-mv -f "$tmp" /run/rocket/guest-firewall
+mv -f "$tmp" "$MARKER"
 FIREWALL
   chmod 0755 /usr/local/sbin/rocket-guest-firewall
   cat >/etc/systemd/system/rocket-guest-firewall.service <<'EOF'
@@ -158,6 +190,7 @@ DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
 Before=sysinit.target
+Wants=network-pre.target
 
 [Service]
 Type=oneshot

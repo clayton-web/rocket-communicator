@@ -1505,10 +1505,6 @@ function shutdown(code: number): void {
   process.exit(code);
 }
 
-process.on('SIGTERM', () => {
-  releaseRunDir();
-});
-
 try {
   main();
   shutdown(0);
