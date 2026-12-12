@@ -23,6 +23,7 @@ import { assertNoCredentialArgs, databaseUrlFromEnv, takeDatabaseUrl } from '../
 import { createSlotLauncher } from '../src/launcher.js';
 import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.js';
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
+import { STEP6_READONLY_CAPABILITY } from '../src/live-planner.js';
 import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
 
 const MINUTE = 60_000;
@@ -1306,5 +1307,178 @@ describe('host loop', () => {
     expect(host.report().stopWriteError).toBe('latch down');
     expect(logged.some((line) => line.includes('latch down'))).toBe(true);
     expect(await queue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('does not abort or relabel a task that has already completed', async () => {
+    let aborted = false;
+    let release: (result: { ok: boolean; effects: number }) => void = () => undefined;
+    const gate = new Promise<{ ok: boolean; effects: number }>((resolve) => {
+      release = resolve;
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-completed-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: {
+        launch: () => gate,
+        abort() {
+          aborted = true;
+        },
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+    });
+    await enqueue(queue, { taskId: 'done', turns: [turn('only')] });
+    await host.tick();
+    expect(host.report().tasks[0]).toMatchObject({ status: 'completed', stopReason: null });
+    expect(aborted).toBe(false);
+    release({ ok: false, effects: 0 });
+    await gate;
+    expect(host.report().reasons.done).toBeUndefined();
+    expect(host.report().tasks[0]?.status).toBe('completed');
+  });
+
+  it('drops a launch_failed label once the task completes', async () => {
+    let release: (result: { ok: boolean; effects: number }) => void = () => undefined;
+    const gate = new Promise<{ ok: boolean; effects: number }>((resolve) => {
+      release = resolve;
+    });
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-relabel-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: { launch: () => gate },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+    });
+    await enqueue(queue, { taskId: 'done', turns: [turn('a'), turn('b')] });
+    await host.tick();
+    expect(host.report().tasks[0]?.status).toBe('running');
+    release({ ok: false, effects: 0 });
+    await gate;
+    expect(host.report().reasons.done).toBe('launch_failed');
+    await host.tick();
+    expect(host.report().tasks[0]).toMatchObject({ status: 'completed', stopReason: null });
+    expect(host.report().reasons.done).toBeUndefined();
+  });
+
+  it('keeps a step6 read-only answer off the launcher and refuses when the planner is absent', async () => {
+    const { host, queue, launcher } = harness(() => 0);
+    await queue.enqueue({
+      id: 'q-info',
+      organizationId: 'org_test',
+      taskId: 'info',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'What is the population of Coquitlam?',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(launcher.calls).toHaveLength(0);
+    expect(host.report().reasons.info).toBe('planner_disabled');
+    expect(await queue.getByTaskId('org_test', 'info')).toMatchObject({ status: 'refused' });
+  });
+
+  it('records a step6 answer and does not call the planner while the org stop is set', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-'));
+    const queue = createMemoryQueue();
+    let calls = 0;
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: async () => {
+          calls += 1;
+          return { kind: 'answer', text: 'About 150,000.' };
+        },
+      },
+    });
+    await queue.enqueue({
+      id: 'q-info',
+      organizationId: 'org_test',
+      taskId: 'info',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(calls).toBe(1);
+    expect(host.report().step6).toEqual([
+      { taskId: 'info', outcome: { kind: 'answer', text: 'About 150,000.' } },
+    ]);
+    expect(host.report().launches).toHaveLength(0);
+    expect(await queue.getByTaskId('org_test', 'info')).toMatchObject({ status: 'finished' });
+  });
+
+  it('does not call the step6 planner while the org stop latch is set', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-stop-'));
+    const queue = createMemoryQueue();
+    let calls = 0;
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-2',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-2',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      orgStop: { isSet: async () => true, set: async () => undefined },
+      livePlanner: {
+        answer: async () => {
+          calls += 1;
+          return { kind: 'answer', text: 'should not run' };
+        },
+      },
+    });
+    await queue.enqueue({
+      id: 'q-stop',
+      organizationId: 'org_test',
+      taskId: 'stop',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(calls).toBe(0);
+    expect(host.report().halted).toBe(true);
+    expect(host.report().launches).toHaveLength(0);
+    expect(await queue.getByTaskId('org_test', 'stop')).toMatchObject({ status: 'queued' });
   });
 });

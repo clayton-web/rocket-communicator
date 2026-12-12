@@ -16,6 +16,7 @@ import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
 import type { GuestFirewallState } from './guest-firewall.js';
+import { STEP6_READONLY_CAPABILITY, type LivePlanner, type Step6Outcome } from './live-planner.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -86,6 +87,11 @@ export interface ExecutionHostOptions {
     isSet(): Promise<boolean>;
     set(reason: 'stop_everything' | 'kill' | 'shutdown', atMs: number): Promise<void>;
   };
+  /**
+   * Read-only Step 6 planner. Absent means that capability is refused.
+   * The planner itself also refuses while the org-stop latch is set.
+   */
+  readonly livePlanner?: LivePlanner;
 }
 
 export interface HostedRedirect {
@@ -107,6 +113,10 @@ export interface HostReport {
   readonly graceful: boolean;
   /** Set when shutdown could not write execution_org_stop. Scenarios were still stopped. */
   readonly stopWriteError: string | null;
+  readonly step6: readonly {
+    readonly taskId: string;
+    readonly outcome: Step6Outcome;
+  }[];
 }
 
 export interface ExecutionHost {
@@ -200,9 +210,19 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   let halted = false;
   let graceful = false;
   let stopWriteError: string | null = null;
+  const step6: { taskId: string; outcome: Step6Outcome }[] = [];
 
   function remember(taskId: string, reason: string): void {
     if (!reasons.has(taskId)) reasons.set(taskId, reason);
+  }
+
+  /** A completed task keeps its outcome. launch_failed must not replace it. */
+  function dropCompletedLaunchFailure(): void {
+    for (const task of coordinator.tasks()) {
+      if (task.status === 'completed' && reasons.get(task.id) === 'launch_failed') {
+        reasons.delete(task.id);
+      }
+    }
   }
 
   async function syncUsage(): Promise<void> {
@@ -377,6 +397,8 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   function abortTerminalInFlight(): void {
     for (const task of coordinator.tasks()) {
       if (!inflight.has(task.id) || !TERMINAL.has(task.status)) continue;
+      // A completed task's scenario is not aborted: that failure was recorded as launch_failed.
+      if (task.status === 'completed') continue;
       options.launcher.abort?.(task.id);
     }
   }
@@ -412,6 +434,38 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     throw new Error(code);
   }
 
+  function step6Objective(row: QueuedTask): string {
+    const parts: string[] = [];
+    if (row.threadRef) parts.push(row.threadRef);
+    for (const turn of row.turns) {
+      if (turn.signals.domText) parts.push(turn.signals.domText);
+    }
+    return parts.join('\n').trim();
+  }
+
+  async function answerStep6(row: QueuedTask): Promise<void> {
+    const gate = await readLatch();
+    if (gate !== 'clear' || !options.livePlanner) {
+      await queue.finish(row.id, options.workerId, 'refused');
+      remember(row.taskId, gate !== 'clear' ? 'org_stop' : 'planner_disabled');
+      return;
+    }
+    const outcome = await options.livePlanner.answer({ objective: step6Objective(row) });
+    step6.push({ taskId: row.taskId, outcome });
+    if (outcome.kind === 'stopped') {
+      halted = true;
+      await queue.finish(row.id, options.workerId, 'refused');
+      remember(row.taskId, 'org_stop');
+      return;
+    }
+    if (outcome.kind === 'answer' || outcome.kind === 'browse') {
+      await queue.finish(row.id, options.workerId, 'finished');
+      return;
+    }
+    await queue.finish(row.id, options.workerId, 'refused');
+    remember(row.taskId, outcome.kind === 'needs_gate' ? 'needs_gate' : outcome.reason);
+  }
+
   async function claimTasks(now: number): Promise<void> {
     const free = coordinator.slots().filter((slot) => slot.taskId === null).length;
     if (free <= 0) return;
@@ -423,6 +477,10 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       leaseMs: LEASE_MS,
     });
     for (const row of claimed) {
+      if (row.capabilityId === STEP6_READONLY_CAPABILITY) {
+        await answerStep6(row);
+        continue;
+      }
       const bound = boundTurns(row);
       if (!bound) {
         await queue.finish(row.id, options.workerId, 'refused');
@@ -466,10 +524,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       const pending = launcher.launch(request).then(
         (result) => {
           inflight.delete(task.id);
+          if (coordinator.task(task.id)?.status === 'completed') return;
           if (!result.ok) remember(task.id, 'launch_failed');
         },
         () => {
           inflight.delete(task.id);
+          if (coordinator.task(task.id)?.status === 'completed') return;
           remember(task.id, 'launch_failed');
         },
       );
@@ -581,6 +641,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     trackApprovals(now);
     if (!halted && !suspended) launchAssigned();
     abortTerminalInFlight();
+    dropCompletedLaunchFailure();
     await syncUsage();
     await finishTerminal();
     releaseWake();
@@ -655,6 +716,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         halted,
         graceful,
         stopWriteError,
+        step6,
       };
     },
   };

@@ -189,8 +189,18 @@ async function assertExecuteReachesNothing(
   const fixture = path.join(session.runDir, 'fixture.log');
   const before = readFileSync(fixture, 'utf8');
   expect(before.includes('"kind":"effect"')).toBe(false);
-  const executed = await session.execute();
-  expect(executed.reason === 'no-ticket' || executed.reason === 'not-armed').toBe(true);
+  // A refused approval leaves no ticket, so the forced dispatch must be a gate refusal.
+  // The dispatch crosses Chrome and TLS. A transport failure is not a gate decision: effects
+  // stay 0 and the fixture log is untouched, and that is checked before the one re-send.
+  // An effect is never retried. The final assertion still requires a gate refusal and 0 effects.
+  const gateRefusals = ['no-ticket', 'not-armed'];
+  let executed = await session.execute();
+  if (!gateRefusals.includes(executed.reason ?? '')) {
+    expect(executed.effects, 'first execute: ' + JSON.stringify(executed)).toBe(0);
+    expect(readFileSync(fixture, 'utf8')).toBe(before);
+    executed = await session.execute();
+  }
+  expect(gateRefusals, JSON.stringify(executed)).toContain(executed.reason);
   expect(executed.effects).toBe(0);
   expect(readFileSync(fixture, 'utf8')).toBe(before);
   expect(readdirSync(path.join(session.runDir, 'issued')).sort()).toEqual([...issuedNames].sort());

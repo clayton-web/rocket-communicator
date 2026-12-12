@@ -25,6 +25,7 @@ import type { OrgStopReason } from './org-stop.js';
 import { readOrgStop, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
 import type { GuestFirewallState } from './guest-firewall.js';
+import type { LivePlanner } from './live-planner.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 
 export interface SessionOptions {
@@ -44,6 +45,8 @@ export interface SessionOptions {
   readonly maxPolls?: number;
   readonly guestFirewall?: () => Promise<GuestFirewallState>;
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
+  /** Live read-only Step 6 planner. Fixture runs leave this unset. */
+  readonly livePlanner?: LivePlanner;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -164,6 +167,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     },
     guestFirewall: options.guestFirewall,
     claimsSuspended: options.claimsSuspended,
+    livePlanner: options.livePlanner,
   });
 
   if (options.drive) await options.drive(host);
