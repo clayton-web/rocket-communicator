@@ -42,4 +42,11 @@ describe('Step 6 browse targets', () => {
     expect(assessStep6Browse('http://www.statcan.gc.ca/').ok).toBe(false);
     expect(assessStep6Browse('https://www.statcan.gc.ca/unsubscribe').ok).toBe(false);
   });
+
+  it('rejects a non-default port and a private or loopback address', () => {
+    expect(assessStep6Browse('https://www.statcan.gc.ca:8443/en').ok).toBe(false);
+    expect(assessStep6Browse('https://127.0.0.1/').ok).toBe(false);
+    expect(assessStep6Browse('https://localhost/').ok).toBe(false);
+    expect(assessStep6Browse('https://10.1.2.3/').ok).toBe(false);
+  });
 });

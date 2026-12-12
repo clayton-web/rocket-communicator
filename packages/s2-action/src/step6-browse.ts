@@ -1,4 +1,5 @@
 import { classifyRequest } from './classify-request.js';
+import { isLocalName, isPrivateAddress } from './destinations.js';
 import { prohibitedSource } from './prohibited-sources.js';
 
 /**
@@ -88,6 +89,11 @@ export function assessStep6Browse(url: string): Step6BrowseDecision {
   }
   const source = prohibitedSource(parsed.hostname);
   if (source) return { ok: false, reason: 'prohibited', source: source.id };
+  if (parsed.protocol !== 'https:') return { ok: false, reason: 'not-read-only' };
+  if (parsed.port !== '' && parsed.port !== '443') return { ok: false, reason: 'not-permitted' };
+  if (isLocalName(parsed.hostname) || isPrivateAddress(parsed.hostname)) {
+    return { ok: false, reason: 'not-permitted' };
+  }
   const classified = classifyRequest({
     method: 'GET',
     url,
