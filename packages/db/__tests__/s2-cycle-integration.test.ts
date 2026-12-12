@@ -190,14 +190,22 @@ async function assertExecuteReachesNothing(
   const before = readFileSync(fixture, 'utf8');
   expect(before.includes('"kind":"effect"')).toBe(false);
   // A refused approval leaves no ticket, so the forced dispatch must be a gate refusal.
-  // The dispatch crosses Chrome and TLS. A transport failure is not a gate decision: effects
-  // stay 0 and the fixture log is untouched, and that is checked before the one re-send.
-  // An effect is never retried. The final assertion still requires a gate refusal and 0 effects.
+  // Retry once only for an explicit transport failure. `sent` and every other result fail
+  // immediately. The message on that failure is the actual result, so a later flake is diagnosable.
+  // Effects stay 0 and the fixture log is unchanged before that one re-send.
   const gateRefusals = ['no-ticket', 'not-armed'];
+  // driver-failed is the adapter record of a thrown driver-error. E-prefixed codes are transport.
+  const transportFailure = (reason: string | undefined): boolean =>
+    reason === 'driver-error' || reason === 'driver-failed' || /^E[A-Z0-9_]+$/.test(reason ?? '');
   let executed = await session.execute();
   if (!gateRefusals.includes(executed.reason ?? '')) {
-    expect(executed.effects, 'first execute: ' + JSON.stringify(executed)).toBe(0);
-    expect(readFileSync(fixture, 'utf8')).toBe(before);
+    if (executed.reason === 'sent' || !transportFailure(executed.reason)) {
+      expect(gateRefusals, `first execute: ${JSON.stringify(executed)}`).toContain(executed.reason);
+    }
+    expect(executed.effects, `first execute: ${JSON.stringify(executed)}`).toBe(0);
+    expect(readFileSync(fixture, 'utf8'), `first execute: ${JSON.stringify(executed)}`).toBe(
+      before,
+    );
     executed = await session.execute();
   }
   expect(gateRefusals, JSON.stringify(executed)).toContain(executed.reason);
