@@ -24,6 +24,17 @@ export function exitStatusForReport(report: HostReport): number {
   return report.halted ? ORG_STOP_EXIT_STATUS : 0;
 }
 
+/**
+ * Guest firewall loss or failure to verify it. The worker writes execution_org_stop
+ * before it throws these, so the exit is a stop exit and the host latch is recorded.
+ * Any other error exits 1 and may restart.
+ */
+const FIREWALL_STOP_ERRORS = new Set(['guest_firewall_missing', 'guest_firewall_unverified']);
+
+export function exitStatusForError(message: string): number {
+  return FIREWALL_STOP_ERRORS.has(message) ? ORG_STOP_EXIT_STATUS : 1;
+}
+
 interface FixtureTask {
   id?: string;
   taskId: string;
@@ -190,7 +201,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     process.stderr.write(`${KNOWN_ERRORS.has(message) ? message : 'execution_host_failed'}\n`);
-    process.exitCode = 1;
+    process.exitCode = exitStatusForError(message);
   }
 }
 
