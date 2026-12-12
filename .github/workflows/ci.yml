@@ -187,6 +187,7 @@ jobs:
           set -euo pipefail
           bash -n scripts/guest/build-debian-guest.sh
           bash -n scripts/guest/provision-guest.sh
+          bash -n scripts/guest/preflight.sh
           bash scripts/guest/build-debian-guest.sh --plan
 
       # Designated S2 isolation job only. This is not a reusable script and it
@@ -222,6 +223,11 @@ jobs:
             echo "unprivileged user namespace is not usable after the sysctl"
             exit 1
           fi
+
+      # The preflight fixture enters a user namespace to run the guest script.
+      # That is blocked until the sysctl above. The check stays required.
+      - name: Run guest preflight checks
+        run: bash scripts/guest/preflight.test.sh
 
       - name: Build Rocket Core
         run: pnpm --filter @aicaa/rocket-core build
