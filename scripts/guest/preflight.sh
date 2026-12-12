@@ -7,14 +7,15 @@
 # The s2 package script does that, then runs the tests:
 #   pnpm --filter @aicaa/s2-action test:vm
 #
-# Prints one PASS, FAIL, or SKIP line per check. Exits 1 if any check fails.
+# Prints one PASS or FAIL line per check. Exits 1 if any check fails.
 # Does not install packages, write guest files, edit lima.yaml, start or stop
 # the VM, or execute the firewall oneshot.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROVISION="${ROOT}/scripts/guest/provision-guest.sh"
-FIREWALL_SOURCE="${ROOT}/packages/execution-host/src/guest-firewall.ts"
+RULES_V4="${ROOT}/scripts/guest/firewall.v4.rules"
+RULES_V6="${ROOT}/scripts/guest/firewall.v6.rules"
 VM="${1:-rocket-guest}"
 FAILURES=0
 LISTENER_PID=""
@@ -56,6 +57,26 @@ expected_node_major() {
   line="$(grep -E '^NODE_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "${PROVISION}" | head -n 1)"
   version="${line#NODE_VERSION=}"
   printf '%s' "${version%%.*}"
+}
+
+# sha256 of the v4 file bytes followed by the v6 file bytes.
+# guest-firewall.ts rulesetHash() does the same concatenation.
+repo_ruleset_hash() {
+  local sum=""
+  if [[ ! -f "${RULES_V4}" || ! -f "${RULES_V6}" ]]; then
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum="$(cat "${RULES_V4}" "${RULES_V6}" | sha256sum | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    sum="$(cat "${RULES_V4}" "${RULES_V6}" | shasum -a 256 | awk '{ print $1 }')"
+  else
+    return 1
+  fi
+  if [[ ! "${sum}" =~ ^[0-9a-f]{64}$ ]]; then
+    return 1
+  fi
+  printf '%s' "${sum}"
 }
 
 yaml_problem() {
@@ -241,7 +262,7 @@ judge_guest_report() {
   local line key rest
   local os_version="" os_id="" rocket_exists="" rocket_uid="" rocket_groups=""
   local sudo_admin="" rocket_sudo="" node_exec="" node_version=""
-  local firewall_mechanism="" firewall_marker=""
+  local firewall_rundir="" firewall_marker="" firewall_hash=""
   local -a tool_lines
   tool_lines=()
 
@@ -260,8 +281,9 @@ judge_guest_report() {
       node-exec) node_exec="${rest}" ;;
       node-version) node_version="${rest}" ;;
       tool) tool_lines+=("${rest}") ;;
-      firewall-mechanism) firewall_mechanism="${rest}" ;;
+      firewall-rundir) firewall_rundir="${rest}" ;;
       firewall-marker) firewall_marker="${rest}" ;;
+      firewall-hash) firewall_hash="${rest}" ;;
     esac
   done <<< "${report}"
 
@@ -340,14 +362,19 @@ judge_guest_report() {
     fi
   done
 
-  if [[ "${firewall_mechanism}" == "absent" && ! -f "${FIREWALL_SOURCE}" ]]; then
-    say "SKIP firewall-attestation: PR #54 is not merged (no packages/execution-host/src/guest-firewall.ts) and this guest has no /usr/local/sbin/rocket-guest-firewall or /run/rocket/guest-firewall; the marker check was not invoked"
-  elif [[ "${firewall_mechanism}" == "absent" ]]; then
-    say "FAIL firewall-attestation: guest-firewall.ts is present but the guest marker was not found"
-  elif [[ "${firewall_marker}" == "ok" ]]; then
-    say "PASS firewall-attestation: read-only marker check passed (oneshot was not executed)"
+  local expected=""
+  if ! expected="$(repo_ruleset_hash)"; then
+    say "FAIL firewall-attestation: could not hash scripts/guest/firewall.v4.rules and firewall.v6.rules"
+  elif [[ "${firewall_rundir}" != "ok" ]]; then
+    say "FAIL firewall-attestation: /run/rocket is ${firewall_rundir:-missing}"
+  elif [[ "${firewall_marker}" == "hash" ]]; then
+    say "FAIL firewall-attestation: marker has no hash field"
+  elif [[ "${firewall_marker}" != "ok" ]]; then
+    say "FAIL firewall-attestation: marker ${firewall_marker:-missing}"
+  elif [[ "${firewall_hash}" != "${expected}" ]]; then
+    say "FAIL firewall-attestation: marker hash does not match scripts/guest/firewall.v4.rules and firewall.v6.rules"
   else
-    say "FAIL firewall-attestation: ${firewall_marker:-mechanism present but no marker result}"
+    say "PASS firewall-attestation: marker hash matches the repo ruleset (oneshot was not executed)"
   fi
 }
 
@@ -423,50 +450,62 @@ for tool_name in iptables ip6tables ip pivot_root newuidmap newgidmap unshare; d
   fi
 done
 
+rundir=/run/rocket
 marker=/run/rocket/guest-firewall
-rules_v4=/usr/local/lib/rocket/firewall.v4.rules
-rules_v6=/usr/local/lib/rocket/firewall.v6.rules
-if [[ ! -x /usr/local/sbin/rocket-guest-firewall && ! -e "${marker}" ]]; then
-  printf 'firewall-mechanism absent\n'
-  exit 0
+if [[ -L "${rundir}" ]]; then
+  printf 'firewall-rundir symlink\n'
+elif [[ ! -d "${rundir}" ]]; then
+  printf 'firewall-rundir missing\n'
+else
+  rundir_raw="$(stat -c '%f' "${rundir}" 2>/dev/null || true)"
+  rundir_uid="$(stat -c '%u' "${rundir}" 2>/dev/null || true)"
+  if [[ ! "${rundir_raw}" =~ ^[0-9a-fA-F]+$ || -z "${rundir_uid}" ]]; then
+    printf 'firewall-rundir unreadable\n'
+  else
+    rundir_perm=$((16#${rundir_raw} & 511))
+    if [[ "${rundir_uid}" != "0" ]]; then
+      printf 'firewall-rundir owner-%s\n' "${rundir_uid}"
+    elif (( (rundir_perm & 022) != 0 )); then
+      printf 'firewall-rundir writable\n'
+    else
+      printf 'firewall-rundir ok\n'
+    fi
+  fi
 fi
-printf 'firewall-mechanism present\n'
 if [[ -L "${marker}" ]]; then
   printf 'firewall-marker symlink\n'
-  exit 0
-fi
-if [[ ! -f "${marker}" ]]; then
+  printf 'firewall-hash missing\n'
+elif [[ ! -f "${marker}" ]]; then
   printf 'firewall-marker missing\n'
-  exit 0
-fi
-raw="$(stat -c '%f' "${marker}")"
-uid="$(stat -c '%u' "${marker}")"
-perm=$((16#${raw} & 511))
-boot="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)"
-marker_boot="$(awk '$1 == "boot-id" { print $2; exit }' "${marker}")"
-marker_hash="$(awk '$1 == "hash" || $1 == "digest" { print $2; exit }' "${marker}")"
-if [[ "${uid}" != "0" ]]; then
-  printf 'firewall-marker owner-%s\n' "${uid}"
-  exit 0
-fi
-if (( (perm & 18) != 0 )); then
-  printf 'firewall-marker writable\n'
-  exit 0
-fi
-  if [[ -z "${marker_boot}" || "${marker_boot}" != "${boot}" ]]; then
-    printf 'firewall-marker boot-id\n'
-    exit 0
+  printf 'firewall-hash missing\n'
+else
+  raw="$(stat -c '%f' "${marker}" 2>/dev/null || true)"
+  uid="$(stat -c '%u' "${marker}" 2>/dev/null || true)"
+  boot="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)"
+  marker_boot="$(awk '$1 == "boot-id" { print $2; exit }' "${marker}")"
+  marker_hash="$(awk '$1 == "hash" { print $2; exit }' "${marker}")"
+  marker_state="ok"
+  if [[ ! "${raw}" =~ ^[0-9a-fA-F]+$ || -z "${uid}" ]]; then
+    marker_state="unreadable"
+  else
+    perm=$((16#${raw} & 511))
+    if [[ "${uid}" != "0" ]]; then
+      marker_state="owner-${uid}"
+    elif (( (perm & 022) != 0 )); then
+      marker_state="writable"
+    elif [[ -z "${marker_boot}" || "${marker_boot}" != "${boot}" ]]; then
+      marker_state="boot-id"
+    elif [[ ! "${marker_hash}" =~ ^[0-9a-f]{64}$ ]]; then
+      marker_state="hash"
+    fi
   fi
-if [[ ! -f "${rules_v4}" || ! -f "${rules_v6}" ]]; then
-  printf 'firewall-marker rules-missing\n'
-  exit 0
+  printf 'firewall-marker %s\n' "${marker_state}"
+  if [[ "${marker_state}" == "ok" ]]; then
+    printf 'firewall-hash %s\n' "${marker_hash}"
+  else
+    printf 'firewall-hash missing\n'
+  fi
 fi
-expect="$(cat "${rules_v4}" "${rules_v6}" | sha256sum | awk '{ print $1 }')"
-if [[ -z "${marker_hash}" || "${marker_hash}" != "${expect}" ]]; then
-  printf 'firewall-marker hash\n'
-  exit 0
-fi
-printf 'firewall-marker ok\n'
 GUEST
 }
 

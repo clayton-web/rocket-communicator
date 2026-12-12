@@ -64,8 +64,10 @@ test_source_contract() {
   line="$(judge_loopback_text 'CLOSED 124')"
   [[ "${line}" == PASS* ]] || fail "timeout should pass: ${line}"
 
+  local repo_hash
+  repo_hash="$(repo_ruleset_hash)" || fail "repo ruleset hash"
   FAILURES=0
-  judge_guest_report "$(cat <<'EOF'
+  judge_guest_report "$(cat <<EOF
 os-id debian
 os-version 12
 rocket-exists yes
@@ -82,8 +84,9 @@ tool pivot_root /usr/sbin/pivot_root
 tool newuidmap /usr/bin/newuidmap
 tool newgidmap /usr/bin/newgidmap
 tool unshare /usr/bin/unshare
-firewall-mechanism present
+firewall-rundir ok
 firewall-marker ok
+firewall-hash ${repo_hash}
 EOF
 )" "22" >/dev/null
   [[ "${FAILURES}" -eq 0 ]] || fail "good report recorded failures"
@@ -105,8 +108,9 @@ tool pivot_root /usr/sbin/pivot_root
 tool newuidmap /usr/bin/newuidmap
 tool newgidmap /usr/bin/newgidmap
 tool unshare /usr/bin/unshare
-firewall-mechanism present
+firewall-rundir ok
 firewall-marker missing
+firewall-hash missing
 EOF
 )" "22" > /tmp/preflight-bad-report.txt
   grep -q 'FAIL rocket-user' /tmp/preflight-bad-report.txt || fail "sudo rocket was not failed"
@@ -114,8 +118,26 @@ EOF
   grep -q 'FAIL tool-iptables' /tmp/preflight-bad-report.txt || fail "legacy iptables was not failed"
   grep -q 'FAIL tool-ip6tables' /tmp/preflight-bad-report.txt || fail "missing ip6tables was not failed"
   grep -q 'FAIL tool-ip' /tmp/preflight-bad-report.txt || fail "relative ip was not failed"
-  grep -q 'FAIL firewall-attestation' /tmp/preflight-bad-report.txt || fail "missing marker was not failed"
+  grep -q 'FAIL firewall-attestation: marker missing' /tmp/preflight-bad-report.txt || fail "missing marker was not failed"
   rm -f /tmp/preflight-bad-report.txt
+  FAILURES=0
+  judge_guest_report "$(cat <<'EOF'
+firewall-rundir ok
+firewall-marker ok
+firewall-hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+EOF
+)" "22" > /tmp/preflight-hash-report.txt
+  grep -q 'FAIL firewall-attestation: marker hash does not match' /tmp/preflight-hash-report.txt || fail "hash mismatch was not failed"
+  rm -f /tmp/preflight-hash-report.txt
+  FAILURES=0
+  judge_guest_report "$(cat <<'EOF'
+firewall-rundir writable
+firewall-marker ok
+firewall-hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+EOF
+)" "22" > /tmp/preflight-rundir-report.txt
+  grep -q 'FAIL firewall-attestation: /run/rocket is writable' /tmp/preflight-rundir-report.txt || fail "writable /run/rocket was not failed"
+  rm -f /tmp/preflight-rundir-report.txt
 }
 
 write_tool() {
@@ -135,7 +157,8 @@ prepare_fixture() {
   OVERLAY_SBIN="${FIXTURE}/sbin"
   mkdir -p "${INSTANCE}" "${ROOTFS}/etc" "${ROOTFS}/proc/sys/kernel/random" "${ROOTFS}/dev" \
     "${ROOTFS}/bin" "${ROOTFS}/lib" "${ROOTFS}/usr/bin" "${ROOTFS}/run/rocket" \
-    "${OVERLAY_LOCAL}/bin" "${OVERLAY_LOCAL}/lib/rocket" "${OVERLAY_SBIN}"
+    "${OVERLAY_LOCAL}/bin" "${OVERLAY_LOCAL}/sbin" "${OVERLAY_SBIN}"
+  chmod 0755 "${ROOTFS}/run/rocket"
   cp "${ROOT}/scripts/guest/lima.template.yaml" "${INSTANCE}/lima.yaml"
   printf 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\n' > "${ROOTFS}/etc/os-release"
   printf 'passwd: files\ngroup: files\n' > "${ROOTFS}/etc/nsswitch.conf"
@@ -172,17 +195,32 @@ if [[ "${1:-}" == "true" ]]; then
 fi
 exec "$@"
 '
-  if [[ "${with_firewall}" == "yes" ]]; then
-    printf 'v4\n' > "${OVERLAY_LOCAL}/lib/rocket/firewall.v4.rules"
-    printf 'v6\n' > "${OVERLAY_LOCAL}/lib/rocket/firewall.v6.rules"
-    local hash
-    hash="$(cat "${OVERLAY_LOCAL}/lib/rocket/firewall.v4.rules" "${OVERLAY_LOCAL}/lib/rocket/firewall.v6.rules" | sha256sum | awk '{ print $1 }')"
-    printf 'boot-id %s\nhash %s\n' "11111111-2222-3333-4444-555555555555" "${hash}" > "${ROOTFS}/run/rocket/guest-firewall"
-    chmod 0444 "${ROOTFS}/run/rocket/guest-firewall"
-    write_tool "${OVERLAY_LOCAL}/sbin/rocket-guest-firewall" '#!/bin/bash
+  local boot="11111111-2222-3333-4444-555555555555"
+  local repo_hash wrong_hash
+  repo_hash="$(repo_ruleset_hash)"
+  wrong_hash="$(printf 'a%.0s' {1..64})"
+  case "${with_firewall}" in
+    yes)
+      printf 'boot-id %s\nhash %s\n' "${boot}" "${repo_hash}" > "${ROOTFS}/run/rocket/guest-firewall"
+      chmod 0444 "${ROOTFS}/run/rocket/guest-firewall"
+      ;;
+    mismatch)
+      printf 'boot-id %s\nhash %s\n' "${boot}" "${wrong_hash}" > "${ROOTFS}/run/rocket/guest-firewall"
+      chmod 0444 "${ROOTFS}/run/rocket/guest-firewall"
+      ;;
+    digest)
+      printf 'boot-id %s\ndigest %s\n' "${boot}" "${repo_hash}" > "${ROOTFS}/run/rocket/guest-firewall"
+      chmod 0444 "${ROOTFS}/run/rocket/guest-firewall"
+      ;;
+    rundir)
+      printf 'boot-id %s\nhash %s\n' "${boot}" "${repo_hash}" > "${ROOTFS}/run/rocket/guest-firewall"
+      chmod 0444 "${ROOTFS}/run/rocket/guest-firewall"
+      chmod 0777 "${ROOTFS}/run/rocket"
+      ;;
+  esac
+  write_tool "${OVERLAY_LOCAL}/sbin/rocket-guest-firewall" '#!/bin/bash
 echo MUTATED >&2
 exit 99'
-  fi
   cat > "${FIXTURE}/limactl" <<EOF
 #!/bin/bash
 set -euo pipefail
@@ -262,35 +300,42 @@ test_running_guest() {
   local out rc
   out="$(mktemp)"
   rc="$(run_preflight "${out}")"
-  if [[ "${rc}" != "0" && "${expect_firewall}" != "fail" ]]; then
-    printf '----- preflight output -----\n' >&2
+  if [[ "${rc}" != "0" && "${expect_firewall}" == "pass" ]]; then
+    printf '%s\n' '----- preflight output -----' >&2
     cat "${out}" >&2
   fi
-  if [[ "${expect_firewall}" == "skip" ]]; then
-    assert_eq "${rc}" "0" "skip-firewall exit"
-    assert_grep "${out}" 'PASS vm-exists'
-    assert_grep "${out}" 'PASS lima-yaml'
-    assert_grep "${out}" 'PASS guest-os'
-    assert_grep "${out}" 'PASS rocket-user'
-    assert_grep "${out}" 'PASS node'
-    assert_grep "${out}" 'PASS tool-iptables'
-    assert_grep "${out}" 'PASS tool-ip6tables'
-    assert_grep "${out}" 'PASS tool-unshare'
-    assert_grep "${out}" 'SKIP firewall-attestation'
-    assert_grep "${out}" 'PASS port-forwards'
-    assert_grep "${out}" 'PASS host-loopback'
-    assert_not_grep "${out}" 'MUTATED'
-  elif [[ "${expect_firewall}" == "fail" ]]; then
-    assert_eq "${rc}" "1" "missing-firewall exit"
-    assert_grep "${out}" 'FAIL firewall-attestation'
-    assert_not_grep "${out}" 'MUTATED'
-    assert_grep "${out}" 'PASS host-loopback'
-  else
-    assert_eq "${rc}" "0" "firewall-present exit"
-    assert_grep "${out}" 'PASS firewall-attestation'
-    assert_not_grep "${out}" 'MUTATED'
-    assert_grep "${out}" 'PASS host-loopback'
-  fi
+  case "${expect_firewall}" in
+    fail)
+      assert_eq "${rc}" "1" "missing-firewall exit"
+      assert_grep "${out}" 'FAIL firewall-attestation: marker missing'
+      assert_not_grep "${out}" 'SKIP firewall-attestation'
+      assert_not_grep "${out}" 'MUTATED'
+      assert_grep "${out}" 'PASS host-loopback'
+      ;;
+    hash)
+      assert_eq "${rc}" "1" "hash-mismatch exit"
+      assert_grep "${out}" 'FAIL firewall-attestation: marker hash does not match'
+      assert_not_grep "${out}" 'MUTATED'
+      ;;
+    digest)
+      assert_eq "${rc}" "1" "digest-key exit"
+      assert_grep "${out}" 'FAIL firewall-attestation: marker has no hash field'
+      assert_not_grep "${out}" 'PASS firewall-attestation'
+      assert_not_grep "${out}" 'MUTATED'
+      ;;
+    rundir)
+      assert_eq "${rc}" "1" "writable-rundir exit"
+      assert_grep "${out}" 'FAIL firewall-attestation: /run/rocket is writable'
+      assert_not_grep "${out}" 'MUTATED'
+      ;;
+    *)
+      assert_eq "${rc}" "0" "firewall-present exit"
+      assert_grep "${out}" 'PASS firewall-attestation'
+      assert_not_grep "${out}" 'SKIP firewall-attestation'
+      assert_not_grep "${out}" 'MUTATED'
+      assert_grep "${out}" 'PASS host-loopback'
+      ;;
+  esac
   rm -rf "${FIXTURE}" "${out}"
 }
 
@@ -343,6 +388,12 @@ LOOPBACK_MODE="refused"
 test_running_guest "no" "fail"
 LOOPBACK_MODE="refused"
 test_running_guest "yes" "pass"
+LOOPBACK_MODE="refused"
+test_running_guest "mismatch" "hash"
+LOOPBACK_MODE="refused"
+test_running_guest "digest" "digest"
+LOOPBACK_MODE="refused"
+test_running_guest "rundir" "rundir"
 test_failures
 
 printf 'preflight tests passed\n'

@@ -48,4 +48,4 @@ On the host, a Lima guest test session starts with the read-only preflight. It d
 pnpm --filter @aicaa/s2-action test:vm
 ```
 
-`scripts/guest/preflight.sh` is the same first step when the session is not the package script. The default `test` script does not run it, so the GitHub isolation job is unchanged. The preflight prints `PASS` or `FAIL` for each check and exits nonzero if any check fails. The guest firewall marker check runs only when that mechanism is installed; until then it prints `SKIP` and continues.
+`scripts/guest/preflight.sh` is the same first step when the session is not the package script. The default `test` script does not run it, so the GitHub isolation job is unchanged. The preflight prints `PASS` or `FAIL` for each check and exits nonzero if any check fails. A missing firewall marker fails the preflight. The marker's `hash` must be the sha256 of `scripts/guest/firewall.v4.rules` followed by `scripts/guest/firewall.v6.rules`, the same concatenation the worker hashes. `/run/rocket` must be owned by root and must not be group- or world-writable. The check does not run the firewall oneshot.
