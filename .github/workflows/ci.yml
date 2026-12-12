@@ -414,6 +414,9 @@ jobs:
     name: Android ktlint, unit tests, api-contract, debug build
     runs-on: ubuntu-latest
     needs: contracts
+    env:
+      # Same directory Gradle passes as robolectric.dependency.dir.
+      ROBOLECTRIC_DEPENDENCY_DIR: ${{ github.workspace }}/.robolectric
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -473,9 +476,43 @@ jobs:
         working-directory: apps/android
         run: ./gradlew ktlintCheck --no-daemon
 
+      # Robolectric 4.14.1 otherwise downloads android-all from Maven Central
+      # inside the test JVM (MavenArtifactFetcher, one HttpURLConnection, no
+      # retry). Restore the jar, and on a miss fetch it once before tests.
+      - name: Restore Robolectric android-all cache
+        id: robolectric-jars
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ github.workspace }}/.robolectric
+          key: robolectric-android-all-4.14.1-${{ hashFiles('apps/android/robolectric-android-all.sha512') }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch Robolectric android-all (cache miss only, single attempt)
+        if: steps.robolectric-jars.outputs.cache-hit != 'true'
+        run: bash apps/android/scripts/robolectric-android-all.sh fetch
+
+      - name: Verify Robolectric android-all
+        run: bash apps/android/scripts/robolectric-android-all.sh verify
+
+      - name: Save Robolectric android-all cache
+        if: steps.robolectric-jars.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ github.workspace }}/.robolectric
+          key: ${{ steps.robolectric-jars.outputs.cache-primary-key }}
+
       - name: Android unit tests
         working-directory: apps/android
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: |
+          set -euo pipefail
+          while read -r version _; do
+            [[ -z "${version}" || "${version}" == \#* ]] && continue
+            jar="${ROBOLECTRIC_DEPENDENCY_DIR}/android-all-instrumented-${version}.jar"
+            if [[ ! -f "${jar}" ]]; then
+              echo "::error::Robolectric android-all is not a file at ${jar}"
+              exit 1
+            fi
+          done < robolectric-android-all.sha512
+          ./gradlew testDebugUnitTest --no-daemon
 
       - name: Android api-contract compile
         working-directory: apps/android
