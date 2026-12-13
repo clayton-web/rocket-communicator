@@ -15,6 +15,7 @@ import { deriveOperationKey, type IntendedOperation } from './operation-key.js';
 import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
+import type { GuestFirewallState } from './guest-firewall.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -70,6 +71,16 @@ export interface ExecutionHostOptions {
   readonly afterTick?: () => Promise<void>;
   /** Missing claim refuses the approve control. An unsigned row cannot advance a step. */
   readonly approvals?: ApprovalVerifier;
+  /**
+   * Required. Live hosts read the root attestation. A missing checker is
+   * treated as unverified so a caller cannot skip the check by omission.
+   */
+  readonly guestFirewall?: () => Promise<GuestFirewallState>;
+  /**
+   * Root's first-failure flag. While true no task is claimed or launched and
+   * in-flight gates refuse consequential forwards. A throw counts as true.
+   */
+  readonly claimsSuspended?: () => boolean | Promise<boolean>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -205,7 +216,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         model: row.model,
         capability: row.capability,
         inputTokens: row.inputTokens,
+        cachedInputTokens: row.cachedInputTokens,
         outputTokens: row.outputTokens,
+        providerReportedUsd: row.providerReportedUsd,
         measurement: row.measurement,
         pricingVersion: row.pricingVersion,
       });
@@ -215,6 +228,34 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         throw new Error('usage_missing');
       }
     }
+  }
+
+  async function readLatch(): Promise<'clear' | 'set' | 'unreadable'> {
+    if (!options.orgStop) return 'clear';
+    try {
+      return (await options.orgStop.isSet()) ? 'set' : 'clear';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`execution_org_stop read failed: ${message}`);
+      return 'unreadable';
+    }
+  }
+
+  /** An external latch cancels in-flight work the same way stop_everything does. */
+  async function holdForExternalLatch(now: number): Promise<void> {
+    const live = coordinator
+      .tasks()
+      .some(
+        (task) =>
+          task.status === 'queued' ||
+          task.status === 'running' ||
+          task.status === 'awaiting_approval',
+      );
+    options.launcher.stop?.();
+    halted = true;
+    if (!live) return;
+    graceful = true;
+    await coordinator.stopEverything(now);
   }
 
   async function recordOrgStop(
@@ -250,8 +291,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     if (!taskId) return;
     if (control.kind === 'cancel') {
       if (coordinator.task(taskId)) {
-        remember(taskId, 'cancelled');
-        await coordinator.cancel(taskId);
+        await cancelTask(taskId, 'cancelled');
         return;
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
@@ -259,10 +299,14 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       return;
     }
     if (control.kind === 'approve') {
+      const gate = await readLatch();
+      if (gate !== 'clear') {
+        if (gate === 'set') await holdForExternalLatch(now);
+        return;
+      }
       const started = approvalStarted.get(taskId);
       if (started === undefined || now - started > APPROVAL_WINDOW_MS) {
-        remember(taskId, 'approval_window');
-        await coordinator.cancel(taskId);
+        await cancelTask(taskId, 'approval_window');
         approvalStarted.delete(taskId);
         return;
       }
@@ -296,8 +340,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       !control.redirectUrl ||
       !current
     ) {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     let next: string;
@@ -307,25 +350,66 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       next = deriveOperationKey({ ...current, method, target: control.redirectUrl });
       currentKey = deriveOperationKey(current);
     } catch {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     if (next !== currentKey) {
-      remember(taskId, 'redirect_refused');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'redirect_refused');
       return;
     }
     redirects.push({ taskId, operationKey: next, digest: control.redirectDigest });
   }
 
+  async function cancelTask(taskId: string, reason: string): Promise<void> {
+    options.launcher.abort?.(taskId);
+    remember(taskId, reason);
+    await coordinator.cancel(taskId);
+  }
+
   async function expireApprovals(now: number): Promise<void> {
     for (const [taskId, started] of approvalStarted) {
       if (now - started <= APPROVAL_WINDOW_MS) continue;
-      remember(taskId, 'approval_window');
-      await coordinator.cancel(taskId);
+      await cancelTask(taskId, 'approval_window');
       approvalStarted.delete(taskId);
     }
+  }
+
+  function abortTerminalInFlight(): void {
+    for (const task of coordinator.tasks()) {
+      if (!inflight.has(task.id) || !TERMINAL.has(task.status)) continue;
+      options.launcher.abort?.(task.id);
+    }
+  }
+
+  let suspendedBefore = false;
+
+  async function readSuspension(): Promise<boolean> {
+    let suspended = true;
+    try {
+      suspended = options.claimsSuspended ? await options.claimsSuspended() : false;
+    } catch {
+      suspended = true;
+    }
+    if (suspended !== suspendedBefore) {
+      console.error(suspended ? 'guest_firewall_suspended' : 'guest_firewall_resumed');
+    }
+    suspendedBefore = suspended;
+    options.launcher.pauseForwards?.(suspended);
+    return suspended;
+  }
+
+  async function requireFirewall(): Promise<void> {
+    let status: GuestFirewallState = 'unverified';
+    try {
+      if (options.guestFirewall) status = await options.guestFirewall();
+    } catch {
+      status = 'unverified';
+    }
+    if (status === 'present') return;
+    halted = true;
+    const code = status === 'missing' ? 'guest_firewall_missing' : 'guest_firewall_unverified';
+    console.error(code);
+    throw new Error(code);
   }
 
   async function claimTasks(now: number): Promise<void> {
@@ -469,6 +553,8 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     tickCount += 1;
     const now = options.now();
     await queue.sweepLost(now);
+    const latch = await readLatch();
+    if (latch === 'set') await holdForExternalLatch(now);
     const controls = await queue.claimControls({
       organizationId: options.organizationId,
       workerId: options.workerId,
@@ -481,13 +567,20 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(control.id, options.workerId, 'finished');
     }
     await expireApprovals(now);
+    const beforeRelease = await readLatch();
+    if (beforeRelease === 'set') await holdForExternalLatch(now);
+    if (beforeRelease !== 'clear') halted = true;
     if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) halted = true;
-    if (await options.orgStop?.isSet()) halted = true;
-    if (!halted) await claimTasks(now);
+    await requireFirewall();
+    const suspended = await readSuspension();
+    if (!halted && !suspended) await claimTasks(now);
     await options.beforeStep?.();
-    await coordinator.step(now);
+    const releaseGate = beforeRelease === 'clear' ? await readLatch() : beforeRelease;
+    if (releaseGate === 'set') await holdForExternalLatch(now);
+    if (releaseGate === 'clear') await coordinator.step(now);
     trackApprovals(now);
-    if (!halted) launchAssigned();
+    if (!halted && !suspended) launchAssigned();
+    abortTerminalInFlight();
     await syncUsage();
     await finishTerminal();
     releaseWake();
@@ -509,19 +602,28 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     async serve(input) {
       const pollMs = input.pollMs ?? POLL_MS;
       let polls = 0;
-      while (!input.signal.aborted) {
-        await tick();
-        polls += 1;
-        if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, pollMs);
-          const stop = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          if (input.signal.aborted) stop();
-          else input.signal.addEventListener('abort', stop, { once: true });
-        });
+      try {
+        while (!input.signal.aborted) {
+          await tick();
+          polls += 1;
+          if (input.maxPolls !== undefined && polls >= input.maxPolls) return;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, pollMs);
+            const stop = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            if (input.signal.aborted) stop();
+            else input.signal.addEventListener('abort', stop, { once: true });
+          });
+        }
+      } catch (error) {
+        try {
+          await shutdown(options.now());
+        } catch {
+          // The firewall failure is the error to surface.
+        }
+        throw error;
       }
       await shutdown(options.now());
     },

@@ -1,0 +1,25 @@
+[Unit]
+Description=Rocket guest execution worker
+Requires=rocket-guest-firewall.service
+After=rocket-guest-firewall.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=rocket
+Group=rocket
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/rocket/worker.env
+ExecCondition=/usr/local/sbin/rocket-guest-stop-condition
+ExecStartPre=+/usr/local/sbin/rocket-guest-firewall check
+ExecStart=/usr/local/bin/rocket-guest-worker
+ExecStopPost=+/usr/local/sbin/rocket-guest-stop-record
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=77
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

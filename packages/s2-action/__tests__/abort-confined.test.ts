@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -188,6 +188,39 @@ describe('late abort', () => {
       } catch {
         // already gone
       }
+    }
+  });
+});
+
+describe('confined id map', () => {
+  it.skipIf(!tool('unshare'))('kills the unshare child when newuidmap fails', async () => {
+    const bin = mkdtempSync(path.join(tmpdir(), 's2-nomap-'));
+    const saved = process.env.PATH;
+    writeFileSync(path.join(bin, 'newuidmap'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    chmodSync(path.join(bin, 'newuidmap'), 0o755);
+    process.env.PATH = `${bin}:${saved ?? ''}`;
+    const table = (): string => {
+      try {
+        return execFileSync('ps', ['-eo', 'pid,ppid,cmd'], { encoding: 'utf8' });
+      } catch {
+        return '';
+      }
+    };
+    try {
+      expect(() => spawnConfined('sleep', ['47'])).toThrow();
+      const started = Date.now();
+      let ours: string[] = [];
+      while (Date.now() - started < 2_000) {
+        const rows = table().split('\n');
+        ours = rows.filter((line) => line.includes(` ${process.pid} `) && line.includes('unshare'));
+        if (!table().includes('sleep 47') && ours.length === 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      expect(table()).not.toContain('sleep 47');
+      expect(ours).toEqual([]);
+    } finally {
+      process.env.PATH = saved;
+      rmSync(bin, { recursive: true, force: true });
     }
   });
 });

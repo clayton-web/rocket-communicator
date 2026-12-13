@@ -26,6 +26,7 @@
     "lint": "eslint .",
     "pretest": "pnpm --filter @aicaa/rocket-core build && tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "test:vm": "bash ../../scripts/guest/preflight.sh && pnpm test",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

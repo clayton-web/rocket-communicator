@@ -55,6 +55,7 @@ function harness(now: () => number, slots: 1 | 2 | 3 = 2, approvals?: ApprovalVe
     workerId: 'host-1',
   });
   const host = createExecutionHost({
+    guestFirewall: async () => 'present',
     coordinator,
     queue,
     organizationId: 'org_test',
@@ -206,6 +207,148 @@ describe('execution host worker', () => {
     expect(host.report().tasks[0]?.status).toBe('cancelled');
     expect(host.report().dispatches).toEqual([]);
     expect(APPROVAL_WINDOW_MS).toBe(120_000);
+  });
+
+  it('an external stop latch cancels an in-flight task before approval can release it', async () => {
+    let latched = false;
+    let now = 0;
+    let stopped = false;
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-ext-latch-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: {
+        launch: async () => ({ ok: true, effects: 0 }),
+        stop() {
+          stopped = true;
+        },
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => now,
+      approvals: {
+        claim: async ({ approvalId }, commit) => {
+          if (approvalId !== 'cap-ext') return { ok: false, reason: 'approval_unverified' };
+          return commit() ? { ok: true } : { ok: false, reason: 'approval_unverified' };
+        },
+      },
+      orgStop: {
+        isSet: async () => latched,
+        set: async () => {
+          latched = true;
+        },
+      },
+    });
+    await enqueue(queue, {
+      taskId: 'waiting',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/submit',
+      turns: [
+        { action: null, signals: signals(), approval: true },
+        turn('send', {
+          consequential: { key: digest('not-the-key') },
+          usage: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        }),
+      ],
+    });
+    await host.tick();
+    expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
+    expect(host.report().dispatches).toEqual([]);
+    latched = true;
+    now = 7_000;
+    await queue.enqueueControl({
+      id: 'ctrl-approve',
+      organizationId: 'org_test',
+      kind: 'approve',
+      taskId: 'waiting',
+      approvalId: 'cap-ext',
+      nowMs: now,
+    });
+    await host.tick();
+    expect(host.report().dispatches).toEqual([]);
+    expect(stopped).toBe(true);
+    expect(host.report().tasks[0]).toMatchObject({
+      status: 'cancelled',
+      stopReason: 'stop_everything',
+    });
+  });
+
+  it('does not release an approval when the stop latch cannot be read', async () => {
+    let now = 0;
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-read-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: { launch: async () => ({ ok: true, effects: 0 }) },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => now,
+      approvals: {
+        claim: async ({ approvalId }, commit) => {
+          if (approvalId !== 'cap-ext') return { ok: false, reason: 'approval_unverified' };
+          return commit() ? { ok: true } : { ok: false, reason: 'approval_unverified' };
+        },
+      },
+      orgStop: {
+        isSet: async () => {
+          if (now > 0) throw new Error('latch unreadable');
+          return false;
+        },
+        set: async () => undefined,
+      },
+    });
+    await enqueue(queue, {
+      taskId: 'waiting',
+      method: 'POST',
+      targetUrl: 'https://10.88.1.1:8443/submit',
+      turns: [
+        { action: null, signals: signals(), approval: true },
+        turn('send', {
+          consequential: { key: digest('not-the-key') },
+          usage: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        }),
+      ],
+    });
+    await host.tick();
+    expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
+    now = 7_000;
+    await queue.enqueueControl({
+      id: 'ctrl-approve',
+      organizationId: 'org_test',
+      kind: 'approve',
+      taskId: 'waiting',
+      approvalId: 'cap-ext',
+      nowMs: now,
+    });
+    const logged: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      logged.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      await host.tick();
+    } finally {
+      console.error = original;
+    }
+    expect(logged.some((line) => line.includes('latch unreadable'))).toBe(true);
+    expect(host.report().dispatches).toEqual([]);
+    expect(host.report().tasks[0]?.status).toBe('awaiting_approval');
   });
 
   it('does not treat a stated sub-goal change as progress', async () => {
@@ -558,6 +701,7 @@ describe('execution host worker', () => {
       const queue = createMemoryQueue();
       const logged: string[] = [];
       const host = createExecutionHost({
+        guestFirewall: async () => 'present',
         coordinator: createExecutionCoordinator({
           slots: 1,
           root,
@@ -688,6 +832,56 @@ describe('execution host worker', () => {
     const row = host.report().usage.find((entry) => entry.taskId === 'priced');
     expect(row?.state).toBe('settled');
     expect(row && Number.isFinite(row.costNano) && row.costNano > 0).toBe(true);
+  });
+});
+
+describe('guest firewall first-failure suspension', () => {
+  it('lets an in-flight task continue but claims and launches nothing new until the flag clears', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-host-'));
+    const queue = createMemoryQueue();
+    const base = createSlotLauncher({ root });
+    const pauses: boolean[] = [];
+    let suspended = false;
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      claimsSuspended: () => suspended,
+      coordinator: createExecutionCoordinator({
+        slots: 2,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: {
+        ...base,
+        pauseForwards: (paused: boolean) => {
+          pauses.push(paused);
+        },
+      },
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 0,
+    });
+    await enqueue(queue, { taskId: 'first', turns: [turn('a'), turn('b'), turn('c'), turn('d')] });
+    await host.tick();
+    expect(base.calls.map((call) => call.taskId)).toEqual(['first']);
+    const stepsBefore = host.report().tasks.find((task) => task.id === 'first');
+    suspended = true;
+    await enqueue(queue, { taskId: 'second', turns: [turn('e'), turn('f')] });
+    await host.tick();
+    await host.tick();
+    const during = host.report();
+    expect(during.halted).toBe(false);
+    expect(during.tasks.map((task) => task.id)).toEqual(['first']);
+    expect(during.tasks[0]).not.toEqual(stepsBefore);
+    expect(base.calls).toHaveLength(1);
+    expect(pauses).toContain(true);
+    suspended = false;
+    await host.tick();
+    expect(pauses.at(-1)).toBe(false);
+    expect(host.report().tasks.map((task) => task.id)).toContain('second');
+    expect(base.calls.map((call) => call.taskId)).toContain('second');
   });
 });
 
@@ -880,6 +1074,7 @@ describe('host loop', () => {
       },
     };
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -984,6 +1179,7 @@ describe('host loop', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-fail-'));
     const queue = createMemoryQueue();
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -1019,6 +1215,7 @@ describe('host loop', () => {
       return heartbeat(input);
     };
     const closing = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,
@@ -1067,6 +1264,7 @@ describe('host loop', () => {
       release = resolve;
     });
     const host = createExecutionHost({
+      guestFirewall: async () => 'present',
       coordinator: createExecutionCoordinator({
         slots: 1,
         root,

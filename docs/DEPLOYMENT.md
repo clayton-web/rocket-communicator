@@ -423,7 +423,7 @@ The endpoint has two independently gated phases: a **capture** phase observing c
 
 `stopEverything` also records `execution_host_liveness.graceful_stop_at` for that worker. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. A later process with the same worker id loads the column and refuses tasks until it is cleared. A different worker id does not carry that column.
 
-Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md).
+Resuming after a stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md). Restarting `rocket-guest-firewall.service` also stops the worker (`Requires=`), which writes `execution_org_stop` and `/var/lib/rocket/org-stop`. The worker environment file is `/etc/rocket/worker.env`, mode `0600`, owner `root:root`.
 
 1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
 2. Delete the organization's stop row:
@@ -443,7 +443,9 @@ WHERE worker_id = '<worker-id>'
 
 Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
 
-4. Start the worker.
+4. As root, remove `/var/lib/rocket/org-stop`.
+5. If the unit is start-limited, `systemctl reset-failed rocket-guest-worker.service`.
+6. `systemctl start rocket-guest-worker.service`.
 
 ### Multiple execution hosts
 

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -224,6 +225,11 @@ export async function launchScenario(
     slotIndex?: number;
     /** Aborting stops the confined scenario so shutdown can finish the launch. */
     signal?: AbortSignal;
+    /** Keep the run directory for a caller that still has to read it. */
+    retainRunDir?: boolean;
+    onRunDir?: (dir: string) => void;
+    onConfined?: (info: { innerPid: number; wrapperPid: number }) => void;
+    onAbortSignal?: (signal: NodeJS.Signals, pid: number) => void;
   } = {},
 ): Promise<LaunchResult> {
   if (options.evidenceRoot && existsSync(stopFile(options.evidenceRoot))) {
@@ -245,47 +251,55 @@ export async function launchScenario(
   const root = path.join(tmpdir(), 's2-action');
   mkdirSync(root, { recursive: true, mode: 0o711 });
   chmodSync(root, 0o711);
-  const runDir = mkdtempSync(path.join(root, 'run-'));
-  writeCerts(runDir);
-  writeFileSync(
-    path.join(runDir, 'scenario.json'),
-    JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
-  );
-  if (options.signal?.aborted) {
-    return fail(scenario, 'stopped');
-  }
-  const { child, logs, innerPid } = startConfined(
-    runDir,
-    scenario,
-    options.evidenceRoot ?? '',
-    options.slotIndex ?? null,
-  );
-  // unshare does not forward SIGTERM. inner.js is namespace PID 1 and installs
-  // no SIGTERM handler, so the kernel drops that signal and a real scenario
-  // ends on the grace SIGKILL, not on TERM. Signal the inner pid now, before
-  // the caller waits. Killing PID 1 tears the namespace down; the wrapper is
-  // not signaled here, so this wait resolves only after the inner is gone.
-  const onAbort = () => {
-    abortConfined(child, innerPid);
-  };
-  if (options.signal?.aborted) onAbort();
-  else options.signal?.addEventListener('abort', onAbort, { once: true });
-  let finished = false;
+  let runDir = '';
   try {
-    finished = await waitExit(child, 180_000);
+    runDir = mkdtempSync(path.join(root, 'run-'));
+    options.onRunDir?.(runDir);
+    writeCerts(runDir);
+    writeFileSync(
+      path.join(runDir, 'scenario.json'),
+      JSON.stringify({ bodyKind: 'urlencoded', cost: '0', ...(options.scenarioFile ?? {}) }),
+    );
+    if (options.signal?.aborted) {
+      return { ...fail(scenario, 'stopped'), refused: true };
+    }
+    const { child, logs, innerPid } = startConfined(
+      runDir,
+      scenario,
+      options.evidenceRoot ?? '',
+      options.slotIndex ?? null,
+    );
+    options.onConfined?.({ innerPid, wrapperPid: child.pid ?? 0 });
+    // inner.js has no SIGTERM handler. While it is inside spawnSync a handler
+    // would not run anyway, so the grace SIGKILL is what ends the namespace.
+    // The gate keeps accepting during that window unless bridge-stop is there
+    // before SIGTERM. Cleanup of subordinate-owned files is done here, after
+    // the process is gone.
+    const onAbort = () => {
+      if (!deliverBridgeStop(runDir)) killGate(child, innerPid);
+      abortConfined(child, innerPid, ABORT_GRACE_MS, options.onAbortSignal);
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    let finished = false;
+    try {
+      finished = await waitExit(child, 180_000);
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+    if (!finished) {
+      child.kill('SIGKILL');
+      return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
+    }
+    const resultPath = path.join(runDir, 'verdict', 'result.json');
+    if (!existsSync(resultPath))
+      return fail(scenario, `no result\n${logs.stderr.slice(-2000)}\n${logs.stdout.slice(-2000)}`);
+    const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
+    if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
+    return { ...parsed, runDir };
   } finally {
-    options.signal?.removeEventListener('abort', onAbort);
+    if (runDir && options.retainRunDir !== true) removeRunDir(runDir);
   }
-  if (!finished) {
-    child.kill('SIGKILL');
-    return fail(scenario, `timed out\n${logs.stderr.slice(-2000)}`);
-  }
-  const resultPath = path.join(runDir, 'verdict', 'result.json');
-  if (!existsSync(resultPath))
-    return fail(scenario, `no result\n${logs.stderr.slice(-2000)}\n${logs.stdout.slice(-2000)}`);
-  const parsed = JSON.parse(readFileSync(resultPath, 'utf8')) as LaunchResult;
-  if (parsed.error && logs.stderr) parsed.error = `${parsed.error}\n${logs.stderr.slice(-1000)}`;
-  return { ...parsed, runDir };
 }
 
 /**
@@ -296,11 +310,31 @@ export async function launchScenario(
 export async function withAdapterRun(
   keys: { publicKeyPem: string; privateKeyPem: string },
   fn: (session: AdapterSession) => Promise<void>,
+  options: { retainRunDir?: boolean } = {},
+): Promise<LaunchResult> {
+  const root = path.join(tmpdir(), 's2-action');
+  mkdirSync(root, { recursive: true, mode: 0o711 });
+  chmodSync(root, 0o711);
+  let runDir = '';
+  try {
+    return await runAdapter(keys, fn, (dir) => {
+      runDir = dir;
+    });
+  } finally {
+    if (runDir && options.retainRunDir !== true) removeRunDir(runDir);
+  }
+}
+
+async function runAdapter(
+  keys: { publicKeyPem: string; privateKeyPem: string },
+  fn: (session: AdapterSession) => Promise<void>,
+  rememberDir: (dir: string) => void,
 ): Promise<LaunchResult> {
   const root = path.join(tmpdir(), 's2-action');
   mkdirSync(root, { recursive: true, mode: 0o711 });
   chmodSync(root, 0o711);
   const runDir = mkdtempSync(path.join(root, 'run-'));
+  rememberDir(runDir);
   writeCerts(runDir);
   writeFileSync(
     path.join(runDir, 'scenario.json'),
@@ -406,6 +440,100 @@ export function confinedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 /** How long a confined child may take to exit after SIGTERM before SIGKILL. */
 export const ABORT_GRACE_MS = 8_000;
 
+/** Same path gate.ts reads. Present means every later forward is refused. */
+function bridgeStopFile(runDir: string): string {
+  return path.join(runDir, 'bridge-stop');
+}
+
+/** Same name gate.ts reads. Present means the gate forwards no consequential request. */
+export const FORWARD_PAUSE_FILE = 'forward-pause';
+
+/**
+ * Write or remove the pause marker in a run directory. True when the directory
+ * is in the requested state. The gate treats an unreadable marker as paused.
+ */
+export function setForwardPause(runDir: string, paused: boolean): boolean {
+  const file = path.join(runDir, FORWARD_PAUSE_FILE);
+  try {
+    if (paused) writeFileSync(file, 'firewall\n', { mode: 0o644 });
+    else rmSync(file, { force: true });
+  } catch {
+    // The state check below reports the failure.
+  }
+  return existsSync(file) === paused;
+}
+
+/** Write the marker the gate already checks. True when the gate can see it. */
+function deliverBridgeStop(runDir: string): boolean {
+  const file = bridgeStopFile(runDir);
+  try {
+    writeFileSync(file, 'abort\n', { flag: 'wx', mode: 0o644 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+  }
+  return existsSync(file);
+}
+
+function descendantPids(root: number): number[] {
+  const found: number[] = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    found.push(current);
+    let listed = '';
+    try {
+      listed = execFileSync('ps', ['--ppid', String(current), '-o', 'pid='], { encoding: 'utf8' });
+    } catch {
+      continue;
+    }
+    for (const line of listed.split('\n')) {
+      const pid = Number(line.trim());
+      if (pid) pending.push(pid);
+    }
+  }
+  return found;
+}
+
+function processCommand(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function wrapperExited(holder: {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+}): boolean {
+  return holder.exitCode !== null || holder.signalCode !== null;
+}
+
+/**
+ * The stop file could not be written. Kill the gate so it cannot forward.
+ * After the wrapper has exited, do nothing: the pid may have been reused.
+ */
+function killGate(
+  holder: {
+    readonly exitCode: number | null;
+    readonly signalCode: NodeJS.Signals | null;
+  },
+  innerPid: number,
+): void {
+  if (wrapperExited(holder)) return;
+  let killed = false;
+  for (const pid of descendantPids(innerPid)) {
+    if (wrapperExited(holder)) return;
+    if (!processCommand(pid).includes('gate.js')) continue;
+    if (wrapperExited(holder)) return;
+    signalPid(pid, 'SIGKILL');
+    killed = true;
+  }
+  if (killed || wrapperExited(holder)) return;
+  signalPid(innerPid, 'SIGKILL');
+}
+
 /**
  * SIGTERM the inner process. util-linux unshare does not forward that signal.
  * The real inner.js is namespace PID 1 with no SIGTERM handler, so the kernel
@@ -423,11 +551,12 @@ export function abortConfined(
   },
   innerPid: number,
   graceMs = ABORT_GRACE_MS,
+  onSignal?: (signal: NodeJS.Signals, pid: number) => void,
 ): void {
   if (holder.exitCode !== null || holder.signalCode !== null) return;
-  signalPid(innerPid, 'SIGTERM');
+  signalPid(innerPid, 'SIGTERM', onSignal);
   const timer = setTimeout(() => {
-    if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL');
+    if (pidAlive(innerPid)) signalPid(innerPid, 'SIGKILL', onSignal);
   }, graceMs);
   timer.unref();
   holder.once('exit', () => clearTimeout(timer));
@@ -458,34 +587,142 @@ export function spawnConfined(
     { stdio: ['ignore', 'pipe', 'pipe'], env: confinedEnv() },
   );
   prepare?.(child);
-  const innerPid = waitForChild(child.pid ?? 0);
-  const ids = subordinateMaps(slotIndex);
-  execFileSync('newuidmap', [
-    String(innerPid),
-    '0',
-    String(uid),
-    '1',
-    '1',
-    String(ids.uid.hostStart),
-    String(ids.uid.count),
-  ]);
-  execFileSync('newgidmap', [
-    String(innerPid),
-    '0',
-    String(gid),
-    '1',
-    '1',
-    String(ids.gid.hostStart),
-    String(ids.gid.count),
-  ]);
+  let innerPid = 0;
+  try {
+    innerPid = waitForChild(child.pid ?? 0);
+    const ids = subordinateMaps(slotIndex);
+    execFileSync('newuidmap', [
+      String(innerPid),
+      '0',
+      String(uid),
+      '1',
+      '1',
+      String(ids.uid.hostStart),
+      String(ids.uid.count),
+    ]);
+    execFileSync('newgidmap', [
+      String(innerPid),
+      '0',
+      String(gid),
+      '1',
+      '1',
+      String(ids.gid.hostStart),
+      String(ids.gid.count),
+    ]);
+  } catch (error) {
+    reapConfined(child, innerPid);
+    throw error;
+  }
   return { child, innerPid };
 }
 
-function signalPid(pid: number, signal: NodeJS.Signals): void {
+function reapConfined(child: ReturnType<typeof spawn>, innerPid: number): void {
+  if (innerPid > 0) signalPid(innerPid, 'SIGKILL');
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
+  }
+  child.once('exit', () => undefined);
+}
+
+function signalPid(
+  pid: number,
+  signal: NodeJS.Signals,
+  onSignal?: (signal: NodeJS.Signals, pid: number) => void,
+): void {
+  onSignal?.(signal, pid);
   try {
     process.kill(pid, signal);
   } catch {
     // already exited
+  }
+}
+
+function removeRunDir(dir: string): void {
+  const listed = path.join(dir, 'cleanup-paths');
+  if (existsSync(listed)) {
+    for (const target of readFileSync(listed, 'utf8').split('\n')) {
+      if (!target.startsWith('/tmp/')) continue;
+      spawnSyncQuiet(target);
+      const outside = tryRemove(target);
+      if (outside) console.error(`s2 temp cleanup failed: ${target}: ${outside}`);
+    }
+  }
+  spawnSyncQuiet(path.join(dir, 'rootfs'));
+  const failure = tryRemove(dir);
+  if (!failure) return;
+  reclaimSubuidTree(dir);
+  const again = tryRemove(dir);
+  if (again) console.error(`s2 temp cleanup failed: ${dir}: ${again}`);
+}
+
+function tryRemove(dir: string): string | null {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return existsSync(dir) ? 'still present' : null;
+}
+
+function reclaimSubuidTree(dir: string): void {
+  let uidRange: { start: number; count: number };
+  let gidRange: { start: number; count: number };
+  try {
+    uidRange = readSubid('/etc/subuid');
+    gidRange = readSubid('/etc/subgid');
+  } catch {
+    return;
+  }
+  const uid = Number(execFileSync('id', ['-u'], { encoding: 'utf8' }).trim());
+  const gid = Number(execFileSync('id', ['-g'], { encoding: 'utf8' }).trim());
+  const holder = spawn('unshare', ['--user', '--fork', '--kill-child', 'sleep', '30'], {
+    stdio: 'ignore',
+  });
+  const inner = waitForChild(holder.pid ?? 0);
+  try {
+    execFileSync('newuidmap', [
+      String(inner),
+      '0',
+      String(uid),
+      '1',
+      '1',
+      String(uidRange.start),
+      String(uidRange.count),
+    ]);
+    execFileSync('newgidmap', [
+      String(inner),
+      '0',
+      String(gid),
+      '1',
+      '1',
+      String(gidRange.start),
+      String(gidRange.count),
+    ]);
+    execFileSync('nsenter', ['-t', String(inner), '-U', '--', 'chown', '-R', '0:0', dir]);
+    execFileSync('nsenter', ['-t', String(inner), '-U', '--', 'chmod', '-R', 'u+rwx', dir]);
+  } catch (error) {
+    console.error(
+      `s2 temp reclaim failed: ${dir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    signalPid(inner, 'SIGKILL');
+    try {
+      holder.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
+  }
+}
+
+function spawnSyncQuiet(mount: string): void {
+  try {
+    execFileSync('umount', ['-l', mount], { stdio: 'ignore' });
+  } catch {
+    // not mounted
   }
 }
 

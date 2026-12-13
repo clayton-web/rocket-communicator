@@ -405,4 +405,86 @@ describe('egress follow-ups', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('redacts secrets embedded in free-text values and stays bounded', () => {
+    const secret = 's2-note-secret';
+    const cases = [
+      `{"note":"password=${secret}"}`,
+      `{"note":"password = ${secret}"}`,
+      `{"note":"Password:${secret}"}`,
+      `{"note":"PASSWORD: \\"${secret}\\""}`,
+      `{"note":"{\\"password\\":\\"${secret}\\"}"}`,
+      `{"note":"see ?token=${secret}&x=1"}`,
+      `{"note":"password=${secret} token=${secret}"}`,
+      `{"items":[{"note":"api_key=${secret}"},{"note":"hello"}]}`,
+      `{"items":[{"note":"client_secret=${secret} private_key=${secret}"}]}`,
+    ];
+    for (const sample of cases) {
+      const scrubbed = redactDiagnostic(sample);
+      expect(scrubbed, sample).not.toContain(secret);
+      expect(scrubbed, sample).toContain('[redacted]');
+    }
+    const prose = redactDiagnostic(`{"note":"the password policy is public and sort_key=name"}`);
+    expect(prose).toContain('the password policy is public');
+    expect(prose).toContain('sort_key=name');
+    const listed = redactDiagnostic(
+      '{"items":[{"note":"keep-me"},{"note":"password=s2-note-secret"}]}',
+    );
+    expect(listed).toContain('keep-me');
+    const bearer = redactDiagnostic('{"note":"use Bearer s2-note-secret today"}');
+    expect(bearer).not.toContain('s2-note-secret');
+    expect(bearer).toContain('Bearer [redacted]');
+    expect(bearer).toContain('today');
+    const prefixed = redactDiagnostic('{"note":"sk-testFixtureKey123 sb_secret_fixtureValue"}');
+    expect(prefixed).not.toContain('testFixtureKey123');
+    expect(prefixed).not.toContain('fixtureValue');
+    const jwt = redactDiagnostic(
+      '{"note":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"}',
+    );
+    expect(jwt).not.toContain('eyJhbGci');
+    expect(jwt).toContain('[redacted]');
+    const pem = redactDiagnostic(
+      '{"note":"-----BEGIN PRIVATE KEY-----\\nQUJDREVGR0hJSktMTU5PUA==\\n-----END PRIVATE KEY-----"}',
+    );
+    expect(pem).not.toContain('QUJDREVGR0hJSktMTU5PUA');
+    expect(pem).toContain('BEGIN PRIVATE KEY');
+    const started = Date.now();
+    const noisy = `${'a'.repeat(80_000)} password=${'b'.repeat(80)} ${'a='.repeat(20_000)}`;
+    const scanned = redactDiagnostic(noisy);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(scanned.startsWith('aaaa')).toBe(true);
+    expect(scanned).not.toContain('b'.repeat(20));
+    const hugeStarted = Date.now();
+    const huge = `password=${secret}${'x'.repeat(300_000)}`;
+    expect(redactDiagnostic(huge)).toBe('[redacted]');
+    expect(Date.now() - hugeStarted).toBeLessThan(1_000);
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-embed-'));
+    writeStop(dir, huge);
+    const marker = readFileSync(stopFile(dir), 'utf8');
+    expect(marker).toContain('security [redacted]');
+    expect(marker).not.toContain(secret);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('masks a long value through its end, including commas and semicolons', () => {
+    const tail = 'SEKRET';
+    const quoted = `password="${'x'.repeat(5_000)}${tail}"`;
+    const unquoted = `token=${'y'.repeat(6_000)}${tail}`;
+    const query = `/p?token=${'z'.repeat(6_000)}${tail}`;
+    expect(redactDiagnostic(quoted)).toBe('password="[redacted]"');
+    expect(redactDiagnostic(unquoted)).toBe('token=[redacted]');
+    expect(redactDiagnostic(query)).toBe('/p?token=[redacted]');
+    expect(redactDiagnostic('password=ab,SEKRETi next')).toBe('password=[redacted] next');
+    expect(redactDiagnostic('password=ab;SEKRETi next')).toBe('password=[redacted] next');
+    for (const sample of [quoted, unquoted, query, 'password=ab,SEKRETi', 'password=ab;SEKRETi']) {
+      expect(redactDiagnostic(sample), sample).not.toContain(tail);
+    }
+    const dir = mkdtempSync(path.join(tmpdir(), 's2-long-'));
+    writeStop(dir, quoted);
+    const marker = readFileSync(stopFile(dir), 'utf8');
+    expect(marker).toContain('security password="[redacted]"');
+    expect(marker).not.toContain(tail);
+    expect(marker).not.toContain('x'.repeat(20));
+    rmSync(dir, { recursive: true, force: true });
+  });
 });

@@ -1,6 +1,6 @@
 # S2 action execution
 
-Local, credential-free action cycle: observe, prepare, authorize, execute once, then verify from the fixture log. No live model, no spend, and no production activation. Rocket Core still supplies spend ceilings, the zero-token budget check, injection screening, usage rows, the core report, status transitions, and the verifier judgment.
+Local, credential-free action cycle: observe, prepare, authorize, execute once, then verify from the fixture log. No live model, no spend, and no production activation. Rocket Core still supplies spend ceilings, the zero-token budget check, injection screening, usage rows, the core report, status transitions, and the verifier judgment. The guest target environment is [packages/execution-host/README.md](../execution-host/README.md).
 
 ## Enforcement
 
@@ -39,3 +39,13 @@ The gate replays exact body bytes for any content type. It does not rebuild HTML
 - The S2 isolation job, and only that job, sets `kernel.apparmor_restrict_unprivileged_userns=0` on an ephemeral GitHub-hosted runner. Production hosts keep the restriction. That job has no secrets. The sysctl is not a production boundary. The required Web check fails unless that job succeeded, so a failed isolation run is not a skipped required check.
 - The privacy scan does not read `actions/` or `inbox/`, which hold the executor's request bytes (N-r3-4).
 - Live AI acceptance still needs a separate authorization: a provider and model, an owner-held API key, budgets above $0, and hosted execution.
+
+## VM test session
+
+On the host, a Lima guest test session starts with the read-only preflight. It does not install packages or change the guest. `test:vm` runs that script first, then the package tests:
+
+```bash
+pnpm --filter @aicaa/s2-action test:vm
+```
+
+`scripts/guest/preflight.sh` is the same first step when the session is not the package script. The default `test` script does not run it, so the GitHub isolation job is unchanged. The preflight prints `PASS` or `FAIL` for each check and exits nonzero if any check fails. A missing firewall marker fails the preflight. The marker's `hash` must be the sha256 of `scripts/guest/firewall.v4.rules` followed by `scripts/guest/firewall.v6.rules`, the same concatenation the worker hashes. `/run/rocket` must be owned by root and must not be group- or world-writable. The check does not run the firewall oneshot.

@@ -17,7 +17,7 @@ Providers, from their documented wire formats, with no SDK:
 
 Spend uses `assertS2Spend` and `calculatedCostUsd`. Task and month ceilings are unset unless the caller passes them. The action backstop is 150 and active execution is 30 minutes. This stage's price must be passed explicitly and must be zero. An omitted, null, or non-zero price is refused. Any reported cost other than 0, and any live endpoint or API key, are refused.
 
-`createOperator` requires a gate. The in-process stand-in (`unsafeInProcessTestGate: true`) is for tests only. It is not S2. It can arm a ticket and dispatch, then it reports `unverified` because it has no separate effect log to match. Before step 5, the operator must run against the real S2 path: the Chromium driver from PR #28 inside the S2 confine, with that gate as the browser's sole egress.
+`createOperator` requires a gate. The in-process stand-in (`unsafeInProcessTestGate: true`) is for tests only. It is not S2. It can arm a ticket and dispatch, then it reports `unverified` because it has no separate effect log to match. Before step 5, the operator must run against the real S2 path: the Chromium driver from PR #28 inside the S2 confine, with that gate as the browser's sole egress. The guest target environment is [packages/execution-host/README.md](../execution-host/README.md).
 
 ## Limitations
 

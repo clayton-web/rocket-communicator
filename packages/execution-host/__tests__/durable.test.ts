@@ -134,6 +134,7 @@ describe('durable execution host', () => {
     let now = 0;
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-durable-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wstop${stamp}`,
@@ -192,6 +193,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-kill-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wkill${stamp}`,
@@ -243,10 +245,17 @@ describe('durable execution host', () => {
           row.costAmount === null || (Number.isFinite(row.costAmount) && row.costAmount >= 0),
       ),
     ).toBe(true);
-    expect(rows.find((row) => row.kind === 'ai_cost_commitment')?.commitmentState).toBe(
-      'uncertain',
-    );
-    expect(rows.some((row) => row.kind === 'calculated_cost')).toBe(true);
+    const commitment = rows.find((row) => row.kind === 'ai_cost_commitment');
+    expect(commitment?.commitmentState).toBe('uncertain');
+    expect(commitment?.measurementClass).toBe('calculated');
+    expect(commitment?.costAmount).toBeCloseTo(0.000036);
+    const reservation = rows.find((row) => row.kind === 'reservation');
+    expect(reservation?.commitmentState).toBe('uncertain');
+    expect(reservation?.costAmount).toBeCloseTo(0.001);
+    expect(rows.some((row) => row.kind === 'calculated_cost')).toBe(false);
+    expect(rows.find((row) => row.kind === 'cached_input_tokens')?.quantity).toBe(0);
+    expect(rows.find((row) => row.kind === 'uncached_input_tokens')?.quantity).toBe(8);
+    expect(rows.some((row) => row.kind === 'provider_reported_cost')).toBe(false);
   });
 
   it('treats a stale host heartbeat as host loss for prepared-only actions', async () => {
@@ -267,6 +276,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-loss-'));
     await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue: createMemoryQueue(),
       workerId,
@@ -421,6 +431,7 @@ describe('durable execution host', () => {
     });
     const workerId = `wctl${stamp}`;
     const first = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -557,6 +568,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-stale-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -678,6 +690,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-apr-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wapr${stamp}`,
@@ -789,6 +802,7 @@ describe('durable execution host', () => {
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-'));
       const target = `https://10.88.1.1:8443/${reason}-${stamp}`;
       await runOnDatabase(db.prisma, {
+        guestFirewall: async () => 'present',
         organizationId: org,
         queue,
         workerId: workerA,
@@ -835,6 +849,7 @@ describe('durable execution host', () => {
       });
       for (const workerId of [workerA, workerB]) {
         const restarted = await runOnDatabase(db.prisma, {
+          guestFirewall: async () => 'present',
           organizationId: org,
           queue,
           workerId,
@@ -861,6 +876,7 @@ describe('durable execution host', () => {
         org,
       );
       const resumed = await runOnDatabase(db.prisma, {
+        guestFirewall: async () => 'present',
         organizationId: org,
         queue,
         workerId: workerB,
@@ -923,6 +939,7 @@ describe('durable execution host', () => {
     });
     const workerA = `wca${stamp}`;
     const first = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: workerA,
@@ -979,6 +996,7 @@ describe('durable execution host', () => {
       org,
     );
     const resumed = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wcb${stamp}`,
@@ -1041,6 +1059,7 @@ describe('durable execution host', () => {
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-lease-'));
     const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId: `wnext${stamp}`,
@@ -1071,6 +1090,7 @@ describe('durable execution host', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-both-'));
     const target = `https://10.88.1.1:8443/both-${stamp}`;
     await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1109,6 +1129,7 @@ describe('durable execution host', () => {
       nowMs: 2,
     });
     const refused = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1126,6 +1147,7 @@ describe('durable execution host', () => {
       workerId,
     );
     const resumed = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
       organizationId: org,
       queue,
       workerId,
@@ -1139,6 +1161,115 @@ describe('durable execution host', () => {
     ]);
     expect(resumed.launches.map((launch) => launch.taskId)).toEqual(['next']);
     expect((await queue.getByTaskId(org, 'next'))?.status).not.toBe('queued');
+  });
+
+  it('an external stop row cancels the in-flight task before approval releases it', async () => {
+    const stamp = randomBytes(4).toString('hex');
+    const org = `orgext${stamp}`;
+    const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-ext-'));
+    const target = `https://10.88.1.1:8443/ext-${stamp}`;
+    const now = Date.now();
+    await queue.enqueue({
+      id: `task${stamp}`,
+      organizationId: org,
+      taskId: 'waiting',
+      capabilityId: 'C1',
+      method: 'POST',
+      targetUrl: target,
+      turns: [
+        { action: null, signals: turn('wait').signals, approval: true },
+        {
+          action: { type: 'click', target: '#send', arguments: '' },
+          signals: turn('send').signals,
+          consequential: { key: sha(`send-${stamp}`) },
+          usage: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, source: 'provider' },
+        },
+      ],
+      nowMs: now,
+    });
+    const request = await createCoreRequest(db.prisma, {
+      organizationId: org,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'execution-host approval',
+      workflowId: 'C1',
+      workflowVersion: '1',
+      idempotencyKey: `ext-${stamp}`,
+    });
+    const execution = await createCoreExecution(db.prisma, {
+      requestId: request.record.id,
+      organizationId: org,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(now),
+    });
+    const hex = 'cd'.repeat(32);
+    const approval = await db.prisma.coreApproval.create({
+      data: {
+        id: `cap${stamp}`,
+        organizationId: org,
+        requestId: request.record.id,
+        executionId: execution.id,
+        stepIndex: 1,
+        actorId: 'owner',
+        actionHash: hex,
+        permissionsHash: hex,
+        actionType: 'click',
+        targetOrigin: 'https://10.88.1.1:8443',
+        targetPath: `/ext-${stamp}`,
+        formMethod: 'POST',
+        payloadHash: hex,
+        summary: 'approve the step',
+        decision: 'approved',
+        decidedAt: new Date(now),
+        consumedAt: new Date(now),
+        expiresAt: new Date(now + 60_000),
+      },
+    });
+    const report = await runOnDatabase(db.prisma, {
+      guestFirewall: async () => 'present',
+      organizationId: org,
+      queue,
+      workerId: `wext${stamp}`,
+      slots: 1,
+      root,
+      now: () => now,
+      drive: async (host) => {
+        await host.tick();
+        expect(host.report().tasks.find((row) => row.id === 'waiting')?.status).toBe(
+          'awaiting_approval',
+        );
+        await db.prisma.$executeRawUnsafe(
+          `
+          INSERT INTO "execution_org_stop" ("organization_id", "reason", "set_at")
+          VALUES ($1, 'stop_everything', $2::timestamptz)
+          `,
+          org,
+          new Date(now + 7_000).toISOString(),
+        );
+        await queue.enqueueControl({
+          id: `apr${stamp}`,
+          organizationId: org,
+          kind: 'approve',
+          taskId: 'waiting',
+          approvalId: approval.id,
+          nowMs: now + 7_000,
+        });
+        await host.tick();
+      },
+    });
+    expect(report.dispatches).toEqual([]);
+    expect(report.tasks.find((row) => row.id === 'waiting')).toMatchObject({
+      status: 'cancelled',
+      stopReason: 'stop_everything',
+    });
+    expect(
+      (await db.prisma.coreApproval.findFirst({ where: { id: approval.id } }))?.hostClaimedTaskId,
+    ).toBeNull();
   });
 
   it('runs the fixture CLI without a database URL', async () => {

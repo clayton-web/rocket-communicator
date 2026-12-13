@@ -26,15 +26,19 @@ import {
 import { classifyRequest, redactDiagnostic, redactedUrl } from './classify-request.js';
 import { gateForwardHeaders, rejectedHeader } from './headers.js';
 import { GATE_HOST, GATE_ORIGIN, GATE_PORT } from './ids.js';
-import {
-  isOriginFormTarget,
-  serializeRequest,
-  tryParseRequest,
-  type ParsedRequest,
-} from './http-message.js';
+import { isOriginFormTarget, serializeRequest, type ParsedRequest } from './http-message.js';
+import { readClock } from './clock.js';
 import { takeLiveInitiator } from './live-initiator.js';
 import { buildLivePayload, isLiveHttpTarget } from './live-gate.js';
 import { applyControls, decide, type ControlRecord, type Ticket } from './tickets.js';
+import {
+  bindCheckedSocket,
+  bindGateServer,
+  createRequestQueue,
+  releaseEffect,
+  type EffectSlot,
+  type QueuedRequest,
+} from './gate-socket.js';
 
 const runDir = process.argv[2];
 if (!runDir) throw new Error('gate requires a run directory');
@@ -151,6 +155,11 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
   }
   let approved = false;
   if (classified.effect === 'consequential') {
+    if (forwardsPaused()) {
+      logLive('refuse', 'firewall-paused', request.target);
+      refuse(socket, 'firewall-paused');
+      return;
+    }
     const ignored = applyControls(tickets, loadControls());
     if (ignored > 0) log({ decision: 'ignore', reason: 'bad-uid', count: String(ignored) });
     const cookie = request.headers.get('cookie') ?? '';
@@ -172,7 +181,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
     const decision = decide(tickets, {
       digest: bound.digest,
       nonce: request.headers.get('x-s2-dispatch') ?? null,
-      now: Date.now(),
+      now: readClock(runDir),
     });
     if (!decision.allow || !decision.id) {
       const reason = decision.reason === 'no-ticket' ? 'needs-approval' : decision.reason;
@@ -199,6 +208,16 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
       return;
     }
     approved = true;
+  }
+  if (runIsStopped()) {
+    logLive('refuse', 'stopped', request.target);
+    refuse(socket, 'stopped');
+    return;
+  }
+  if (approved && forwardsPaused()) {
+    logLive('refuse', 'firewall-paused', request.target);
+    refuse(socket, 'firewall-paused');
+    return;
   }
   const bytes = buildLivePayload(request, request.target);
   const bridgeSock = path.join(runDir, 'private', 'bridge.sock');
@@ -260,6 +279,7 @@ function handleLive(socket: import('node:tls').TLSSocket, request: ParsedRequest
         return;
       }
       logLive('bridge', result.reason, request.target);
+      markResponseCommitted(socket);
       socket.end(result.response);
     },
     () => {
@@ -276,29 +296,81 @@ function runIsStopped(): boolean {
   return existsSync(stopPath());
 }
 
+/** The host writes forward-pause while the guest firewall is unverified. Unreadable counts as paused. */
+function forwardsPaused(): boolean {
+  try {
+    lstatSync(path.join(runDir, 'forward-pause'));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
 function logLive(decision: string, reason: string, url: string): void {
   const redacted = redactedUrl(url);
   log({ decision, reason, host: redacted.host, urlSha256: redacted.urlSha256 });
 }
 
-function refuse(socket: import('node:tls').TLSSocket, reason: string): void {
-  socket.end(
-    `HTTP/1.1 403 Forbidden\r\nx-s2-reason: ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
-  );
+const responseCommitted = new WeakSet<object>();
+
+function markResponseCommitted(socket: object): void {
+  responseCommitted.add(socket);
 }
 
-function forward(socket: import('node:tls').TLSSocket, payload: Buffer, onSent: () => void): void {
+function refuse(socket: import('node:tls').TLSSocket, reason: string, done?: () => void): void {
+  markResponseCommitted(socket);
+  const bytes = `HTTP/1.1 403 Forbidden\r\nx-s2-reason: ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`;
+  if (done) {
+    socket.write(bytes, () => done());
+    return;
+  }
+  socket.end(bytes);
+}
+
+function waitForwardHold(): void {
+  const hold = path.join(runDir, 'forward-hold');
+  if (!existsSync(hold)) return;
+  writeFileSync(path.join(runDir, 'forward-holding'), '1');
+  const until = Date.now() + 3_000;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  while (existsSync(hold) && !runIsStopped() && Date.now() < until) {
+    Atomics.wait(nap, 0, 0, 5);
+  }
+}
+
+function forward(
+  socket: import('node:tls').TLSSocket,
+  payload: Buffer,
+  onSent: () => void,
+  onDone: () => void,
+): void {
   const upstream = connect(
     { path: sock, ca, servername: 'fixture', rejectUnauthorized: true },
     () => {
+      if (runIsStopped()) {
+        upstream.destroy();
+        log({ decision: 'refuse', reason: 'stopped' });
+        refuse(socket, 'stopped', onDone);
+        return;
+      }
       onSent();
       upstream.write(payload);
     },
   );
-  upstream.on('data', (chunk) => socket.write(chunk));
-  upstream.on('end', () => socket.end());
+  let settled = false;
+  upstream.on('data', (chunk) => {
+    markResponseCommitted(socket);
+    socket.write(chunk);
+  });
+  upstream.on('end', () => {
+    if (settled) return;
+    settled = true;
+    onDone();
+  });
   upstream.on('error', () => {
-    refuse(socket, 'upstream');
+    if (settled) return;
+    settled = true;
+    refuse(socket, 'upstream', onDone);
   });
 }
 
@@ -309,44 +381,46 @@ const server = createServer(
     ALPNProtocols: ['http/1.1'],
   },
   (socket) => {
-    let buffer = Buffer.alloc(0);
-    let handled = false;
-    socket.on('data', (chunk) => {
-      if (handled) return;
-      buffer = Buffer.concat([buffer, chunk]);
-      const request = tryParseRequest(buffer);
-      if (request === null) return;
-      handled = true;
+    const effect: EffectSlot = { sent: 0 };
+    const queue = createRequestQueue({
+      onRequest: (request, done) => answer(request, done),
+      onClose: () => {
+        markResponseCommitted(socket);
+        socket.end();
+      },
+    });
+    const answer = (request: QueuedRequest, done: () => void) => {
       if (request === 'too-large') {
-        refuse(socket, 'too-large');
+        refuse(socket, 'too-large', done);
         return;
       }
       if (request === 'bad-framing') {
         log({ decision: 'refuse', reason: 'header-rejected' });
-        refuse(socket, 'header-rejected');
+        refuse(socket, 'header-rejected', done);
         return;
       }
       if (request.method === 'CONNECT') {
         log({ decision: 'refuse', reason: 'connect' });
-        refuse(socket, 'connect');
+        refuse(socket, 'connect', done);
         return;
       }
       if (rejectedHeader(request.headers.keys())) {
         log({ decision: 'refuse', reason: 'header-rejected' });
-        refuse(socket, 'header-rejected');
+        refuse(socket, 'header-rejected', done);
         return;
       }
       if (bridgeHeaders(request.headers).fromServiceWorker) {
         log({ decision: 'refuse', reason: 'service-worker' });
-        refuse(socket, 'service-worker');
+        refuse(socket, 'service-worker', done);
         return;
       }
       if (runIsStopped()) {
         log({ decision: 'refuse', reason: 'stopped' });
-        refuse(socket, 'stopped');
+        refuse(socket, 'stopped', done);
         return;
       }
       if (isLiveHttpTarget(request.target)) {
+        queue.seal();
         void prohibitedReady.then(
           () => handleLive(socket, request),
           () => handleLive(socket, request),
@@ -370,12 +444,18 @@ const server = createServer(
           ...redactedUrl(`${GATE_ORIGIN}${request.target}`),
           path: redactDiagnostic(request.target),
         });
-        forward(socket, payload, () => undefined);
+        waitForwardHold();
+        if (runIsStopped()) {
+          log({ decision: 'refuse', reason: 'stopped' });
+          refuse(socket, 'stopped', done);
+          return;
+        }
+        forward(socket, payload, () => undefined, done);
         return;
       }
       if (!isOriginFormTarget(request.target)) {
         log({ decision: 'refuse', reason: 'bad-target' });
-        refuse(socket, 'bad-target');
+        refuse(socket, 'bad-target', done);
         return;
       }
       const cookie = request.headers.get('cookie') ?? '';
@@ -392,11 +472,11 @@ const server = createServer(
         });
       } catch {
         log({ decision: 'refuse', reason: 'bad-target' });
-        refuse(socket, 'bad-target');
+        refuse(socket, 'bad-target', done);
         return;
       }
       const nonce = request.headers.get('x-s2-dispatch') ?? null;
-      const decision = decide(tickets, { digest: bound.digest, nonce, now: Date.now() });
+      const decision = decide(tickets, { digest: bound.digest, nonce, now: readClock(runDir) });
       const material = {
         digest: bound.digest,
         method: request.method,
@@ -407,13 +487,23 @@ const server = createServer(
       };
       if (!decision.allow || !decision.id) {
         log({ decision: 'refuse', reason: decision.reason, ...material });
-        refuse(socket, decision.reason);
+        refuse(socket, decision.reason, done);
         return;
       }
       const ticket = tickets.get(decision.id);
       if (!ticket) {
         log({ decision: 'refuse', reason: 'no-ticket', ...material });
-        refuse(socket, 'no-ticket');
+        refuse(socket, 'no-ticket', done);
+        return;
+      }
+      if (forwardsPaused()) {
+        log({ decision: 'refuse', reason: 'firewall-paused', ...material });
+        refuse(socket, 'firewall-paused', done);
+        return;
+      }
+      if (!releaseEffect(effect, true)) {
+        log({ decision: 'refuse', reason: 'consumed', ...material });
+        refuse(socket, 'consumed', done);
         return;
       }
       ticket.consumed = true;
@@ -425,7 +515,18 @@ const server = createServer(
         );
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed');
+        refuse(socket, code === 'EEXIST' ? 'consumed' : 'consume-failed', done);
+        return;
+      }
+      waitForwardHold();
+      if (runIsStopped()) {
+        log({ decision: 'refuse', reason: 'stopped', ...material });
+        refuse(socket, 'stopped', done);
+        return;
+      }
+      if (forwardsPaused()) {
+        log({ decision: 'refuse', reason: 'firewall-paused', ...material });
+        refuse(socket, 'firewall-paused', done);
         return;
       }
       const payload = serializeRequest({
@@ -434,12 +535,33 @@ const server = createServer(
         headers: forwardedHeaders(request.headers, url),
         body: request.body,
       });
-      forward(socket, payload, () => {
-        log({ decision: 'forward', reason: 'forward', ...material });
-      });
+      forward(
+        socket,
+        payload,
+        () => {
+          log({ decision: 'forward', reason: 'forward', ...material });
+        },
+        done,
+      );
+    };
+    bindCheckedSocket(socket, {
+      responseCommitted: () => responseCommitted.has(socket),
+      onError: (code) => {
+        log({ decision: 'socket', reason: code });
+      },
+      onData: (chunk) => {
+        queue.push(chunk);
+      },
+    });
+    socket.on('end', () => {
+      queue.clientEnded();
     });
   },
 );
+
+bindGateServer(server, (code) => {
+  log({ decision: 'socket', reason: code });
+});
 
 server.listen(GATE_PORT, GATE_HOST, () => {
   writeFileSync(path.join(runDir, 'gate-ready'), '1');

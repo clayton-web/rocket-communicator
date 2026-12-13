@@ -89,6 +89,12 @@ one for a local harness would be new architecture rather than verification infra
 job is authorized later, a standard Actions `services: postgres` container is the smaller step, since
 it needs no repository-level Docker convention.
 
+Superseded: the claim in that paragraph that this repository had no `Dockerfile` or Compose file.
+Root `docker-compose.yml` is the local Postgres service, and `packages/execution-host/docker-compose.yml`
+with `packages/execution-host/Dockerfile` is the retained Docker worker
+([packages/execution-host/README.md](../packages/execution-host/README.md)). The decision not to add
+Docker for this harness stands.
+
 Local Postgres is used rather than PGlite because the application server connects over a real
 connection string; PGlite is in-process only and is deliberately excluded from the application's
 production dependency graph. The repository already assumes a local Postgres for Prisma CLI work

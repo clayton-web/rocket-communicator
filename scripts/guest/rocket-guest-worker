@@ -1,0 +1,7 @@
+#!/bin/bash
+# Live worker. The unit supplies PATH and /etc/rocket/worker.env.
+# That file is root:root mode 0600 and is not written by this script.
+set -euo pipefail
+exec /usr/local/bin/node /usr/local/lib/rocket/guest/cli.js --live \
+  --worker-id "${ROCKET_WORKER_ID}" \
+  --organization-id "${ROCKET_ORGANIZATION_ID}"

@@ -1,6 +1,7 @@
 /**
- * Conversational spend answers and a separate SQL projection over the same rows.
- * The two functions do not call each other. Tests require their numbers to match.
+ * Conversational spend answers and SQL over the same table.
+ * Conversational totals and the by-model / by-capability queries report settled
+ * usage cost. Limit checks use durableSpendSql, which keeps the reservation.
  */
 
 import { utcMonthWindow } from './spend.js';
@@ -19,12 +20,15 @@ export interface SpendLedgerRow {
   readonly capability: string;
   readonly callSequence: number;
   readonly inputTokens: number;
-  readonly cachedInputTokens: number;
+  /** Null when the provider did not report a cached-input count. Zero is a report. */
+  readonly cachedInputTokens: number | null;
   readonly outputTokens: number;
   readonly durationMs: number;
   readonly costNano: number;
   readonly pricingVersion: string;
   readonly measurement: 'actual' | 'estimated';
+  /** Provider-included cost, or null when the response did not report one. */
+  readonly providerReportedUsd: number | null;
   readonly state: LedgerCommitmentState;
   readonly recordedAtMs: number;
   readonly refusal: 'provider_billing_limit' | null;
@@ -133,7 +137,27 @@ export function conversationalSpend(
 }
 
 const COUNTED_STATES = `commitment_state IN ('outstanding', 'settled', 'uncertain')`;
-const COUNTED_KIND = `kind = 'ai_cost_commitment' AND ${COUNTED_STATES}`;
+/**
+ * After settle, the commitment's cost_amount is the actual usage cost and a
+ * reservation row keeps the upper bound. Enforcement counts the reservation
+ * row. A commitment is counted only while it still holds that upper bound.
+ * quantity on the reservation row is the call sequence it belongs to.
+ */
+const RESERVATION_FOR_CALL = `EXISTS (
+            SELECT 1 FROM core_usage_record AS reservation_row
+            WHERE reservation_row.execution_id = core_usage_record.execution_id
+              AND reservation_row.organization_id = core_usage_record.organization_id
+              AND reservation_row.kind = 'reservation'
+              AND reservation_row.quantity = core_usage_record.call_sequence
+          )`;
+const ENFORCED_KIND = `(
+            kind = 'reservation'
+            OR (
+              kind = 'ai_cost_commitment'
+              AND ${COUNTED_STATES}
+              AND NOT ${RESERVATION_FOR_CALL}
+            )
+          )`;
 /**
  * Postgres orders NaN above every finite value, including infinity.
  * A finite non-negative cost is therefore strictly below infinity.
@@ -165,7 +189,7 @@ export function durableSpendSql(): string {
   return `
     SELECT
       COUNT(*) FILTER (
-        WHERE ${COUNTED_KIND}
+        WHERE ${ENFORCED_KIND}
           AND ${MALFORMED_COST}
           AND (
             execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
@@ -177,19 +201,19 @@ export function durableSpendSql(): string {
           )
       )::int AS malformed_count,
       ${overflowSafeSum(`
-          ${COUNTED_KIND}
+          ${ENFORCED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND execution_id IN (SELECT jsonb_array_elements_text($1::jsonb))
       `)} AS task_usd,
       ${overflowSafeSum(`
-          ${COUNTED_KIND}
+          ${ENFORCED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND organization_id = $2
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
       `)} AS organization_month_usd,
       ${overflowSafeSum(`
-          ${COUNTED_KIND}
+          ${ENFORCED_KIND}
           AND ${FINITE_NONNEG_COST}
           AND recorded_at >= $3::timestamptz
           AND recorded_at < $4::timestamptz
@@ -198,7 +222,12 @@ export function durableSpendSql(): string {
   `;
 }
 
-/** Provider and model are separate columns. The same model at two providers does not collapse. */
+/**
+ * Mixes reserved and actual amounts: an outstanding or legacy settled commitment
+ * still holds the reservation, while a settled call that has a reservation row
+ * holds the actual cost. Reservation rows themselves are not included, so this
+ * is not the limit total. The same model at two providers does not collapse.
+ */
 export function durableSpendByModelSql(): string {
   return `
     SELECT e.model_provider AS provider, e.model_id AS model,
@@ -223,6 +252,11 @@ export function durableSpendByModelSql(): string {
   `;
 }
 
+/**
+ * Same mix as the by-model query: outstanding and legacy settled rows contribute
+ * the reservation, and settled rows that have been replaced contribute the actual.
+ * Reservation rows are not included.
+ */
 export function durableSpendByCapabilitySql(): string {
   return `
     SELECT r.workflow_id AS capability,

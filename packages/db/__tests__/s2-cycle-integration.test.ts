@@ -5,7 +5,7 @@
  * then stores the run with the enrolled SPKI pinned.
  */
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { createOperator } from '../../operator/src/session.ts';
@@ -16,6 +16,13 @@ import {
   type AdapterSession,
   type LaunchResult,
 } from '@aicaa/s2-action/testing';
+
+function keptAdapter(
+  keys: Parameters<typeof withAdapterRun>[0],
+  fn: Parameters<typeof withAdapterRun>[1],
+): ReturnType<typeof withAdapterRun> {
+  return withAdapterRun(keys, fn, { retainRunDir: true });
+}
 import { signApproval } from '../../s2-action/src/owner-crypto.ts';
 import { flipEcdsaS } from '../../s2-action/src/owner-signature.ts';
 import {
@@ -211,6 +218,7 @@ async function remember(
     expect(dumped).not.toContain('BEGIN PRIVATE KEY');
     return { imported, rows };
   } finally {
+    if (result.runDir) rmSync(result.runDir, { recursive: true, force: true });
     await db.$disconnect();
   }
 }
@@ -218,7 +226,7 @@ async function remember(
 describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', () => {
   it('drives the S2 cycle through the scripted adapter', async () => {
     const keys = syntheticKey();
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared);
       const issued = await session.authorize(signed);
@@ -248,7 +256,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('refuses a replayed approval and records it as not matched', async () => {
     const keys = syntheticKey();
     const nonce = randomBytes(32).toString('hex');
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const first = signOwner(keys, session.prepared, { nonce });
       const second = signOwner(keys, session.prepared, { nonce });
@@ -270,7 +278,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
 
   it('refuses a tampered digest and records a security stop', async () => {
     const keys = syntheticKey();
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared, { digest: 'b'.repeat(64) });
       const denied = await session.authorize(signed);
@@ -286,7 +294,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
 
   it('refuses an expired approval and an approval past the TTL cap', async () => {
     const expiredKeys = syntheticKey();
-    const expired = await withAdapterRun(expiredKeys, async (session) => {
+    const expired = await keptAdapter(expiredKeys, async (session) => {
       await adapterPrepared(session, expiredKeys);
       const signed = signOwner(expiredKeys, session.prepared, { expiresAt: Date.now() - 5_000 });
       expect((await session.authorize(signed)).reason).toBe('expired');
@@ -300,7 +308,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
     );
 
     const capKeys = syntheticKey();
-    const capped = await withAdapterRun(capKeys, async (session) => {
+    const capped = await keptAdapter(capKeys, async (session) => {
       await adapterPrepared(session, capKeys);
       const signed = signOwner(capKeys, session.prepared, {
         expiresAt: Date.now() + ACTION_TTL_MS + 10_000,
@@ -319,7 +327,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('refuses an unpinned signer and records a security stop', async () => {
     const keys = syntheticKey();
     const other = syntheticKey();
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const signed = signOwner(other, session.prepared);
       expect((await session.authorize(signed)).reason).toBe('wrong-key');
@@ -334,7 +342,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
 
   it('refuses a high-S signature and records a security stop', async () => {
     const keys = syntheticKey();
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared, { highS: true });
       expect((await session.authorize(signed)).reason).toBe('bad-signature');
@@ -349,7 +357,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
 
   it('ignores an adapter command the executor writes into control/', async () => {
     const keys = syntheticKey();
-    const result = await withAdapterRun(keys, async (session) => {
+    const result = await keptAdapter(keys, async (session) => {
       await adapterPrepared(session, keys);
       const signed = signOwner(keys, session.prepared);
       expect((await session.authorize(signed)).decision).toBe('issued');
@@ -373,5 +381,6 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
     });
     expect(result.effects).toBe(0);
     expect(result.error, JSON.stringify(result)).toBeUndefined();
+    if (result.runDir) rmSync(result.runDir, { recursive: true, force: true });
   });
 });

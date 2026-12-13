@@ -1,0 +1,15 @@
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:ROCKET_GUEST - [0:0]
+-A ROCKET_GUEST -o lo -j RETURN
+-A ROCKET_GUEST -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 133 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 134 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 135 -j RETURN
+-A ROCKET_GUEST -p ipv6-icmp --icmpv6-type 136 -j RETURN
+-A ROCKET_GUEST -d fc00::/7 -j DROP
+-A ROCKET_GUEST -d fe80::/10 -j DROP
+-A OUTPUT -j ROCKET_GUEST
+COMMIT

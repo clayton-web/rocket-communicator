@@ -18,11 +18,34 @@ docker compose -f packages/execution-host/docker-compose.yml up --build
 
 The image command is `node dist/cli.js --fixture --once --slots 2`. The compose file caps the container at 4 CPUs and 6 GB of RAM, matching the guest. It does not create the 40 GB disk and it does not set `ROCKET_EXECUTION_DATABASE_URL`.
 
-Live mode is not the default and requires `--worker-id` and `--org`. The process reads the Postgres URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Put the value in the guest's root-owned `0600` file and export it into the process. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
+This Compose file is the retained Docker worker. It is not the preferred MacBook confined environment. Do not delete it. Retirement waits for operational evidence ([DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-58, EDD-65). The target environment below is authoritative.
 
-`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it.
+The confined guest is that same machine: 4 CPUs, 6 GiB of RAM, and a 40 GiB disk. Compose only caps CPU and memory; the disk is the guest volume. The Lima template uses those sizes so a confined drill is not smaller than the host the three slots and Chromium were sized for. The earlier template said 2 CPUs and 4 GiB, which was below that budget.
 
-Resuming after a stop is four steps, in this order. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`.
+On the Mac, Lima is a separate install and this repository does not run it. The host needs an Apple silicon machine and Lima 2.3 or newer (`brew install lima`). The template sets `minimumLimaVersion: '2.3.0'`, so an older Lima refuses the file instead of ignoring `networkOpts.hostLoopback`. That option stops guest processes from reaching services on the Mac's 127.0.0.1. Lima 2.3 is the first release that accepts it.
+
+The template uses Apple's `vz` virtualization, checks the Debian cloud image digest, and does not mount the host home directory or `/Users`. `mounts` is empty. The port-forward ignore rule sets `proto: any` and matches listeners on `0.0.0.0` (`guestIPMustBeZero: false`), so TCP and UDP guest ports are not published on the host. Lima still forwards SSH. Provisioning sets systemd-resolved `LLMNR=no` and `MulticastDNS=no`, so the guest does not listen on UDP 5353 or TCP/UDP 5355. Nested virtualization is off. The guest is not privileged and does not add Linux capabilities. The `rocket` user gets setuid `newuidmap` and `newgidmap` plus a 64-id subuid and subgid range, which is what rootless user namespaces need. `rocket`'s login shell reads `~/.profile`, which adds `/usr/sbin`. A service unit does not read that file, so the unit must set `PATH` itself. The confined process resolves `mount`, `umount`, `pivot_root`, `iptables`, and `ip6tables` by absolute path.
+
+`/etc/rocket/network-deny` is not enforced and is not rewritten on later boots. A launched scenario is confined by its unshare network namespace, which does not inherit the guest firewall.
+
+Root, not the `rocket` user, installs the firewall. The authoritative rules are `scripts/guest/firewall.v4.rules` and `scripts/guest/firewall.v6.rules`. The oneshot is wanted by `sysinit.target` and `multi-user.target`, pulls in `network-pre.target` with `Wants=`, and is ordered `Before=network-pre.target`. It deletes any marker, loads those files with `iptables-restore` and `ip6tables-restore`, and compares the live save to a canonical save of the same files taken in a throwaway network namespace. `iptables-save` rewrites rule text, so the checked-in file is not compared as raw text. Only a match writes `/run/rocket/guest-firewall`. That marker is mode `0444`, owned by root, and holds the boot id and the sha256 of the two files. The worker never runs `iptables`. It hashes the root-owned copies at `/usr/local/lib/rocket/guest`, the same directory as `cli.js`. Before it claims or starts a task it accepts the marker only when the owner is root, the mode is not group- or world-writable, the boot id is the current boot, and the hash is the hash of those files. Anything else exits `guest_firewall_missing` or `guest_firewall_unverified` and does not claim. The worker unit declares `Requires=` and `After=` on `rocket-guest-firewall.service`, so restarting the firewall unit stops the worker. That stop exits 77, writes `/var/lib/rocket/org-stop`, and the shutdown path writes `execution_org_stop`. Do not restart the firewall unit to reload rules. The unit runs `rocket-guest-firewall check` as root before start, and a timer runs that check about every 30 seconds. A rules mismatch removes the marker at once. A check that cannot run (a missing tool, `unshare`, or a save error) leaves the marker until the second consecutive failure, which removes it and logs an alert. The first such failure writes the root-owned flag `/run/rocket/guest-firewall-suspend`. While it exists the worker claims and launches no new task, and it writes `forward-pause` into each in-flight scenario's run directory, so the gate refuses every consequential request with `firewall-paused`. Local processing and orderly termination continue. A flag that cannot be read counts as present, and a flag that cannot be written removes the marker. A check that matches leaves the marker where it is and clears that counter and the flag.
+
+The rules drop new traffic to non-global addresses and still allow loopback, established replies (including `limactl shell`), Lima DNS, and DHCP only to the Lima gateway `192.168.5.2` and the usernet and limited broadcasts. There is no general outbound block.
+
+Create, start, stop, and delete the instance from the repository root. The build script does not run these:
+
+```bash
+limactl create --tty=false --name=rocket-guest scripts/guest/lima.template.yaml
+limactl start rocket-guest
+limactl stop rocket-guest
+limactl delete rocket-guest
+```
+
+Live mode is not the default and requires `--worker-id` and `--org`. The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. That file holds `ROCKET_EXECUTION_DATABASE_URL`, `ROCKET_WORKER_ID`, and `ROCKET_ORGANIZATION_ID`. The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
+
+`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it. A systemd auto-restart must not clear that stop (EDD-61).
+
+Resuming after a stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`. Restarting `rocket-guest-firewall.service` also stops this worker, because the worker unit `Requires=` it, and that stop writes both the database row and `/var/lib/rocket/org-stop`.
 
 1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
 2. Delete the organization's stop row:
@@ -42,4 +65,22 @@ WHERE worker_id = '<worker-id>'
 
 Clearing `graceful_stop_at` while the worker is running has no effect, because the running process keeps its in-memory value. Starting again under a new worker id takes the place of this statement. The organization stop row still has to be deleted.
 
-4. Start the worker.
+4. As root, remove `/var/lib/rocket/org-stop`.
+5. If the unit is start-limited, `systemctl reset-failed rocket-guest-worker.service`.
+6. `systemctl start rocket-guest-worker.service`.
+
+## Target environment
+
+Authoritative description of the confined guest. Other documents point here and do not restate it.
+
+The guest is Debian 12 under Lima (provisionally preferred, EDD-57). `mounts` and `hostLoopback` are in the template paragraph above. The worker is the unprivileged `rocket` user: no sudo and no `CAP_NET_ADMIN`, so it cannot read the firewall rules. The worker unit sets `PATH` to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. A login-shell `PATH` is a different file. Every system tool is still resolved by absolute path in `packages/s2-action/src/tool-path.ts`. Node is installed under `/usr/local`. A `/usr` bind mount must not shadow that Node. `iptables` uses the nft backend.
+
+GitHub Actions `ubuntu-24.04` does not represent this guest. Validate as a non-root user with the S2 test invocation:
+
+```bash
+env -i PATH=/usr/local/bin:/usr/bin:/bin pnpm --filter @aicaa/s2-action test -- --reporter=verbose
+```
+
+The guest firewall model is [DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-60. `/etc/rocket/network-deny` is a separate deny file and is not that ruleset.
+
+The `limactl` commands above are an installation. List foreseeable unrelated system changes before running them ([ENGINEERING_WORKFLOW.md](../../docs/ENGINEERING_WORKFLOW.md), EDD-59). Installing Lima stays separately authorized (DECISION_REGISTER §2c). Worker supervision and the Step 5 drills are EDD-61 and EDD-62.
