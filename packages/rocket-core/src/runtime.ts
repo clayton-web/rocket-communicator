@@ -375,6 +375,27 @@ export interface DispatchNote {
   readonly key: string;
 }
 
+export interface Step6ReservationInput {
+  readonly taskId: string;
+  readonly capability: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly reservationNano: number;
+  readonly totals: DurableSpendTotals;
+  readonly limits: SpendLimitConfig;
+  readonly nowMs: number;
+}
+
+export interface Step6NoteInput {
+  readonly taskId: string;
+  readonly capability: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly status: 'failed' | 'cancelled';
+  readonly reason: string;
+  readonly report: string | null;
+}
+
 export interface ExecutionCoordinator {
   readonly workerId: string;
   readonly slotCount: number;
@@ -406,6 +427,38 @@ export interface ExecutionCoordinator {
   liveness(): readonly LivenessRecord[];
   answer(question: SpendQuestion, nowMs: number): SpendAnswer;
   countedNano(): number;
+  /**
+   * Reserve one Step 6 model call without assigning a slot. The row stays
+   * outstanding at `reservationNano` until `settleStep6` or `releaseStep6`.
+   */
+  reserveStep6(input: Step6ReservationInput): { ok: true } | { ok: false; reason: string };
+  settleStep6(
+    taskId: string,
+    usage: ScriptedUsage,
+    report: string,
+    finishAs?: {
+      readonly status: 'completed' | 'failed' | 'cancelled';
+      readonly reason: string | null;
+    },
+  ): { ok: true } | { ok: false; reason: string };
+  releaseStep6(
+    taskId: string,
+    status: 'failed' | 'cancelled',
+    reason: string,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  /**
+   * The provider request may have been sent and no usage came back.
+   * The reservation stays on the row and keeps counting.
+   */
+  uncertainStep6(
+    taskId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    reason: string | null,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  /** Record a Step 6 outcome that never called the model and never reserved spend. */
+  noteStep6(input: Step6NoteInput): { ok: true } | { ok: false; reason: string };
 }
 
 export interface ExecutionCoordinatorOptions {
@@ -474,6 +527,7 @@ interface MutableLedgerRow {
   outputTokens: number;
   durationMs: number;
   costNano: number;
+  reservationNano: number;
   pricingVersion: string;
   measurement: 'actual' | 'estimated';
   providerReportedUsd: number | null;
@@ -718,6 +772,7 @@ export function createExecutionCoordinator(
       outputTokens: 0,
       durationMs,
       costNano: task.reservationNano,
+      reservationNano: task.reservationNano,
       pricingVersion: '',
       measurement: 'estimated',
       providerReportedUsd: null,
@@ -859,6 +914,7 @@ export function createExecutionCoordinator(
         outputTokens: 0,
         durationMs: turn.activeMs ?? 0,
         costNano: 0,
+        reservationNano: 0,
         pricingVersion: '',
         measurement: 'estimated',
         providerReportedUsd: null,
@@ -993,6 +1049,44 @@ export function createExecutionCoordinator(
     };
     tasks.set(task.id, task);
     queue.push(task.id);
+    return task;
+  }
+
+  /** A Step 6 model call is not a browser slot. Leaving it off the queue keeps the launcher idle. */
+  function createUnslotted(input: {
+    taskId: string;
+    capability: string;
+    provider: string;
+    model: string;
+    reservationNano: number;
+  }): TaskState | 'task' {
+    if (!TASK_ID.test(input.taskId) || tasks.has(input.taskId)) return 'task';
+    const task: TaskState = {
+      id: input.taskId,
+      capability: input.capability,
+      provider: input.provider,
+      model: input.model,
+      turns: [],
+      baseline: blankSignals(),
+      reservationNano: input.reservationNano,
+      cursor: 0,
+      status: 'running',
+      slotIndex: null,
+      profileDir: null,
+      runDir: null,
+      uid: null,
+      stopReason: null,
+      report: null,
+      actions: 0,
+      activeMs: 0,
+      excludedApprovalMs: 0,
+      approvalStartedAtMs: null,
+      restartedFrom: null,
+      providerCalls: 0,
+      history: [],
+      heldKeys: [],
+    };
+    tasks.set(task.id, task);
     return task;
   }
 
@@ -1213,6 +1307,89 @@ export function createExecutionCoordinator(
     },
     countedNano(): number {
       return countedNano(() => true);
+    },
+    reserveStep6(input) {
+      if (stopped) return { ok: false as const, reason: 'stopped' };
+      if (!Number.isSafeInteger(input.reservationNano) || input.reservationNano < 1) {
+        return { ok: false as const, reason: 'malformed' };
+      }
+      const priced = catalogPrice(input.provider, input.model);
+      if (!priced) return { ok: false as const, reason: 'unpriced' };
+      const decision = withinSpendLimits({
+        taskUsd: input.totals.taskUsd,
+        organizationMonthUsd: input.totals.organizationMonthUsd,
+        globalMonthUsd: input.totals.globalMonthUsd,
+        reservationUsd: nanoToUsd(input.reservationNano),
+        limits: input.limits,
+      });
+      if (!decision.ok) return { ok: false as const, reason: decision.reason };
+      const task = createUnslotted(input);
+      if (task === 'task') return { ok: false as const, reason: 'task' };
+      callSerial += 1;
+      task.providerCalls = 1;
+      pushRow({
+        id: `${task.id}:${callSerial}`,
+        taskId: task.id,
+        slot: -1,
+        provider: priced.provider,
+        model: priced.model,
+        capability: task.capability,
+        callSequence: task.providerCalls,
+        inputTokens: 0,
+        cachedInputTokens: null,
+        outputTokens: 0,
+        durationMs: 0,
+        costNano: input.reservationNano,
+        reservationNano: input.reservationNano,
+        pricingVersion: priced.pricingVersion,
+        measurement: 'estimated',
+        providerReportedUsd: null,
+        state: 'outstanding',
+        recordedAtMs: input.nowMs,
+        refusal: null,
+      });
+      return { ok: true as const };
+    },
+    settleStep6(taskId, usage, report, finishAs) {
+      const task = tasks.get(taskId);
+      const row = ledger.find((item) => item.taskId === taskId && item.state === 'outstanding');
+      if (!task || !row) return { ok: false as const, reason: 'missing' };
+      settle(row, usage);
+      task.report = report;
+      finish(task, finishAs?.status ?? 'completed', finishAs?.reason ?? null);
+      return { ok: true as const };
+    },
+    releaseStep6(taskId, status, reason, report) {
+      const task = tasks.get(taskId);
+      if (!task) return { ok: false as const, reason: 'missing' };
+      const row = ledger.find((item) => item.taskId === taskId && item.state === 'outstanding');
+      if (row) setState(row, 'released');
+      task.report = report;
+      finish(task, status, reason);
+      return { ok: true as const };
+    },
+    uncertainStep6(taskId, status, reason, report) {
+      const task = tasks.get(taskId);
+      if (!task) return { ok: false as const, reason: 'missing' };
+      const row = ledger.find((item) => item.taskId === taskId && item.state === 'outstanding');
+      if (row) setState(row, 'uncertain');
+      task.report = report;
+      finish(task, status, reason);
+      return { ok: true as const };
+    },
+    noteStep6(input) {
+      if (stopped) return { ok: false as const, reason: 'stopped' };
+      const task = createUnslotted({
+        taskId: input.taskId,
+        capability: input.capability,
+        provider: input.provider,
+        model: input.model,
+        reservationNano: 1,
+      });
+      if (task === 'task') return { ok: false as const, reason: 'task' };
+      task.report = input.report;
+      finish(task, input.status, input.reason);
+      return { ok: true as const };
     },
   };
 }

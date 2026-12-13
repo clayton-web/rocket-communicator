@@ -234,7 +234,7 @@
     <string name="messages_reason_sensitive">verification or financial alert</string>
     <string name="core_entry">Core</string>
     <string name="core_chat_title">Core</string>
-    <string name="core_chat_body">Send a localhost synthetic read, poll its status, and ask for a report. Core stays off until the server flag is on.</string>
+    <string name="core_chat_body">Send a localhost synthetic read, or an objective the execution worker answers. Poll its status, cancel it, and ask for a report. Core stays off until the server flag is on.</string>
     <string name="core_chat_url_label">Local fixture URL</string>
     <string name="core_chat_send">Send</string>
     <string name="core_chat_report">Report</string>
@@ -242,6 +242,7 @@
     <string name="core_chat_back">Back</string>
     <string name="core_objective_label">Objective</string>
     <string name="core_objective_send">Run objective</string>
+    <string name="core_chat_cancel">Cancel</string>
     <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
     <string name="core_confirm_unavailable">This approval cannot be confirmed. The signed action is missing.</string>
     <string name="core_confirm">Confirm</string>

@@ -46,6 +46,8 @@ fun CoreChatScreen(
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
+    var attemptKey by remember { mutableStateOf<String?>(null) }
+    var attemptObjective by remember { mutableStateOf<String?>(null) }
     fun apply(result: OwnerApiResult<CoreTurnPayload>) {
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
@@ -77,19 +79,33 @@ fun CoreChatScreen(
         )
         AicaaFilledButton(
             onClick = {
+                val text = objective
+                val key = step6ObjectiveAttemptKey(
+                    attemptKey,
+                    attemptObjective,
+                    text,
+                    "android-objective-${System.nanoTime()}"
+                )
+                attemptKey = key
+                attemptObjective = text
                 busy = true
                 scope.launch {
                     val sent = repository.sendObjective(
-                        "android-objective-${objective.hashCode()}",
+                        key,
                         fixtureUrl,
-                        "synthetic-ai-browse",
-                        objective.ifBlank { null }
+                        "step6.readonly",
+                        text.ifBlank { null },
+                        requestId.ifBlank { null }
                     )
+                    if (sent is OwnerApiResult.Success) {
+                        attemptKey = null
+                        attemptObjective = null
+                    }
                     apply(sent)
                     busy = false
                 }
             },
-            enabled = !busy,
+            enabled = !busy && objective.isNotBlank(),
             modifier = Modifier.fillMaxWidth().testTag("core_objective_button")
         ) {
             Text(stringResource(R.string.core_objective_send))
@@ -110,6 +126,21 @@ fun CoreChatScreen(
             modifier = Modifier.fillMaxWidth().testTag("core_send_button")
         ) {
             Text(stringResource(R.string.core_chat_send))
+        }
+        if (requestId.isNotEmpty()) {
+            AicaaTextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        apply(repository.sendCancel("android-cancel-$requestId", requestId))
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("core_cancel_button")
+            ) {
+                Text(stringResource(R.string.core_chat_cancel))
+            }
         }
         AicaaTextButton(
             onClick = {
@@ -225,6 +256,20 @@ fun CoreChatScreen(
     }
 }
 
+/**
+ * A new tap gets a new idempotency key. A retry of that same tap, with the same
+ * text, reuses the key. A different question does not.
+ */
+internal fun step6ObjectiveAttemptKey(
+    heldKey: String?,
+    heldObjective: String?,
+    objective: String,
+    freshKey: String
+): String {
+    if (heldKey != null && heldObjective == objective) return heldKey
+    return freshKey
+}
+
 private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
         val presented = presentCoreVisibility(result.value)
@@ -232,6 +277,7 @@ private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (resu
             presented.statusLine.ifBlank { null },
             presented.detail,
             result.value.outcomeKind?.let { "outcome $it" },
+            result.value.answer,
             result.value.verificationReference?.let { "verification $it" },
             result.value.spend?.measurementClass?.let { measurement ->
                 "spend $measurement"

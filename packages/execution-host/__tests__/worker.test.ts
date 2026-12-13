@@ -1481,4 +1481,239 @@ describe('host loop', () => {
     expect(host.report().launches).toHaveLength(0);
     expect(await queue.getByTaskId('org_test', 'stop')).toMatchObject({ status: 'queued' });
   });
+
+  it('reserves the maximum step6 cost and settles provider usage without launching', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-spend-'));
+    const queue = createMemoryQueue();
+    const coordinator = createExecutionCoordinator({
+      slots: 1,
+      root,
+      limits: SPEND_LIMITS_OFF,
+      workerId: 'host-1',
+    });
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator,
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        model: 'gpt-6.2-sol',
+        answer: async () => ({
+          kind: 'answer',
+          text: 'About 150,000.',
+          usage: {
+            inputTokens: 20,
+            cachedInputTokens: 4,
+            outputTokens: 5,
+            source: 'provider' as const,
+          },
+        }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-priced',
+      organizationId: 'org_test',
+      taskId: 'priced',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    const row = coordinator.ledger().find((item) => item.taskId === 'priced');
+    expect(row).toMatchObject({
+      state: 'settled',
+      measurement: 'actual',
+      inputTokens: 20,
+      cachedInputTokens: 4,
+      outputTokens: 5,
+    });
+    expect(row?.reservationNano ?? 0).toBeGreaterThan(row?.costNano ?? 0);
+    expect(host.report().launches).toHaveLength(0);
+    expect(host.report().tasks.find((task) => task.id === 'priced')?.status).toBe('completed');
+    expect(await queue.getByTaskId('org_test', 'priced')).toMatchObject({ status: 'finished' });
+  });
+
+  it('does not call the step6 planner when the reservation exceeds the limit', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-cap-'));
+    const queue = createMemoryQueue();
+    let calls = 0;
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      step6Spend: {
+        ok: true,
+        maxOutputTokens: 1024,
+        limitUsd: 0.001,
+        concurrency: 1,
+        attempts: 1,
+        limits: { taskLimitUsd: 0.001, monthLimitUsd: 0.001 },
+      },
+      livePlanner: {
+        answer: async () => {
+          calls += 1;
+          return { kind: 'answer', text: 'should not run' };
+        },
+      },
+    });
+    await queue.enqueue({
+      id: 'q-capped',
+      organizationId: 'org_test',
+      taskId: 'capped',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(calls).toBe(0);
+    expect(host.report().reasons.capped).toBe('task');
+    expect(host.report().launches).toHaveLength(0);
+    expect(await queue.getByTaskId('org_test', 'capped')).toMatchObject({ status: 'refused' });
+  });
+
+  it('cancels an in-flight step6 answer and does not launch', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-cancel-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: (input) =>
+          new Promise((resolve) => {
+            void queue
+              .enqueueControl({
+                id: 'ctrl-cancel',
+                organizationId: 'org_test',
+                kind: 'cancel',
+                taskId: 'live',
+                nowMs: 1,
+              })
+              .then(() => {
+                const timer = setInterval(() => {
+                  if (input.signal?.aborted) {
+                    clearInterval(timer);
+                    resolve({ kind: 'stopped' });
+                  }
+                }, 10);
+              });
+          }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-live',
+      organizationId: 'org_test',
+      taskId: 'live',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(host.report().reasons.live).toBe('cancelled');
+    expect(host.report().launches).toHaveLength(0);
+    expect(await queue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'cancelled' });
+    const row = host.report().usage.find((item) => item.taskId === 'live');
+    expect(row?.state).toBe('uncertain');
+    expect(row?.costNano).toBeGreaterThan(0);
+  });
+
+  it('releases a step6 reservation only when the provider request never started', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-unsent-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: async () => ({ kind: 'stopped', sent: false }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-unsent',
+      organizationId: 'org_test',
+      taskId: 'unsent',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(host.report().usage.find((item) => item.taskId === 'unsent')?.state).toBe('released');
+  });
+
+  it('keeps the step6 reservation uncertain when a refusal has no provider usage', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-refused-'));
+    const queue = createMemoryQueue();
+    const coordinator = createExecutionCoordinator({
+      slots: 1,
+      root,
+      limits: SPEND_LIMITS_OFF,
+      workerId: 'host-1',
+    });
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator,
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: async () => ({ kind: 'refused', reason: 'invalid-model-output' }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-refused',
+      organizationId: 'org_test',
+      taskId: 'refused',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    const row = coordinator.ledger().find((item) => item.taskId === 'refused');
+    expect(row?.state).toBe('uncertain');
+    expect(row?.costNano).toBe(row?.reservationNano);
+    expect(row?.inputTokens).toBe(0);
+    expect(row?.outputTokens).toBe(0);
+  });
 });

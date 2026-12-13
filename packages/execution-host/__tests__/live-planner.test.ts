@@ -1,9 +1,20 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { createLivePlanner, readLivePlannerConfig, type StopLatch } from '../src/live-planner.js';
+import {
+  createLivePlanner,
+  plannerEnvironment,
+  readLivePlannerConfig,
+  STEP6_MESSAGE_OVERHEAD_TOKENS,
+  STEP6_REPLY_PRIMING_TOKENS,
+  step6ReservedInputTokens,
+  type StopLatch,
+} from '../src/live-planner.js';
 
 const clear: StopLatch = { isSet: async () => false };
 const set: StopLatch = { isSet: async () => true };
@@ -83,7 +94,10 @@ describe('read-only Step 6 planner', () => {
         throw new Error('page called during stop');
       },
     });
-    expect(await planner.answer({ objective: 'weather' })).toEqual({ kind: 'stopped' });
+    expect(await planner.answer({ objective: 'weather' })).toEqual({
+      kind: 'stopped',
+      sent: false,
+    });
   });
 
   it('returns an informational answer from a mocked model response', async () => {
@@ -370,5 +384,84 @@ describe('read-only Step 6 planner', () => {
       kind: 'refused',
       reason: 'read-failed',
     });
+  });
+
+  it('sends the output cap and keeps provider usage on the answer', async () => {
+    let body = '';
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.2-sol',
+      maxOutputTokens: 128,
+      latch: clear,
+      fileLatch: clear,
+      pageFetch: async () => {
+        throw new Error('no page');
+      },
+      modelFetch: async (_url, init) => {
+        body = init.body ?? '';
+        return textResult(
+          200,
+          JSON.stringify({
+            usage: {
+              prompt_tokens: 11,
+              completion_tokens: 3,
+              prompt_tokens_details: { cached_tokens: 2 },
+            },
+            choices: [
+              { message: { content: JSON.stringify({ type: 'answer', text: 'Coquitlam.' }) } },
+            ],
+          }),
+        );
+      },
+    });
+    await expect(planner.answer({ objective: 'population' })).resolves.toEqual({
+      kind: 'answer',
+      text: 'Coquitlam.',
+      usage: { inputTokens: 11, cachedInputTokens: 2, outputTokens: 3, source: 'provider' },
+    });
+    expect(JSON.parse(body).max_tokens).toBe(128);
+  });
+
+  it('reserves at least one token per UTF-8 byte plus message overhead', () => {
+    const cafe = step6ReservedInputTokens('café');
+    const ascii = step6ReservedInputTokens('cafe');
+    expect(Buffer.byteLength('café', 'utf8')).toBe(5);
+    expect(cafe - ascii).toBe(1);
+    expect(cafe).toBeGreaterThanOrEqual(
+      5 + 2 * STEP6_MESSAGE_OVERHEAD_TOKENS + STEP6_REPLY_PRIMING_TOKENS,
+    );
+  });
+
+  it('reads the planner key from the worker env file and ignores Vercel', () => {
+    expect(
+      plannerEnvironment(
+        { VERCEL: '1', OPENAI_API_KEY: 'secret', ROCKET_STEP6_LIVE_PLANNER: 'true' },
+        () => 'OPENAI_API_KEY=secret\nROCKET_STEP6_LIVE_PLANNER=true\n',
+      ),
+    ).toEqual({});
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'rocket-env-')), 'worker.env');
+    writeFileSync(file, 'ROCKET_STEP6_LIVE_PLANNER=true\nOPENAI_API_KEY=from-file\n');
+    const read = plannerEnvironment(
+      {
+        ROCKET_WORKER_ENV_FILE: file,
+        OPENAI_API_KEY: 'from-process',
+        ROCKET_STEP6_LIVE_PLANNER: 'true',
+      },
+      (target) => readFileSync(target, 'utf8'),
+    );
+    expect(read.OPENAI_API_KEY).toBe('from-file');
+    expect(
+      readLivePlannerConfig(
+        plannerEnvironment(
+          {
+            ROCKET_WORKER_ENV_FILE: `${file}-missing`,
+            OPENAI_API_KEY: 'from-process',
+            ROCKET_STEP6_LIVE_PLANNER: 'true',
+          },
+          () => null,
+        ),
+      ).enabled,
+    ).toBe(false);
   });
 });

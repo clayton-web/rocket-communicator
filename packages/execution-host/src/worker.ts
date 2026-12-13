@@ -1,11 +1,16 @@
 import {
   LIVENESS_STALE_MS,
+  maxReservationNano,
+  nanoToUsd,
   type DispatchNote,
+  type DurableSpendTotals,
   type ExecutionTaskInput,
   type LivenessRecord,
   type ScriptedTurn,
   type ScriptedUsage,
   type SpendLedgerRow,
+  type Step6NoteInput,
+  type Step6ReservationInput,
   type TaskView,
 } from '@aicaa/rocket-core';
 import { ACTION_TTL_MS, methodAfterRedirect } from '@aicaa/s2-action';
@@ -16,7 +21,14 @@ import type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 import type { QueueControl, QueuedTask, TaskQueue } from './queue.js';
 import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.js';
 import type { GuestFirewallState } from './guest-firewall.js';
-import { STEP6_READONLY_CAPABILITY, type LivePlanner, type Step6Outcome } from './live-planner.js';
+import {
+  STEP6_READONLY_CAPABILITY,
+  step6ReservedInputTokens,
+  type LivePlanner,
+  type Step6Outcome,
+  type Step6TokenUsage,
+} from './live-planner.js';
+import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -56,6 +68,29 @@ export interface HostCoordinator {
   ledger(): readonly SpendLedgerRow[];
   dispatches(): readonly DispatchNote[];
   liveness(): readonly LivenessRecord[];
+  reserveStep6(input: Step6ReservationInput): { ok: true } | { ok: false; reason: string };
+  settleStep6(
+    taskId: string,
+    usage: ScriptedUsage,
+    report: string,
+    finishAs?: {
+      readonly status: 'completed' | 'failed' | 'cancelled';
+      readonly reason: string | null;
+    },
+  ): { ok: true } | { ok: false; reason: string };
+  releaseStep6(
+    taskId: string,
+    status: 'failed' | 'cancelled',
+    reason: string,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  uncertainStep6(
+    taskId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    reason: string | null,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  noteStep6(input: Step6NoteInput): { ok: true } | { ok: false; reason: string };
 }
 
 export interface ExecutionHostOptions {
@@ -92,6 +127,19 @@ export interface ExecutionHostOptions {
    * The planner itself also refuses while the org-stop latch is set.
    */
   readonly livePlanner?: LivePlanner;
+  /** Spend ceiling for Step 6. Omitted uses the US$2.40 supervised default. */
+  readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
+  /** Durable totals. A null result refuses the call. Omitted uses the in-memory ledger. */
+  readonly readStep6Spend?: (
+    taskId: string,
+    nowMs: number,
+  ) => Promise<DurableSpendTotals | null> | DurableSpendTotals | null;
+  /** Persist an outstanding reservation before the call, then the settled row. */
+  readonly commitSpend?: (row: SpendLedgerRow) => Promise<void>;
+  /** A commitment already stored for this Step 6 request, if any. */
+  readonly priorStep6Reservation?: (taskId: string) => Promise<string | null>;
+  /** Move an outstanding Step 6 commitment to uncertain. It keeps counting. */
+  readonly markStep6Uncertain?: (taskId: string) => Promise<void>;
 }
 
 export interface HostedRedirect {
@@ -441,35 +489,243 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     return parts.join('\n').trim();
   }
 
+  function spendTotalsFromLedger(): DurableSpendTotals {
+    const spent = coordinator.ledger().reduce((sum, row) => {
+      if (row.state === 'released') return sum;
+      if (row.state !== 'outstanding' && row.state !== 'settled' && row.state !== 'uncertain') {
+        return sum;
+      }
+      return sum + row.costNano;
+    }, 0);
+    const usd = nanoToUsd(spent);
+    return { taskUsd: usd, organizationMonthUsd: usd, globalMonthUsd: usd };
+  }
+
+  function step6Report(kind: string, text: string): string {
+    return text.length > 0 ? `${kind}\n${text}` : kind;
+  }
+
+  function usageFor(reported: Step6TokenUsage): ScriptedUsage {
+    return {
+      inputTokens: reported.inputTokens,
+      ...(reported.cachedInputTokens === null
+        ? {}
+        : { cachedInputTokens: reported.cachedInputTokens }),
+      outputTokens: reported.outputTokens,
+      source: 'provider',
+    };
+  }
+
+  async function commitRow(taskId: string): Promise<void> {
+    const row = coordinator.ledger().find((item) => item.taskId === taskId);
+    if (row && options.commitSpend) await options.commitSpend(row);
+  }
+
+  function refuseStep6(row: QueuedTask, reason: string): void {
+    coordinator.noteStep6({
+      taskId: row.taskId,
+      capability: row.capabilityId,
+      provider: 'openai',
+      model: options.livePlanner?.model ?? 'gpt-6.2-sol',
+      status: 'failed',
+      reason,
+      report: step6Report('failed', reason),
+    });
+    remember(row.taskId, reason);
+  }
+
   async function answerStep6(row: QueuedTask): Promise<void> {
     const gate = await readLatch();
     if (gate !== 'clear' || !options.livePlanner) {
+      if (gate === 'clear') refuseStep6(row, 'planner_disabled');
+      else {
+        halted = true;
+        remember(row.taskId, 'org_stop');
+      }
       await queue.finish(row.id, options.workerId, 'refused');
-      remember(row.taskId, gate !== 'clear' ? 'org_stop' : 'planner_disabled');
+      return;
+    }
+    const spend = options.step6Spend ?? defaultStep6Spend();
+    if (!spend.ok) {
+      refuseStep6(row, spend.reason);
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const prior = await options.priorStep6Reservation?.(row.taskId);
+    if (prior) {
+      if (prior === 'outstanding') await options.markStep6Uncertain?.(row.taskId);
+      refuseStep6(row, 'already_reserved');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const objective = step6Objective(row);
+    const model = options.livePlanner.model ?? 'gpt-6.2-sol';
+    let reservationNano = 0;
+    try {
+      reservationNano = maxReservationNano({
+        provider: 'openai',
+        model,
+        inputTokens: step6ReservedInputTokens(objective),
+        maxOutputTokens: spend.maxOutputTokens,
+        concurrency: spend.concurrency,
+        retries: spend.attempts,
+      }).nano;
+    } catch {
+      refuseStep6(row, 'unpriced');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const totals = options.readStep6Spend
+      ? await options.readStep6Spend(row.taskId, options.now())
+      : spendTotalsFromLedger();
+    if (!totals) {
+      refuseStep6(row, 'malformed');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const reserved = coordinator.reserveStep6({
+      taskId: row.taskId,
+      capability: row.capabilityId,
+      provider: 'openai',
+      model,
+      reservationNano,
+      totals,
+      limits: spend.limits,
+      nowMs: options.now(),
+    });
+    if (!reserved.ok) {
+      if (reserved.reason === 'stopped') {
+        halted = true;
+        remember(row.taskId, 'org_stop');
+        return;
+      }
+      refuseStep6(row, reserved.reason);
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    try {
+      await commitRow(row.taskId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message === 'usage_already_reserved') {
+        coordinator.uncertainStep6(
+          row.taskId,
+          'failed',
+          'already_reserved',
+          step6Report('failed', 'already_reserved'),
+        );
+        remember(row.taskId, 'already_reserved');
+        await queue.finish(row.id, options.workerId, 'refused');
+        return;
+      }
+      coordinator.releaseStep6(
+        row.taskId,
+        'failed',
+        'spend_limit',
+        step6Report('failed', 'spend_limit'),
+      );
+      try {
+        await commitRow(row.taskId);
+      } catch {
+        // The durable reservation was already refused.
+      }
+      remember(row.taskId, 'spend_limit');
+      await queue.finish(row.id, options.workerId, 'refused');
       return;
     }
     const stop = new AbortController();
+    let cancelRequested = false;
     const watch = setInterval(() => {
       void readLatch().then((next) => {
         if (next !== 'clear') stop.abort();
+      });
+      void queue.pendingCancel(options.organizationId, row.taskId).then((pending) => {
+        if (pending) {
+          cancelRequested = true;
+          stop.abort();
+        }
       });
     }, 50);
     let outcome: Step6Outcome;
     try {
       outcome = await options.livePlanner.answer({
-        objective: step6Objective(row),
+        objective,
         signal: stop.signal,
       });
     } finally {
       clearInterval(watch);
     }
     step6.push({ taskId: row.taskId, outcome });
-    if (outcome.kind === 'stopped') {
-      halted = true;
-      await queue.finish(row.id, options.workerId, 'refused');
-      remember(row.taskId, 'org_stop');
+    const text =
+      outcome.kind === 'answer'
+        ? outcome.text
+        : outcome.kind === 'browse'
+          ? outcome.excerpt
+          : outcome.kind === 'needs_gate'
+            ? outcome.summary
+            : outcome.kind === 'refused'
+              ? outcome.reason
+              : '';
+    const neverSent =
+      (outcome.kind === 'stopped' && outcome.sent === false) ||
+      (outcome.kind === 'refused' && outcome.reason === 'missing-objective');
+    if (outcome.kind === 'stopped' || cancelRequested) {
+      const orgStop = !cancelRequested;
+      if (orgStop) halted = true;
+      const reason = orgStop ? 'org_stop' : 'cancelled';
+      if (outcome.usage) {
+        coordinator.settleStep6(
+          row.taskId,
+          usageFor(outcome.usage),
+          step6Report(orgStop ? 'stopped' : 'cancelled', text),
+          { status: 'cancelled', reason },
+        );
+      } else if (neverSent) {
+        coordinator.releaseStep6(
+          row.taskId,
+          'cancelled',
+          reason,
+          step6Report(orgStop ? 'stopped' : 'cancelled', text),
+        );
+      } else {
+        coordinator.uncertainStep6(
+          row.taskId,
+          'cancelled',
+          reason,
+          step6Report(orgStop ? 'stopped' : 'cancelled', text),
+        );
+      }
+      await commitRow(row.taskId);
+      remember(row.taskId, reason);
+      await queue.finish(row.id, options.workerId, orgStop ? 'refused' : 'cancelled');
       return;
     }
+    const kind = outcome.kind === 'needs_gate' ? 'needs_gate' : outcome.kind;
+    if (outcome.usage) {
+      coordinator.settleStep6(
+        row.taskId,
+        usageFor(outcome.usage),
+        step6Report(kind, text),
+        outcome.kind === 'refused'
+          ? { status: 'failed', reason: outcome.reason }
+          : { status: 'completed', reason: null },
+      );
+    } else if (neverSent) {
+      coordinator.releaseStep6(
+        row.taskId,
+        'failed',
+        outcome.kind === 'refused' ? outcome.reason : kind,
+        step6Report(kind, text),
+      );
+    } else {
+      coordinator.uncertainStep6(
+        row.taskId,
+        outcome.kind === 'refused' ? 'failed' : 'completed',
+        outcome.kind === 'refused' ? outcome.reason : null,
+        step6Report(kind, text),
+      );
+    }
+    await commitRow(row.taskId);
     if (outcome.kind === 'answer' || outcome.kind === 'browse') {
       await queue.finish(row.id, options.workerId, 'finished');
       return;

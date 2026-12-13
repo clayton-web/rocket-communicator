@@ -111,3 +111,36 @@ export function priceUsage(provider: string, model: string, usage: TokenUsage): 
 export function priceGpt62Sol(usage: TokenUsage): PricedUsage {
   return priceUsage(GPT_62_SOL_PRICING.provider, GPT_62_SOL_PRICING.model, usage);
 }
+
+/**
+ * Worst-case reservation for one model call: uncached input plus the output cap,
+ * multiplied by concurrency and retries. Cached input is cheaper, so it is not used here.
+ * An unknown model or a non-positive multiplier throws; callers refuse the call.
+ */
+export function maxReservationNano(input: {
+  readonly provider: string;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly maxOutputTokens: number;
+  readonly concurrency: number;
+  readonly retries: number;
+}): PricedUsage {
+  if (
+    !Number.isSafeInteger(input.concurrency) ||
+    input.concurrency < 1 ||
+    !Number.isSafeInteger(input.retries) ||
+    input.retries < 1 ||
+    !Number.isSafeInteger(input.maxOutputTokens) ||
+    input.maxOutputTokens < 1
+  ) {
+    throw new Error('reservation');
+  }
+  const priced = priceUsage(input.provider, input.model, {
+    inputTokens: input.inputTokens,
+    cachedInputTokens: 0,
+    outputTokens: input.maxOutputTokens,
+  });
+  const nano = priced.nano * input.concurrency * input.retries;
+  if (!Number.isSafeInteger(nano)) throw new Error('reservation');
+  return { ...priced, nano };
+}

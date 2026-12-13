@@ -41,9 +41,23 @@ limactl stop rocket-guest
 limactl delete rocket-guest
 ```
 
-Live mode is not the default and requires `--worker-id` and `--org`. A read-only Step 6 planner is off unless `ROCKET_STEP6_LIVE_PLANNER` is exactly `true` and `OPENAI_API_KEY` is present. Fixture mode never constructs it. The key is removed from the process environment after it is read and is not passed to a scenario. The planner answers informational questions and may browse only the configured Step 6 hosts (`packages/s2-action/src/step6-browse.ts`) after the BX-10 classifier and the prohibited-source deny list. Page fetches use manual redirects, re-check every Location, and stop after 3 hops. The model fetch rejects redirects. The default model id `gpt-6.2-sol` needs owner confirmation before a key is placed. A consequential model reply is not executed. The org-stop latch (`/var/lib/rocket/org-stop`, exit 77) is never cleared or overridden by this path. Placing the key is a separate owner step.
+Live mode is not the default and requires `--worker-id` and `--org`. A read-only Step 6 planner is off unless `ROCKET_STEP6_LIVE_PLANNER` is exactly `true` and `OPENAI_API_KEY` is present. Fixture mode never constructs it. The key is removed from the process environment after it is read and is not passed to a scenario, to Vercel, or to Android. The planner answers informational questions and may browse only the configured Step 6 hosts (`packages/s2-action/src/step6-browse.ts`) after the BX-10 classifier and the prohibited-source deny list. Page fetches use manual redirects, re-check every Location, and stop after 3 hops. The model fetch rejects redirects and sends `max_tokens` from `ROCKET_STEP6_MAX_OUTPUT_TOKENS` (default 1024). Before each call the worker reserves uncached input plus that output cap, times `ROCKET_STEP6_CALL_CONCURRENCY` (default 1) and `ROCKET_STEP6_CALL_ATTEMPTS` (default 1), at the `gpt-6.2-sol` rates in `packages/rocket-core/src/pricing.ts`. The call is refused when that reservation would exceed `ROCKET_STEP6_SPEND_LIMIT_USD` (default 2.40) for the task or the month. The reserved amount, the estimated amount, and the provider actual stay on separate usage rows. A consequential model reply is not executed. The org-stop latch (`/var/lib/rocket/org-stop`, exit 77) is never cleared or overridden by this path. Placing the key is a separate owner step. The default model id `gpt-6.2-sol` needs owner confirmation before a key is placed.
 
-The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. That file holds `ROCKET_EXECUTION_DATABASE_URL`, `ROCKET_WORKER_ID`, and `ROCKET_ORGANIZATION_ID`. The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. Do not pass the URL on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
+The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. systemd loads that file into the process. The rocket user cannot open it. The process never reads `OPENAI_API_KEY` from a Vercel environment (`VERCEL` set) and, when `ROCKET_WORKER_ENV_FILE` is set, reads planner and spend settings only from that file. The file holds:
+
+- `ROCKET_EXECUTION_DATABASE_URL`
+- `ROCKET_WORKER_ID`
+- `ROCKET_ORGANIZATION_ID`
+- `ROCKET_STEP6_LIVE_PLANNER` (`true` to enable)
+- `OPENAI_API_KEY` (owner-placed; never copied into the repo, Vercel, or Android)
+- `OPENAI_BASE_URL` (optional, https only, default `https://api.openai.com/v1`)
+- `OPENAI_MODEL` (optional, default `gpt-6.2-sol`)
+- `ROCKET_STEP6_MAX_OUTPUT_TOKENS` (optional, default 1024)
+- `ROCKET_STEP6_SPEND_LIMIT_USD` (optional, default `2.40`)
+- `ROCKET_STEP6_CALL_CONCURRENCY` (optional, default 1)
+- `ROCKET_STEP6_CALL_ATTEMPTS` (optional, default 1; `ROCKET_STEP6_CALL_RETRIES` is accepted as an alias)
+
+The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. It also deletes `OPENAI_API_KEY` after reading it. Do not pass the URL or the key on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 
 `stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it. A systemd auto-restart must not clear that stop (EDD-61).
 

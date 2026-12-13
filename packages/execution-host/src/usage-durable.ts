@@ -1,4 +1,9 @@
-import { nanoToUsd, SPEND_LIMITS_OFF, type SpendLedgerRow } from '@aicaa/rocket-core';
+import {
+  nanoToUsd,
+  SPEND_LIMITS_OFF,
+  type SpendLedgerRow,
+  type SpendLimitConfig,
+} from '@aicaa/rocket-core';
 import {
   createCoreExecution,
   createCoreRequest,
@@ -9,6 +14,8 @@ import {
   type CoreSpendUsage,
   type DbClient,
 } from '@aicaa/db';
+
+import { STEP6_READONLY_CAPABILITY } from './live-planner.js';
 
 interface ExecutionIds {
   requestId: string;
@@ -25,7 +32,11 @@ function boundedVersion(value: string): string {
  * Writes one cost row per provider call. A later reconcile of an uncertain
  * commitment records token measurements and does not open a new commitment.
  */
-export function createDurableUsage(db: DbClient, organizationId: string) {
+export function createDurableUsage(
+  db: DbClient,
+  organizationId: string,
+  options?: { limitsFor?: (row: SpendLedgerRow) => SpendLimitConfig },
+) {
   const ids = new Map<string, ExecutionIds>();
   const reserved = new Set<string>();
   const uncertain = new Set<string>();
@@ -34,6 +45,20 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
   async function ensure(row: SpendLedgerRow): Promise<ExecutionIds> {
     const existing = ids.get(row.taskId);
     if (existing) return existing;
+    const found = await db.coreRequest.findFirst({
+      where: { id: row.taskId, organizationId },
+    });
+    if (found) {
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (execution) {
+        const bound = { requestId: found.id, executionId: execution.id };
+        ids.set(row.taskId, bound);
+        return bound;
+      }
+    }
     const request = await createCoreRequest(db, {
       organizationId,
       actorId: 'owner',
@@ -68,6 +93,47 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
     executionId(taskId: string): string | null {
       return ids.get(taskId)?.executionId ?? null;
     },
+    async priorStep6Reservation(taskId: string): Promise<string | null> {
+      const found = await db.coreRequest.findFirst({
+        where: { id: taskId, organizationId },
+      });
+      if (!found) return null;
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (!execution) return null;
+      const commitment = await db.coreUsageRecord.findFirst({
+        where: { executionId: execution.id, kind: 'ai_cost_commitment', callSequence: 1 },
+      });
+      return commitment?.commitmentState ?? null;
+    },
+    async markStep6Uncertain(taskId: string): Promise<void> {
+      const found = await db.coreRequest.findFirst({
+        where: { id: taskId, organizationId },
+      });
+      if (!found) return;
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (!execution) return;
+      const commitment = await db.coreUsageRecord.findFirst({
+        where: {
+          executionId: execution.id,
+          kind: 'ai_cost_commitment',
+          callSequence: 1,
+          commitmentState: 'outstanding',
+        },
+      });
+      if (!commitment) return;
+      await settleCoreSpend(db, {
+        organizationId,
+        executionId: execution.id,
+        callSequence: 1,
+        usage: null,
+      });
+    },
     async sync(row: SpendLedgerRow): Promise<void> {
       if (!Number.isFinite(row.costNano) || row.costNano < 0) throw new Error('usage_cost');
       const bound = await ensure(row);
@@ -82,10 +148,24 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
           reservationUsd: nanoToUsd(row.costNano),
           pricingVersion: boundedVersion(row.pricingVersion),
           now: new Date(row.recordedAtMs),
-          limits: SPEND_LIMITS_OFF,
+          limits: options?.limitsFor?.(row) ?? SPEND_LIMITS_OFF,
         });
         if (reservedRow.outcome === 'refused')
           throw new Error(`usage_refused:${reservedRow.reason}`);
+        if (reservedRow.outcome === 'existing' && row.capability === STEP6_READONLY_CAPABILITY) {
+          if (reservedRow.state === 'outstanding') {
+            await settleCoreSpend(db, {
+              organizationId,
+              executionId: bound.executionId,
+              callSequence: row.callSequence,
+              usage: null,
+            });
+          }
+          if (row.state === 'outstanding') throw new Error('usage_already_reserved');
+          reserved.add(id);
+          if (row.state === 'uncertain') uncertain.add(id);
+          return;
+        }
         reserved.add(id);
       }
       if (row.state === 'released') {

@@ -134,6 +134,8 @@ export interface TaskQueue {
    * The update is the only thing that reports `cancelled`.
    */
   cancelQueued(organizationId: string, taskId: string): Promise<UnclaimedCancel>;
+  /** A queued cancel control for this task. Does not claim it. */
+  pendingCancel(organizationId: string, taskId: string): Promise<boolean>;
   markRunning(id: string, workerId: string, nowMs: number, leaseMs: number): Promise<void>;
   finish(
     id: string,
@@ -356,6 +358,17 @@ export function createMemoryQueue(): TaskQueue {
     },
     cancelQueued(organizationId, taskId) {
       return exclusive(() => cancelUnclaimed(rows, organizationId, taskId));
+    },
+    pendingCancel(organizationId, taskId) {
+      return exclusive(() =>
+        rows.some(
+          (row) =>
+            row.organizationId === organizationId &&
+            row.taskId === taskId &&
+            row.control === 'cancel' &&
+            row.status === 'queued',
+        ),
+      );
     },
     markRunning(id, workerId, nowMs, leaseMs) {
       return exclusive(() => {

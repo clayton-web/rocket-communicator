@@ -25,6 +25,12 @@ async function coreRuntime() {
 }
 
 import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import {
+  STEP6_CONVERSATION_CAPABILITY,
+  insertStep6Cancel,
+  insertStep6Task,
+  latestStep6Answer,
+} from './step6-queue';
 import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
@@ -89,6 +95,8 @@ export interface TurnPresentation {
     items: Array<{ id: string; status: string; workflowId: string; createdAt: string }>;
     nextCursor: CoreHistoryCursor | null;
   };
+  /** Step 6 answer text, once the worker has recorded it. */
+  answer?: string;
 }
 
 function capabilityIdFor(kind: TurnKind): string {
@@ -161,6 +169,10 @@ async function present(
       : null,
     consequentialExecuted: approval?.decision === 'approved',
   });
+  const answer =
+    request.workflowId === STEP6_CONVERSATION_CAPABILITY
+      ? await latestStep6Answer(db, organizationId, requestId)
+      : null;
   const base = {
     requestId: request.id,
     status: request.status as CoreStatus,
@@ -175,6 +187,7 @@ async function present(
     result,
     visibility,
     history: await historyFor(db, organizationId),
+    ...(answer ? { answer } : {}),
   };
   if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
     return base;
@@ -428,6 +441,55 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  if (command.kind === 'run' && command.capabilityId === STEP6_CONVERSATION_CAPABILITY) {
+    const objective = command.objective?.trim() ?? '';
+    if (objective.length === 0) {
+      throw new CoreCoordinationError('objective is required');
+    }
+    let prior: string | null = null;
+    if (command.parentRequestId) {
+      const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
+      if (parent.workflowId === STEP6_CONVERSATION_CAPABILITY) {
+        prior = await latestStep6Answer(db, command.organizationId, parent.id);
+      }
+    }
+    const created = await createCoreRequest(db, {
+      organizationId: command.organizationId,
+      actorId: command.actorId,
+      source: 'owner',
+      derivedDescription: `${STEP6_CONVERSATION_CAPABILITY} v1; objective ${sha256Hex(objective)}`,
+      workflowId: STEP6_CONVERSATION_CAPABILITY,
+      workflowVersion: '1',
+      idempotencyKey: command.idempotencyKey,
+      parentId: command.parentRequestId ?? null,
+      correlationId,
+    });
+    if (!created.created) {
+      return present(db, command.organizationId, created.record.id, false, null);
+    }
+    await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
+    const startedAt = new Date();
+    await createCoreExecution(db, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+      modelProvider: 'openai',
+      modelId: 'gpt-6.2-sol',
+    });
+    await insertStep6Task(db, {
+      organizationId: command.organizationId,
+      requestId: created.record.id,
+      objective,
+      priorAnswer: prior,
+      now: startedAt,
+    });
+    return present(db, command.organizationId, created.record.id, true, null);
+  }
   if (
     command.capabilityId === 'synthetic-ai-browse' ||
     (command.objective !== undefined && command.capabilityId === undefined) ||
@@ -547,6 +609,21 @@ export async function performTurn(
             requestId: command.parentRequestId,
             now: new Date(),
           });
+        } catch (error) {
+          if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
+            throw error;
+          }
+        }
+        try {
+          const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
+          if (parent.workflowId === STEP6_CONVERSATION_CAPABILITY) {
+            await insertStep6Cancel(db, {
+              organizationId: command.organizationId,
+              requestId: parent.id,
+              idempotencyKey: command.idempotencyKey,
+              now: new Date(),
+            });
+          }
         } catch (error) {
           if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') {
             throw error;

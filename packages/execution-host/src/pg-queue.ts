@@ -221,6 +221,22 @@ export function createPostgresQueue(db: SqlClient): TaskQueue {
         return rows.map(viewControl);
       });
     },
+    async pendingCancel(organizationId, taskId) {
+      const rows = await db.$queryRawUnsafe<Array<{ present: number }>>(
+        `
+        SELECT 1 AS present
+        FROM "execution_task_queue"
+        WHERE "organization_id" = $1
+          AND "task_id" = $2
+          AND "control" = 'cancel'
+          AND "status" = 'queued'
+        LIMIT 1
+        `,
+        organizationId,
+        taskId,
+      );
+      return rows.length > 0;
+    },
     async cancelQueued(organizationId, taskId) {
       return db.$transaction(async (tx) => {
         const updated = await tx.$queryRawUnsafe<Array<{ id: string }>>(

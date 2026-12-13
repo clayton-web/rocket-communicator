@@ -39,6 +39,38 @@ class CoreTurnBodiesTest {
     }
 
     @Test
+    fun step6AttemptKey_isFreshPerTapAndStableOnlyForThatTap() {
+        assertEquals("key-1", step6ObjectiveAttemptKey(null, null, "same", "key-1"))
+        assertEquals("key-1", step6ObjectiveAttemptKey("key-1", "same", "same", "key-2"))
+        assertEquals("key-3", step6ObjectiveAttemptKey("key-1", "same", "other", "key-3"))
+        assertEquals("key-4", step6ObjectiveAttemptKey(null, "same", "same", "key-4"))
+    }
+
+    @Test
+    fun objectiveFollowUp_carriesTheParentAndCancelNamesThatParent() {
+        val followUp = CoreTurnBodies.runObjective(
+            "tap-key-0003",
+            "http://127.0.0.1:9/ok",
+            "step6.readonly",
+            "And the trend?",
+            "cr_parent"
+        )
+        assertEquals(
+            "{\"idempotencyKey\":\"tap-key-0003\",\"kind\":\"run\"," +
+                "\"targetUrl\":\"http://127.0.0.1:9/ok\"," +
+                "\"capabilityId\":\"step6.readonly\"," +
+                "\"objective\":\"And the trend?\"," +
+                "\"parentRequestId\":\"cr_parent\"}",
+            followUp
+        )
+        assertEquals(
+            "{\"idempotencyKey\":\"cancel-cr_parent\",\"kind\":\"cancel\"," +
+                "\"parentRequestId\":\"cr_parent\"}",
+            CoreTurnBodies.cancel("cancel-cr_parent", "cr_parent")
+        )
+    }
+
+    @Test
     fun reject_bindsApprovalIdAndActionHash() {
         assertEquals(
             "{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}",
