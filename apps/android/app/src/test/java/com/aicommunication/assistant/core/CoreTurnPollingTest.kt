@@ -129,7 +129,11 @@ class CoreTurnPollingTest {
         assertEquals(1, Regex("model-error:500:unknown").findAll(same).count())
         val differs = renderCoreResult(
             OwnerApiResult.Success(
-                CoreTurnPayload(status = "failed", outcomeKind = "failed", errorClass = "spend_limit")
+                CoreTurnPayload(
+                    status = "failed",
+                    outcomeKind = "failed",
+                    errorClass = "spend_limit"
+                )
             )
         )
         assertTrue(differs.contains("error spend_limit"))
