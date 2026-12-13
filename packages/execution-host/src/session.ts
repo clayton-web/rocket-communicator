@@ -52,6 +52,8 @@ export interface SessionOptions {
   readonly maxPolls?: number;
   readonly guestFirewall?: () => Promise<GuestFirewallState>;
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
+  /** Root's host stop file, read at shutdown. Live runs pass fileStopLatch(). */
+  readonly fileLatch?: { isSet(): Promise<boolean> };
   /** Live read-only Step 6 planner. Fixture runs leave this unset. */
   readonly livePlanner?: LivePlanner;
   /** Step 6 expenditure ceiling. Omitted uses the US$2.40 supervised default. */
@@ -243,6 +245,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     },
     guestFirewall: options.guestFirewall,
     claimsSuspended: options.claimsSuspended,
+    fileLatch: options.fileLatch,
     livePlanner: options.livePlanner,
     step6Spend,
     readStep6Spend: async (taskId, nowMs) => {

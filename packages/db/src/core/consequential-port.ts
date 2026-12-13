@@ -22,10 +22,11 @@ import { preserveConsequentialOutcome } from './s2-history.js';
  */
 export type DurableExecutionCoordinator = Omit<
   ExecutionCoordinator,
-  'stopEverything' | 'cancel' | 'kill' | 'step' | 'run'
+  'stopEverything' | 'interruptAll' | 'cancel' | 'kill' | 'step' | 'run'
 > & {
   readonly port: ReturnType<typeof createEvidenceConsequentialPort>;
   stopEverything(atMs: number): Promise<{ readonly cancelled: readonly string[] }>;
+  interruptAll(atMs: number): Promise<{ readonly cancelled: readonly string[] }>;
   cancel(
     taskId: string,
   ): Promise<{ ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string }>;
@@ -90,6 +91,14 @@ export async function createDurableExecutionCoordinator(
       const start = port.pending().length;
       planLoaded('emergency_stop');
       const result = coordinator.stopEverything(atMs);
+      await commit(port.pending().slice(start));
+      return result;
+    },
+    async interruptAll(atMs: number) {
+      await reload();
+      const start = port.pending().length;
+      planLoaded('emergency_stop');
+      const result = coordinator.interruptAll(atMs);
       await commit(port.pending().slice(start));
       return result;
     },
