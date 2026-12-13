@@ -59,9 +59,11 @@ The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `
 
 The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. It also deletes `OPENAI_API_KEY` after reading it. Do not pass the URL or the key on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 
-`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. Any SIGTERM or planned restart latches the org stop, so work stays paused until the owner resumes it. A systemd auto-restart must not clear that stop (EDD-61).
+`stop_everything`, `kill`, and stop-path shutdowns insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Heartbeats do not remove it, and the host has no resume command. A systemd auto-restart must not clear that stop (EDD-61).
 
-Resuming after a stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`. Restarting `rocket-guest-firewall.service` also stops this worker, because the worker unit `Requires=` it, and that stop writes both the database row and `/var/lib/rocket/org-stop`.
+A plain SIGTERM or SIGINT with no stop present (planned restart, deploy, OS shutdown, a `rocket-guest-firewall.service` restart through `Requires=`) is an operational shutdown: in-flight work is cancelled with the emergency-stop preservation, nothing is latched, the process exits 0, and the next start claims work with no database step (pt246u). If any stop is present when the signal arrives or appears before exit (org stop row, stored `graceful_stop_at`, set or unreadable `/var/lib/rocket/org-stop`, or a halt), or the shutdown follows an error, it is a stop: the row, `graceful_stop_at` and exit 77, exactly as before. Details: `docs/DEPLOYMENT.md`, "Execution host graceful stop".
+
+Resuming after an emergency, org or error-path stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in `docs/DEPLOYMENT.md`.
 
 1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
 2. Delete the organization's stop row:
