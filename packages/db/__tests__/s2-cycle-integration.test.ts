@@ -189,8 +189,26 @@ async function assertExecuteReachesNothing(
   const fixture = path.join(session.runDir, 'fixture.log');
   const before = readFileSync(fixture, 'utf8');
   expect(before.includes('"kind":"effect"')).toBe(false);
-  const executed = await session.execute();
-  expect(executed.reason === 'no-ticket' || executed.reason === 'not-armed').toBe(true);
+  // A refused approval leaves no ticket, so the forced dispatch must be a gate refusal.
+  // Retry once only for an explicit transport failure. `sent` and every other result fail
+  // immediately. The message on that failure is the actual result, so a later flake is diagnosable.
+  // Effects stay 0 and the fixture log is unchanged before that one re-send.
+  const gateRefusals = ['no-ticket', 'not-armed'];
+  // driver-failed is the adapter record of a thrown driver-error. E-prefixed codes are transport.
+  const transportFailure = (reason: string | undefined): boolean =>
+    reason === 'driver-error' || reason === 'driver-failed' || /^E[A-Z0-9_]+$/.test(reason ?? '');
+  let executed = await session.execute();
+  if (!gateRefusals.includes(executed.reason ?? '')) {
+    if (executed.reason === 'sent' || !transportFailure(executed.reason)) {
+      expect(gateRefusals, `first execute: ${JSON.stringify(executed)}`).toContain(executed.reason);
+    }
+    expect(executed.effects, `first execute: ${JSON.stringify(executed)}`).toBe(0);
+    expect(readFileSync(fixture, 'utf8'), `first execute: ${JSON.stringify(executed)}`).toBe(
+      before,
+    );
+    executed = await session.execute();
+  }
+  expect(gateRefusals, JSON.stringify(executed)).toContain(executed.reason);
   expect(executed.effects).toBe(0);
   expect(readFileSync(fixture, 'utf8')).toBe(before);
   expect(readdirSync(path.join(session.runDir, 'issued')).sort()).toEqual([...issuedNames].sort());

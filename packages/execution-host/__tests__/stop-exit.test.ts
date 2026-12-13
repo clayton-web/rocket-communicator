@@ -7,7 +7,13 @@ import { createWakeLock } from '../src/caffeinate.js';
 import { createSlotLauncher } from '../src/launcher.js';
 import { createMemoryQueue } from '../src/queue.js';
 import { createExecutionHost } from '../src/worker.js';
-import { exitStatusForError, exitStatusForReport, main, ORG_STOP_EXIT_STATUS } from '../src/cli.js';
+import {
+  exitStatusForError,
+  exitStatusForReport,
+  main,
+  ORG_STOP_EXIT_STATUS,
+  publicStopReason,
+} from '../src/cli.js';
 import type { HostReport } from '../src/worker.js';
 
 const state = vi.hoisted(() => ({
@@ -64,6 +70,7 @@ function report(halted: boolean): HostReport {
     halted,
     graceful: halted,
     stopWriteError: null,
+    step6: [],
   };
 }
 
@@ -140,5 +147,17 @@ describe('main exit code', () => {
   it('still exits 1 for a bad argument', async () => {
     await main(['--live']);
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('public stop reason', () => {
+  it('does not label a completed task launch_failed', () => {
+    expect(publicStopReason({ status: 'completed', stopReason: null }, 'launch_failed')).toBeNull();
+    expect(publicStopReason({ status: 'running', stopReason: null }, 'launch_failed')).toBe(
+      'launch_failed',
+    );
+    expect(publicStopReason({ status: 'failed', stopReason: 'action_backstop' }, undefined)).toBe(
+      'action_backstop',
+    );
   });
 });

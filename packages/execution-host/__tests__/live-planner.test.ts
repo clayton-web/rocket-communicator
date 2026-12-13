@@ -1,0 +1,374 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { describe, expect, it } from 'vitest';
+
+import { createLivePlanner, readLivePlannerConfig, type StopLatch } from '../src/live-planner.js';
+
+const clear: StopLatch = { isSet: async () => false };
+const set: StopLatch = { isSet: async () => true };
+
+function modelBody(content: unknown): string {
+  return JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] });
+}
+
+function textResult(status: number, text: string, headers: Record<string, string> = {}) {
+  const lower = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
+  return {
+    status,
+    headers: { get: (name: string) => lower.get(name.toLowerCase()) ?? null },
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    }),
+  };
+}
+
+async function withFixture(
+  pages: Record<string, string>,
+  run: (port: number) => Promise<void>,
+): Promise<void> {
+  const server = createServer((request, response) => {
+    const body = pages[request.url ?? ''] ?? '';
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const address = server.address() as AddressInfo;
+    await run(address.port);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
+describe('read-only Step 6 planner', () => {
+  it('stays off unless the flag is exactly true and a key is present', () => {
+    expect(readLivePlannerConfig({}).enabled).toBe(false);
+    expect(readLivePlannerConfig({ ROCKET_STEP6_LIVE_PLANNER: 'true' }).enabled).toBe(false);
+    expect(
+      readLivePlannerConfig({ OPENAI_API_KEY: 'test-key', ROCKET_STEP6_LIVE_PLANNER: 'TRUE' })
+        .enabled,
+    ).toBe(false);
+    expect(
+      readLivePlannerConfig({
+        ROCKET_STEP6_LIVE_PLANNER: 'true',
+        OPENAI_API_KEY: 'test-key',
+        OPENAI_BASE_URL: 'http://127.0.0.1/v1',
+      }).enabled,
+    ).toBe(false);
+    const on = readLivePlannerConfig({
+      ROCKET_STEP6_LIVE_PLANNER: 'true',
+      OPENAI_API_KEY: 'test-key',
+    });
+    expect(on.enabled).toBe(true);
+    expect(on.apiKey).toBe('test-key');
+  });
+
+  it('does not call the model when the org-stop latch is set', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'http://127.0.0.1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: set,
+      modelFetch: async () => {
+        throw new Error('model called during stop');
+      },
+      pageFetch: async () => {
+        throw new Error('page called during stop');
+      },
+    });
+    expect(await planner.answer({ objective: 'weather' })).toEqual({ kind: 'stopped' });
+  });
+
+  it('returns an informational answer from a mocked model response', async () => {
+    const seen: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'http://127.0.0.1:9',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async (url, init) => {
+        seen.push(url);
+        expect(init.headers.authorization).toBe('Bearer test-key');
+        expect(init.redirect).toBe('error');
+        expect(url.startsWith('https://')).toBe(false);
+        return textResult(200, modelBody({ type: 'answer', text: 'About 176,000.' }));
+      },
+      pageFetch: async () => {
+        throw new Error('page fetch');
+      },
+    });
+    expect(await planner.answer({ objective: 'Coquitlam population' })).toEqual({
+      kind: 'answer',
+      text: 'About 176,000.',
+    });
+    expect(seen).toEqual(['http://127.0.0.1:9/chat/completions']);
+  });
+
+  it('browses a permitted host through a local fixture and refuses prohibited hosts', async () => {
+    await withFixture({ '/statcan': 'fixture population 176000' }, async (port) => {
+      const fetched: string[] = [];
+      const planner = createLivePlanner({
+        apiKey: 'test-key',
+        baseUrl: 'http://127.0.0.1',
+        model: 'gpt-6.2-sol',
+        latch: clear,
+        fileLatch: clear,
+        locatePage: () => `http://127.0.0.1:${port}/statcan`,
+        modelFetch: async (_url, init) => {
+          expect(init.redirect).toBe('error');
+          return textResult(
+            200,
+            modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' }),
+          );
+        },
+        pageFetch: async (url, init) => {
+          expect(init.redirect).toBe('manual');
+          fetched.push(url);
+          if (new URL(url).hostname !== '127.0.0.1') throw new Error('external fetch');
+          const response = await fetch(url, { redirect: 'manual', signal: init.signal });
+          return { status: response.status, headers: response.headers, body: response.body };
+        },
+      });
+      const outcome = await planner.answer({ objective: 'population' });
+      expect(outcome).toMatchObject({
+        kind: 'browse',
+        host: 'www.statcan.gc.ca',
+        excerpt: 'fixture population 176000',
+      });
+      expect(fetched).toEqual([`http://127.0.0.1:${port}/statcan`]);
+    });
+
+    const blocked = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'http://127.0.0.1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.realtor.ca/map' })),
+      pageFetch: async () => {
+        throw new Error('prohibited host was fetched');
+      },
+    });
+    expect(await blocked.answer({ objective: 'listings' })).toEqual({
+      kind: 'refused',
+      reason: 'prohibited',
+    });
+  });
+
+  it('uses the weather fallback only when the primary host cannot be reached', async () => {
+    await withFixture({ '/ec': 'fixture rain' }, async (port) => {
+      const seen: string[] = [];
+      const planner = createLivePlanner({
+        apiKey: 'test-key',
+        baseUrl: 'http://127.0.0.1',
+        model: 'gpt-6.2-sol',
+        latch: clear,
+        fileLatch: clear,
+        locatePage: (permitted) => {
+          seen.push(permitted);
+          return permitted.includes('weather.gc.ca')
+            ? `http://127.0.0.1:${port}/ec`
+            : 'http://127.0.0.1:9/down';
+        },
+        modelFetch: async () =>
+          textResult(
+            200,
+            modelBody({
+              type: 'browse',
+              url: 'https://www.theweathernetwork.com/ca/weather/british-columbia/coquitlam',
+            }),
+          ),
+        pageFetch: async (url, init) => {
+          expect(init.redirect).toBe('manual');
+          if (new URL(url).hostname !== '127.0.0.1') throw new Error('external fetch');
+          if (url.endsWith('/down')) throw new Error('unreachable');
+          const response = await fetch(url, { redirect: 'manual', signal: init.signal });
+          return { status: response.status, headers: response.headers, body: response.body };
+        },
+      });
+      expect(await planner.answer({ objective: 'weather' })).toMatchObject({
+        kind: 'browse',
+        host: 'weather.gc.ca',
+        excerpt: 'fixture rain',
+      });
+      expect(seen[1]).toBe('https://weather.gc.ca/ca/weather/british-columbia/coquitlam');
+    });
+  });
+
+  it('does not execute a consequential model reply', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'http://127.0.0.1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'consequential', summary: 'send the email' })),
+      pageFetch: async () => {
+        throw new Error('consequential reply was fetched');
+      },
+    });
+    expect(await planner.answer({ objective: 'email the client' })).toEqual({
+      kind: 'needs_gate',
+      summary: 'send the email',
+    });
+  });
+
+  it('refuses a redirect from a permitted host to a prohibited host', async () => {
+    const fetched: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async (url, init) => {
+        expect(init.redirect).toBe('manual');
+        fetched.push(url);
+        return textResult(302, '', { location: 'https://www.realtor.ca/map' });
+      },
+    });
+    expect(await planner.answer({ objective: 'population' })).toEqual({
+      kind: 'refused',
+      reason: 'prohibited',
+    });
+    expect(fetched).toEqual(['https://www.statcan.gc.ca/en/fixture']);
+  });
+
+  it('refuses a redirect to a loopback address', async () => {
+    const fetched: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async (url) => {
+        fetched.push(url);
+        return textResult(302, '', { location: 'http://127.0.0.1/secret' });
+      },
+    });
+    expect(await planner.answer({ objective: 'population' })).toEqual({
+      kind: 'refused',
+      reason: 'private-destination',
+    });
+    expect(fetched).toEqual(['https://www.statcan.gc.ca/en/fixture']);
+  });
+
+  it('does not treat an HTTP error as a page excerpt', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async () => textResult(404, 'secret excerpt'),
+    });
+    expect(await planner.answer({ objective: 'population' })).toEqual({
+      kind: 'refused',
+      reason: 'http-status',
+    });
+  });
+
+  it('aborts an in-flight model fetch when the stop latch is set', async () => {
+    let stopped = false;
+    let start: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: { isSet: async () => stopped },
+      fileLatch: clear,
+      modelFetch: async (_url, init) => {
+        start();
+        await new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+        return textResult(200, '{}');
+      },
+      pageFetch: async () => {
+        throw new Error('page fetch');
+      },
+    });
+    const pending = planner.answer({ objective: 'population' });
+    await started;
+    const began = Date.now();
+    stopped = true;
+    expect(await pending).toEqual({ kind: 'stopped' });
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
+  it('stops a hanging page fetch when the latch flips after about 200 ms', async () => {
+    let stopped = false;
+    let start: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: { isSet: async () => stopped },
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async (_url, init) => {
+        start();
+        await new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+        return textResult(200, 'late');
+      },
+    });
+    const pending = planner.answer({ objective: 'population' });
+    await started;
+    const began = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    stopped = true;
+    await expect(pending).resolves.toEqual({ kind: 'stopped' });
+    expect(Date.now() - began).toBeLessThan(1_000);
+  });
+
+  it('maps a page-body read failure to a refusal instead of rejecting', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://example.test',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async () =>
+        textResult(200, modelBody({ type: 'browse', url: 'https://www.statcan.gc.ca/en/fixture' })),
+      pageFetch: async () => ({
+        status: 200,
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error('broken stream'));
+          },
+        }),
+      }),
+    });
+    await expect(planner.answer({ objective: 'population' })).resolves.toEqual({
+      kind: 'refused',
+      reason: 'read-failed',
+    });
+  });
+});

@@ -12,6 +12,14 @@ export { deriveOperationKey, intendedOperationKey } from './operation-key.js';
 export { createPostgresQueue } from './pg-queue.js';
 export { CLAIM_CONTROLS_SQL, CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from './queue.js';
 export { runOnDatabase } from './session.js';
+export {
+  ORG_STOP_LATCH_PATH,
+  STEP6_LIVE_PLANNER_FLAG,
+  STEP6_READONLY_CAPABILITY,
+  createLivePlanner,
+  fileStopLatch,
+  readLivePlannerConfig,
+} from './live-planner.js';
 export { createMemoryUsage } from './usage.js';
 export {
   APPROVAL_WINDOW_MS,

@@ -10,6 +10,7 @@ import type { ScriptedTurn } from '@aicaa/rocket-core';
 
 import { parseArgs, type HostArgs } from './args.js';
 import { takeDatabaseUrl } from './env.js';
+import { createLivePlanner, fileStopLatch, readLivePlannerConfig } from './live-planner.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
@@ -132,8 +133,28 @@ export async function runHost(
       await db.close();
     }
   }
-  const url = takeDatabaseUrl(env, args.databaseUrlEnv);
   const stop = new AbortController();
+  const plannerConfig = readLivePlannerConfig(env);
+  const livePlanner =
+    plannerConfig.enabled && plannerConfig.apiKey
+      ? createLivePlanner({
+          apiKey: plannerConfig.apiKey,
+          baseUrl: plannerConfig.baseUrl,
+          model: plannerConfig.model,
+          signal: stop.signal,
+          modelFetch: async (url, init) => {
+            const response = await fetch(url, init);
+            return { status: response.status, headers: response.headers, body: response.body };
+          },
+          pageFetch: async (url, init) => {
+            const response = await fetch(url, init);
+            return { status: response.status, headers: response.headers, body: response.body };
+          },
+          latch: fileStopLatch(),
+        })
+      : undefined;
+  if (plannerConfig.apiKey) delete env.OPENAI_API_KEY;
+  const url = takeDatabaseUrl(env, args.databaseUrlEnv);
   const onStop = () => stop.abort();
   process.on('SIGTERM', onStop);
   process.on('SIGINT', onStop);
@@ -157,10 +178,20 @@ export async function runHost(
       signal: stop.signal,
       guestFirewall: verifyInstalledGuestFirewall,
       claimsSuspended: () => guestFirewallSuspended(),
+      livePlanner,
     });
   } finally {
     await prisma.$disconnect();
   }
+}
+
+/** Completed tasks keep their own outcome. A stale launch_failed label is not the summary. */
+export function publicStopReason(
+  task: { readonly status: string; readonly stopReason: string | null },
+  recorded: string | undefined,
+): string | null {
+  if (task.status === 'completed' && recorded === 'launch_failed') return task.stopReason;
+  return recorded ?? task.stopReason;
 }
 
 function publicReport(report: HostReport) {
@@ -172,7 +203,7 @@ function publicReport(report: HostReport) {
     tasks: report.tasks.map((task) => ({
       id: task.id,
       status: task.status,
-      stopReason: report.reasons[task.id] ?? task.stopReason,
+      stopReason: publicStopReason(task, report.reasons[task.id]),
       slotIndex: task.slotIndex,
       actions: task.actions,
     })),
@@ -190,6 +221,11 @@ function publicReport(report: HostReport) {
     })),
     dispatches: report.dispatches.length,
     redirects: report.redirects.length,
+    step6: report.step6.map((row) => ({
+      taskId: row.taskId,
+      kind: row.outcome.kind,
+      host: row.outcome.kind === 'browse' ? row.outcome.host : null,
+    })),
   };
 }
 
