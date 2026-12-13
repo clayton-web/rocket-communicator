@@ -117,6 +117,8 @@ export interface ExecutionHostOptions {
    * in-flight gates refuse consequential forwards. A throw counts as true.
    */
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
+  /** A never-claimed task whose queue row this worker just cancelled. Closes its request. */
+  readonly onQueuedCancelled?: (taskId: string) => Promise<void>;
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -364,6 +366,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
       remember(taskId, outcome);
+      if (outcome === 'cancelled') await options.onQueuedCancelled?.(taskId);
       return;
     }
     if (control.kind === 'approve') {

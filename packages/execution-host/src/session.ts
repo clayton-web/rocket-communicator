@@ -163,6 +163,46 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     }
   }
 
+  /**
+   * Step 6 requests left open although their queue row was cancelled (a cancel that reached
+   * a never-claimed task before onQueuedCancelled existed). Only definitively terminal rows:
+   * the queue row is cancelled with no lease, and no other queue row for the task (including
+   * a pending control) is queued, leased, running or interrupted (retryable), and no task run
+   * is active. Anything else is left for the normal path. Runs once, before the first tick.
+   */
+  async function reconcileCancelledStep6(): Promise<void> {
+    const rows = await db.$queryRawUnsafe<Array<{ task_id: string }>>(
+      `
+      SELECT q."task_id"
+      FROM "execution_task_queue" q
+      JOIN "core_request" r ON r."organization_id" = q."organization_id" AND r."id" = q."task_id"
+      WHERE q."organization_id" = $1
+        AND q."capability_id" = $2
+        AND q."status" = 'cancelled'
+        AND q."lease_owner" IS NULL
+        AND r."status" IN ('pending', 'running')
+        AND NOT EXISTS (
+          SELECT 1 FROM "execution_task_queue" o
+          WHERE o."organization_id" = q."organization_id"
+            AND o."task_id" = q."task_id"
+            AND o."id" <> q."id"
+            AND o."status" IN ('queued', 'leased', 'running', 'interrupted')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "execution_task_run" t
+          WHERE t."organization_id" = q."organization_id"
+            AND t."task_id" = q."task_id"
+            AND t."status" IN ('queued', 'running', 'awaiting_approval')
+        )
+      ORDER BY q."task_id"
+      LIMIT 100
+      `,
+      options.organizationId,
+      STEP6_READONLY_CAPABILITY,
+    );
+    for (const row of rows) await closeStep6Request('cancelled', 'cancelled', null, row.task_id);
+  }
+
   async function closeStep6Request(
     status: string,
     stopReason: string | null,
@@ -243,6 +283,11 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     },
     guestFirewall: options.guestFirewall,
     claimsSuspended: options.claimsSuspended,
+    onQueuedCancelled: async (taskId) => {
+      const queued = await options.queue.getByTaskId(options.organizationId, taskId);
+      if (queued?.capabilityId !== STEP6_READONLY_CAPABILITY) return;
+      await closeStep6Request('cancelled', 'cancelled', null, taskId);
+    },
     livePlanner: options.livePlanner,
     step6Spend,
     readStep6Spend: async (taskId, nowMs) => {
@@ -263,6 +308,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     markStep6Uncertain: (taskId) => accounting.markStep6Uncertain(taskId),
   });
 
+  await reconcileCancelledStep6();
   if (options.drive) await options.drive(host);
   else if (options.once) await host.tick();
   else {

@@ -1793,3 +1793,38 @@ describe('host loop', () => {
     expect(row?.outputTokens).toBe(0);
   });
 });
+
+describe('queued cancel hook', () => {
+  it('reports a cancelled never-claimed task once, and not a missing one', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-qcancel-'));
+    const queue = createMemoryQueue();
+    const closed: string[] = [];
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({ slots: 1, root, limits: SPEND_LIMITS_OFF }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 0,
+      claimsSuspended: () => true,
+      onQueuedCancelled: async (taskId) => {
+        closed.push(taskId);
+      },
+    });
+    await enqueue(queue, { taskId: 'waiting', turns: [turn('a')] });
+    for (const taskId of ['waiting', 'missing']) {
+      await queue.enqueueControl({
+        id: `c-${taskId}`,
+        organizationId: 'org_test',
+        kind: 'cancel',
+        taskId,
+        nowMs: 0,
+      });
+    }
+    await host.tick();
+    expect(closed).toEqual(['waiting']);
+    expect(host.report().reasons).toMatchObject({ waiting: 'cancelled', missing: 'not_found' });
+  });
+});
