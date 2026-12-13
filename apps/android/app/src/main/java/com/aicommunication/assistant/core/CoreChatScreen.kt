@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,10 @@ fun CoreChatScreen(
     var waiting by remember { mutableStateOf(false) }
     var attemptKey by remember { mutableStateOf<String?>(null) }
     var attemptObjective by remember { mutableStateOf<String?>(null) }
+    var followId by remember { mutableStateOf<String?>(null) }
+    var followToken by remember { mutableStateOf(0) }
+    var following by remember { mutableStateOf(false) }
+    var followTimedOut by remember { mutableStateOf(false) }
     fun apply(result: OwnerApiResult<CoreTurnPayload>) {
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
@@ -56,7 +61,29 @@ fun CoreChatScreen(
         if (payload?.requestId != null) requestId = payload.requestId
         val presented = payload?.let { presentCoreVisibility(it) }
         waiting = presented?.showApprovalActions == true
-        status = render(result)
+        status = renderCoreResult(result)
+    }
+
+    // Follows the request after Run objective. Leaving the screen cancels this.
+    LaunchedEffect(followToken) {
+        val id = followId ?: return@LaunchedEffect
+        following = true
+        followTimedOut = false
+        try {
+            val end = CoreTurnPolling.follow(
+                read = { repository.readState(id) },
+                onUpdate = { update ->
+                    if (update is OwnerApiResult.Success) {
+                        apply(update)
+                    } else {
+                        status = renderCoreResult(update)
+                    }
+                }
+            )
+            followTimedOut = end == CoreTurnPolling.End.TimedOut
+        } finally {
+            following = false
+        }
     }
 
     Column(
@@ -102,6 +129,11 @@ fun CoreChatScreen(
                         attemptObjective = null
                     }
                     apply(sent)
+                    val started = (sent as? OwnerApiResult.Success)?.value
+                    if (started?.requestId != null && !CoreTurnPolling.shouldStop(started.status)) {
+                        followId = started.requestId
+                        followToken += 1
+                    }
                     busy = false
                 }
             },
@@ -146,7 +178,7 @@ fun CoreChatScreen(
             onClick = {
                 busy = true
                 scope.launch {
-                    status = render(
+                    status = renderCoreResult(
                         repository.sendReport(
                             "android-report",
                             "2026-12-01T00:00:00.000Z",
@@ -166,7 +198,7 @@ fun CoreChatScreen(
                 busy = true
                 scope.launch {
                     val state = repository.readState(requestId)
-                    history = render(state)
+                    history = renderCoreResult(state)
                     apply(state)
                     busy = false
                 }
@@ -248,6 +280,19 @@ fun CoreChatScreen(
                 Text(stringResource(R.string.core_reject))
             }
         }
+        if (following) {
+            Text(
+                text = stringResource(R.string.core_following),
+                modifier = Modifier.testTag("core_following"),
+                color = AicaaColors.muted
+            )
+        } else if (followTimedOut) {
+            Text(
+                text = stringResource(R.string.core_follow_timed_out),
+                modifier = Modifier.testTag("core_follow_timed_out"),
+                color = AicaaColors.muted
+            )
+        }
         Text(text = status, modifier = Modifier.testTag("core_status"), color = AicaaColors.ink)
         Text(text = history, modifier = Modifier.testTag("core_history"), color = AicaaColors.ink)
         AicaaTextButton(onClick = onBack, modifier = Modifier.testTag("core_back_button")) {
@@ -270,13 +315,16 @@ internal fun step6ObjectiveAttemptKey(
     return freshKey
 }
 
-private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
+internal fun renderCoreResult(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
         val presented = presentCoreVisibility(result.value)
         listOfNotNull(
             presented.statusLine.ifBlank { null },
             presented.detail,
             result.value.outcomeKind?.let { "outcome $it" },
+            result.value.errorClass
+                ?.takeIf { it != result.value.outcomeKind }
+                ?.let { "error $it" },
             result.value.answer,
             result.value.verificationReference?.let { "verification $it" },
             result.value.spend?.measurementClass?.let { measurement ->
