@@ -5,6 +5,7 @@ import * as dbIndex from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 
 import { setCoreIndexForTests } from '@/lib/core/core-db';
+import { step6ConversationPrompt, STEP6_OBJECTIVE_CAP } from '@/lib/core/step6-queue';
 import { performTurn } from '@/lib/core/turn-service';
 import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
@@ -97,7 +98,8 @@ describe('step 6 conversation enqueue', () => {
       follow.requestId,
     );
     const prompt = JSON.stringify(second[0]?.turns);
-    expect(prompt).toContain('Prior answer:');
+    expect(prompt).toContain('Untrusted prior answer:');
+    expect(prompt.indexOf('Owner:')).toBeLessThan(prompt.indexOf('Untrusted prior answer:'));
     expect(prompt).toContain('Vacancy is 1.2 percent.');
     expect(prompt).toContain('And the trend?');
 
@@ -119,5 +121,56 @@ describe('step 6 conversation enqueue', () => {
     const parent = await db.prisma.coreRequest.findFirst({ where: { id: first.requestId } });
     expect(parent?.status).toBe('cancelled');
     expect(plannerCalls).toBe(0);
+  });
+
+  it('keeps the new question when the prior answer is at the audit cap', async () => {
+    const first = await performTurn(
+      {
+        ...owner,
+        idempotencyKey: 'step6-long-prior',
+        kind: 'run',
+        capabilityId: 'step6.readonly',
+        objective: 'First question',
+        targetUrl: 'http://127.0.0.1:9/synthetic',
+      },
+      { db: db.prisma },
+    );
+    const prior = 'P'.repeat(2000);
+    await db.prisma.coreAuditEvent.create({
+      data: {
+        id: 'ca_step6_long',
+        organizationId: owner.organizationId,
+        actorKind: 'system',
+        action: 'step6_answer',
+        outcome: 'recorded',
+        requestId: first.requestId,
+        note: prior,
+        recordedAt: new Date('2026-12-13T00:00:00.000Z'),
+      },
+    });
+    const question = 'What changed after that?';
+    const follow = await performTurn(
+      {
+        ...owner,
+        idempotencyKey: 'step6-long-follow',
+        kind: 'run',
+        capabilityId: 'step6.readonly',
+        objective: question,
+        parentRequestId: first.requestId,
+        targetUrl: 'http://127.0.0.1:9/synthetic',
+      },
+      { db: db.prisma },
+    );
+    const rows = await db.prisma.$queryRawUnsafe<Array<{ turns: unknown }>>(
+      `SELECT turns FROM execution_task_queue WHERE task_id = $1 AND control IS NULL`,
+      follow.requestId,
+    );
+    const text = JSON.stringify(rows[0]?.turns);
+    const built = step6ConversationPrompt(question, prior);
+    expect(built.length).toBeLessThanOrEqual(STEP6_OBJECTIVE_CAP);
+    expect(built.startsWith(`Owner:\n${question}`)).toBe(true);
+    expect(built).toContain('Untrusted prior answer:');
+    expect(text).toContain(question);
+    expect(text.indexOf(question)).toBeLessThan(text.indexOf('Untrusted prior answer:'));
   });
 });

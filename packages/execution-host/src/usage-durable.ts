@@ -15,6 +15,8 @@ import {
   type DbClient,
 } from '@aicaa/db';
 
+import { STEP6_READONLY_CAPABILITY } from './live-planner.js';
+
 interface ExecutionIds {
   requestId: string;
   executionId: string;
@@ -91,6 +93,47 @@ export function createDurableUsage(
     executionId(taskId: string): string | null {
       return ids.get(taskId)?.executionId ?? null;
     },
+    async priorStep6Reservation(taskId: string): Promise<string | null> {
+      const found = await db.coreRequest.findFirst({
+        where: { id: taskId, organizationId },
+      });
+      if (!found) return null;
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (!execution) return null;
+      const commitment = await db.coreUsageRecord.findFirst({
+        where: { executionId: execution.id, kind: 'ai_cost_commitment', callSequence: 1 },
+      });
+      return commitment?.commitmentState ?? null;
+    },
+    async markStep6Uncertain(taskId: string): Promise<void> {
+      const found = await db.coreRequest.findFirst({
+        where: { id: taskId, organizationId },
+      });
+      if (!found) return;
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (!execution) return;
+      const commitment = await db.coreUsageRecord.findFirst({
+        where: {
+          executionId: execution.id,
+          kind: 'ai_cost_commitment',
+          callSequence: 1,
+          commitmentState: 'outstanding',
+        },
+      });
+      if (!commitment) return;
+      await settleCoreSpend(db, {
+        organizationId,
+        executionId: execution.id,
+        callSequence: 1,
+        usage: null,
+      });
+    },
     async sync(row: SpendLedgerRow): Promise<void> {
       if (!Number.isFinite(row.costNano) || row.costNano < 0) throw new Error('usage_cost');
       const bound = await ensure(row);
@@ -109,6 +152,20 @@ export function createDurableUsage(
         });
         if (reservedRow.outcome === 'refused')
           throw new Error(`usage_refused:${reservedRow.reason}`);
+        if (reservedRow.outcome === 'existing' && row.capability === STEP6_READONLY_CAPABILITY) {
+          if (reservedRow.state === 'outstanding') {
+            await settleCoreSpend(db, {
+              organizationId,
+              executionId: bound.executionId,
+              callSequence: row.callSequence,
+              usage: null,
+            });
+          }
+          if (row.state === 'outstanding') throw new Error('usage_already_reserved');
+          reserved.add(id);
+          if (row.state === 'uncertain') uncertain.add(id);
+          return;
+        }
         reserved.add(id);
       }
       if (row.state === 'released') {

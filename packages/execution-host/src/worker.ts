@@ -2,7 +2,6 @@ import {
   LIVENESS_STALE_MS,
   maxReservationNano,
   nanoToUsd,
-  tokensFromChars,
   type DispatchNote,
   type DurableSpendTotals,
   type ExecutionTaskInput,
@@ -24,7 +23,7 @@ import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.
 import type { GuestFirewallState } from './guest-firewall.js';
 import {
   STEP6_READONLY_CAPABILITY,
-  step6ModelPromptChars,
+  step6ReservedInputTokens,
   type LivePlanner,
   type Step6Outcome,
   type Step6TokenUsage,
@@ -74,12 +73,21 @@ export interface HostCoordinator {
     taskId: string,
     usage: ScriptedUsage,
     report: string,
-    finishAs?: { readonly status: 'completed' | 'failed'; readonly reason: string | null },
+    finishAs?: {
+      readonly status: 'completed' | 'failed' | 'cancelled';
+      readonly reason: string | null;
+    },
   ): { ok: true } | { ok: false; reason: string };
   releaseStep6(
     taskId: string,
     status: 'failed' | 'cancelled',
     reason: string,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  uncertainStep6(
+    taskId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    reason: string | null,
     report: string | null,
   ): { ok: true } | { ok: false; reason: string };
   noteStep6(input: Step6NoteInput): { ok: true } | { ok: false; reason: string };
@@ -128,6 +136,10 @@ export interface ExecutionHostOptions {
   ) => Promise<DurableSpendTotals | null> | DurableSpendTotals | null;
   /** Persist an outstanding reservation before the call, then the settled row. */
   readonly commitSpend?: (row: SpendLedgerRow) => Promise<void>;
+  /** A commitment already stored for this Step 6 request, if any. */
+  readonly priorStep6Reservation?: (taskId: string) => Promise<string | null>;
+  /** Move an outstanding Step 6 commitment to uncertain. It keeps counting. */
+  readonly markStep6Uncertain?: (taskId: string) => Promise<void>;
 }
 
 export interface HostedRedirect {
@@ -493,22 +505,14 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     return text.length > 0 ? `${kind}\n${text}` : kind;
   }
 
-  function usageFor(outcome: Step6Outcome, objective: string, outputText: string): ScriptedUsage {
-    const reported: Step6TokenUsage | undefined = outcome.usage;
-    if (reported) {
-      return {
-        inputTokens: reported.inputTokens,
-        ...(reported.cachedInputTokens === null
-          ? {}
-          : { cachedInputTokens: reported.cachedInputTokens }),
-        outputTokens: reported.outputTokens,
-        source: 'provider',
-      };
-    }
+  function usageFor(reported: Step6TokenUsage): ScriptedUsage {
     return {
-      inputTokens: tokensFromChars(step6ModelPromptChars(objective)),
-      outputTokens: tokensFromChars(outputText.length),
-      source: 'estimated',
+      inputTokens: reported.inputTokens,
+      ...(reported.cachedInputTokens === null
+        ? {}
+        : { cachedInputTokens: reported.cachedInputTokens }),
+      outputTokens: reported.outputTokens,
+      source: 'provider',
     };
   }
 
@@ -547,6 +551,13 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(row.id, options.workerId, 'refused');
       return;
     }
+    const prior = await options.priorStep6Reservation?.(row.taskId);
+    if (prior) {
+      if (prior === 'outstanding') await options.markStep6Uncertain?.(row.taskId);
+      refuseStep6(row, 'already_reserved');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
     const objective = step6Objective(row);
     const model = options.livePlanner.model ?? 'gpt-6.2-sol';
     let reservationNano = 0;
@@ -554,10 +565,10 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       reservationNano = maxReservationNano({
         provider: 'openai',
         model,
-        inputTokens: tokensFromChars(step6ModelPromptChars(objective)),
+        inputTokens: step6ReservedInputTokens(objective),
         maxOutputTokens: spend.maxOutputTokens,
         concurrency: spend.concurrency,
-        retries: spend.retries,
+        retries: spend.attempts,
       }).nano;
     } catch {
       refuseStep6(row, 'unpriced');
@@ -594,7 +605,19 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
     try {
       await commitRow(row.taskId);
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message === 'usage_already_reserved') {
+        coordinator.uncertainStep6(
+          row.taskId,
+          'failed',
+          'already_reserved',
+          step6Report('failed', 'already_reserved'),
+        );
+        remember(row.taskId, 'already_reserved');
+        await queue.finish(row.id, options.workerId, 'refused');
+        return;
+      }
       coordinator.releaseStep6(
         row.taskId,
         'failed',
@@ -643,37 +666,65 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
             : outcome.kind === 'refused'
               ? outcome.reason
               : '';
+    const neverSent =
+      (outcome.kind === 'stopped' && outcome.sent === false) ||
+      (outcome.kind === 'refused' && outcome.reason === 'missing-objective');
     if (outcome.kind === 'stopped' || cancelRequested) {
       const orgStop = !cancelRequested;
       if (orgStop) halted = true;
+      const reason = orgStop ? 'org_stop' : 'cancelled';
       if (outcome.usage) {
         coordinator.settleStep6(
           row.taskId,
-          usageFor(outcome, objective, text),
+          usageFor(outcome.usage),
           step6Report(orgStop ? 'stopped' : 'cancelled', text),
+          { status: 'cancelled', reason },
         );
-      } else {
+      } else if (neverSent) {
         coordinator.releaseStep6(
           row.taskId,
           'cancelled',
-          orgStop ? 'org_stop' : 'cancelled',
+          reason,
+          step6Report(orgStop ? 'stopped' : 'cancelled', text),
+        );
+      } else {
+        coordinator.uncertainStep6(
+          row.taskId,
+          'cancelled',
+          reason,
           step6Report(orgStop ? 'stopped' : 'cancelled', text),
         );
       }
       await commitRow(row.taskId);
-      remember(row.taskId, orgStop ? 'org_stop' : 'cancelled');
+      remember(row.taskId, reason);
       await queue.finish(row.id, options.workerId, orgStop ? 'refused' : 'cancelled');
       return;
     }
     const kind = outcome.kind === 'needs_gate' ? 'needs_gate' : outcome.kind;
-    coordinator.settleStep6(
-      row.taskId,
-      usageFor(outcome, objective, text),
-      step6Report(kind, text),
-      outcome.kind === 'refused'
-        ? { status: 'failed', reason: outcome.reason }
-        : { status: 'completed', reason: null },
-    );
+    if (outcome.usage) {
+      coordinator.settleStep6(
+        row.taskId,
+        usageFor(outcome.usage),
+        step6Report(kind, text),
+        outcome.kind === 'refused'
+          ? { status: 'failed', reason: outcome.reason }
+          : { status: 'completed', reason: null },
+      );
+    } else if (neverSent) {
+      coordinator.releaseStep6(
+        row.taskId,
+        'failed',
+        outcome.kind === 'refused' ? outcome.reason : kind,
+        step6Report(kind, text),
+      );
+    } else {
+      coordinator.uncertainStep6(
+        row.taskId,
+        outcome.kind === 'refused' ? 'failed' : 'completed',
+        outcome.kind === 'refused' ? outcome.reason : null,
+        step6Report(kind, text),
+      );
+    }
     await commitRow(row.taskId);
     if (outcome.kind === 'answer' || outcome.kind === 'browse') {
       await queue.finish(row.id, options.workerId, 'finished');

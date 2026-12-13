@@ -436,12 +436,25 @@ export interface ExecutionCoordinator {
     taskId: string,
     usage: ScriptedUsage,
     report: string,
-    finishAs?: { readonly status: 'completed' | 'failed'; readonly reason: string | null },
+    finishAs?: {
+      readonly status: 'completed' | 'failed' | 'cancelled';
+      readonly reason: string | null;
+    },
   ): { ok: true } | { ok: false; reason: string };
   releaseStep6(
     taskId: string,
     status: 'failed' | 'cancelled',
     reason: string,
+    report: string | null,
+  ): { ok: true } | { ok: false; reason: string };
+  /**
+   * The provider request may have been sent and no usage came back.
+   * The reservation stays on the row and keeps counting.
+   */
+  uncertainStep6(
+    taskId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    reason: string | null,
     report: string | null,
   ): { ok: true } | { ok: false; reason: string };
   /** Record a Step 6 outcome that never called the model and never reserved spend. */
@@ -1351,6 +1364,15 @@ export function createExecutionCoordinator(
       if (!task) return { ok: false as const, reason: 'missing' };
       const row = ledger.find((item) => item.taskId === taskId && item.state === 'outstanding');
       if (row) setState(row, 'released');
+      task.report = report;
+      finish(task, status, reason);
+      return { ok: true as const };
+    },
+    uncertainStep6(taskId, status, reason, report) {
+      const task = tasks.get(taskId);
+      if (!task) return { ok: false as const, reason: 'missing' };
+      const row = ledger.find((item) => item.taskId === taskId && item.state === 'outstanding');
+      if (row) setState(row, 'uncertain');
       task.report = report;
       finish(task, status, reason);
       return { ok: true as const };

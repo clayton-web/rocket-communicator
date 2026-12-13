@@ -4,11 +4,11 @@ import type { SpendLimitConfig } from '@aicaa/rocket-core';
 export const STEP6_VALIDATION_LIMIT_USD = 2.4;
 export const STEP6_DEFAULT_MAX_OUTPUT_TOKENS = 1024;
 export const STEP6_DEFAULT_CONCURRENCY = 1;
-export const STEP6_DEFAULT_RETRIES = 1;
+export const STEP6_DEFAULT_ATTEMPTS = 1;
 
 const MAX_OUTPUT_CAP = 8_192;
 const MAX_CONCURRENCY = 3;
-const MAX_RETRIES = 4;
+const MAX_ATTEMPTS = 4;
 const MAX_LIMIT_USD = 1_000;
 
 export interface Step6SpendConfig {
@@ -16,13 +16,13 @@ export interface Step6SpendConfig {
   readonly maxOutputTokens: number;
   readonly limitUsd: number;
   readonly concurrency: number;
-  readonly retries: number;
+  readonly attempts: number;
   readonly limits: SpendLimitConfig;
 }
 
 export interface Step6SpendInvalid {
   readonly ok: false;
-  readonly reason: 'max_output_tokens' | 'spend_limit' | 'concurrency' | 'retries';
+  readonly reason: 'max_output_tokens' | 'spend_limit' | 'concurrency' | 'attempts';
 }
 
 export function defaultStep6Spend(): Step6SpendConfig {
@@ -31,7 +31,7 @@ export function defaultStep6Spend(): Step6SpendConfig {
     maxOutputTokens: STEP6_DEFAULT_MAX_OUTPUT_TOKENS,
     limitUsd: STEP6_VALIDATION_LIMIT_USD,
     concurrency: STEP6_DEFAULT_CONCURRENCY,
-    retries: STEP6_DEFAULT_RETRIES,
+    attempts: STEP6_DEFAULT_ATTEMPTS,
     limits: {
       taskLimitUsd: STEP6_VALIDATION_LIMIT_USD,
       monthLimitUsd: STEP6_VALIDATION_LIMIT_USD,
@@ -66,8 +66,12 @@ export function readStep6SpendConfig(
     MAX_CONCURRENCY,
   );
   if (concurrency === null) return { ok: false, reason: 'concurrency' };
-  const retries = positiveInt(env.ROCKET_STEP6_CALL_RETRIES, STEP6_DEFAULT_RETRIES, MAX_RETRIES);
-  if (retries === null) return { ok: false, reason: 'retries' };
+  const attemptSource =
+    env.ROCKET_STEP6_CALL_ATTEMPTS !== undefined && env.ROCKET_STEP6_CALL_ATTEMPTS.trim() !== ''
+      ? env.ROCKET_STEP6_CALL_ATTEMPTS
+      : env.ROCKET_STEP6_CALL_RETRIES;
+  const attempts = positiveInt(attemptSource, STEP6_DEFAULT_ATTEMPTS, MAX_ATTEMPTS);
+  if (attempts === null) return { ok: false, reason: 'attempts' };
   const rawLimit = env.ROCKET_STEP6_SPEND_LIMIT_USD;
   let limitUsd = STEP6_VALIDATION_LIMIT_USD;
   if (rawLimit !== undefined && rawLimit.trim() !== '') {
@@ -82,7 +86,7 @@ export function readStep6SpendConfig(
     maxOutputTokens,
     limitUsd,
     concurrency,
-    retries,
+    attempts,
     limits: { taskLimitUsd: limitUsd, monthLimitUsd: limitUsd },
   };
 }

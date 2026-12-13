@@ -10,6 +10,9 @@ import {
   createLivePlanner,
   plannerEnvironment,
   readLivePlannerConfig,
+  STEP6_MESSAGE_OVERHEAD_TOKENS,
+  STEP6_REPLY_PRIMING_TOKENS,
+  step6ReservedInputTokens,
   type StopLatch,
 } from '../src/live-planner.js';
 
@@ -91,7 +94,10 @@ describe('read-only Step 6 planner', () => {
         throw new Error('page called during stop');
       },
     });
-    expect(await planner.answer({ objective: 'weather' })).toEqual({ kind: 'stopped' });
+    expect(await planner.answer({ objective: 'weather' })).toEqual({
+      kind: 'stopped',
+      sent: false,
+    });
   });
 
   it('returns an informational answer from a mocked model response', async () => {
@@ -415,6 +421,16 @@ describe('read-only Step 6 planner', () => {
       usage: { inputTokens: 11, cachedInputTokens: 2, outputTokens: 3, source: 'provider' },
     });
     expect(JSON.parse(body).max_tokens).toBe(128);
+  });
+
+  it('reserves at least one token per UTF-8 byte plus message overhead', () => {
+    const cafe = step6ReservedInputTokens('café');
+    const ascii = step6ReservedInputTokens('cafe');
+    expect(Buffer.byteLength('café', 'utf8')).toBe(5);
+    expect(cafe - ascii).toBe(1);
+    expect(cafe).toBeGreaterThanOrEqual(
+      5 + 2 * STEP6_MESSAGE_OVERHEAD_TOKENS + STEP6_REPLY_PRIMING_TOKENS,
+    );
   });
 
   it('reads the planner key from the worker env file and ignores Vercel', () => {

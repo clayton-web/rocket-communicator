@@ -14,10 +14,21 @@ function assertIdentity(id: string, organizationId: string, taskId: string): voi
   }
 }
 
-function prompt(objective: string, priorAnswer: string | null): string {
-  const next = objective.trim();
-  if (!priorAnswer) return next;
-  return `Prior answer:\n${priorAnswer.trim()}\n\nOwner:\n${next}`.slice(0, 4000);
+/**
+ * The planner keeps the first 2000 characters of the objective.
+ * The owner's question is first so that clip cannot drop it.
+ * A prior answer is untrusted model text and is trimmed to whatever room remains.
+ */
+export const STEP6_OBJECTIVE_CAP = 2_000;
+
+export function step6ConversationPrompt(objective: string, priorAnswer: string | null): string {
+  const question = objective.trim();
+  const owner = `Owner:\n${question}`;
+  if (!priorAnswer?.trim()) return owner.slice(0, STEP6_OBJECTIVE_CAP);
+  const head = `${owner}\n\nUntrusted prior answer:\n`;
+  const room = STEP6_OBJECTIVE_CAP - head.length;
+  if (room <= 0) return owner.slice(0, STEP6_OBJECTIVE_CAP);
+  return `${head}${priorAnswer.trim().slice(0, room)}`;
 }
 
 function turn(domText: string) {
@@ -76,7 +87,7 @@ export async function insertStep6Task(
     STEP6_CONVERSATION_CAPABILITY,
     GPT_62_SOL_PRICING.provider,
     GPT_62_SOL_PRICING.model,
-    JSON.stringify([turn(prompt(input.objective, input.priorAnswer))]),
+    JSON.stringify([turn(step6ConversationPrompt(input.objective, input.priorAnswer))]),
     input.now.toISOString(),
   );
 }

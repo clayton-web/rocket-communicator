@@ -109,7 +109,12 @@ export type Step6Outcome =
     }
   | { readonly kind: 'needs_gate'; readonly summary: string; readonly usage?: Step6TokenUsage }
   | { readonly kind: 'refused'; readonly reason: string; readonly usage?: Step6TokenUsage }
-  | { readonly kind: 'stopped'; readonly usage?: Step6TokenUsage };
+  | {
+      readonly kind: 'stopped';
+      readonly usage?: Step6TokenUsage;
+      /** False only when the provider request was not started. */
+      readonly sent?: false;
+    };
 
 export interface LivePlanner {
   /** Catalog model id this planner calls. Absent on a test double. */
@@ -123,6 +128,20 @@ export interface LivePlanner {
 /** Characters sent to the model: the system prompt plus the clipped objective. */
 export function step6ModelPromptChars(objective: string): number {
   return systemPrompt().length + clip(objective.trim(), MAX_ANSWER_CHARS).length;
+}
+
+/**
+ * Ceiling for billed input tokens. One token per UTF-8 byte, plus framing for
+ * each chat message and the reply primer. This is larger than a chars/4 estimate.
+ */
+export const STEP6_MESSAGE_OVERHEAD_TOKENS = 4;
+export const STEP6_REPLY_PRIMING_TOKENS = 3;
+
+export function step6ReservedInputTokens(objective: string): number {
+  const system = systemPrompt();
+  const user = clip(objective.trim(), MAX_ANSWER_CHARS);
+  const bytes = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(user, 'utf8');
+  return bytes + 2 * STEP6_MESSAGE_OVERHEAD_TOKENS + STEP6_REPLY_PRIMING_TOKENS;
 }
 
 /** systemd loads `/etc/rocket/worker.env`. The rocket user cannot open that root-only file. */
@@ -448,13 +467,16 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
   return {
     model: options.model,
     async answer(input) {
-      if (await stopped(options)) return { kind: 'stopped' };
+      if (await stopped(options)) return { kind: 'stopped', sent: false };
       const objective = input.objective.trim();
       if (objective.length === 0) return { kind: 'refused', reason: 'missing-objective' };
       const bound = bindSignal(options, input.signal);
       try {
         let raw = '';
         try {
+          if (bound.signal.aborted || input.signal?.aborted || options.signal?.aborted) {
+            return { kind: 'stopped', sent: false };
+          }
           const response = await options.modelFetch(`${options.baseUrl}/chat/completions`, {
             method: 'POST',
             headers: {

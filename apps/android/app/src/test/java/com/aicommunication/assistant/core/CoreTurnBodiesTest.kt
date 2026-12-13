@@ -39,6 +39,14 @@ class CoreTurnBodiesTest {
     }
 
     @Test
+    fun step6AttemptKey_isFreshPerTapAndStableOnlyForThatTap() {
+        assertEquals("key-1", step6ObjectiveAttemptKey(null, null, "same", "key-1"))
+        assertEquals("key-1", step6ObjectiveAttemptKey("key-1", "same", "same", "key-2"))
+        assertEquals("key-3", step6ObjectiveAttemptKey("key-1", "same", "other", "key-3"))
+        assertEquals("key-4", step6ObjectiveAttemptKey(null, "same", "same", "key-4"))
+    }
+
+    @Test
     fun objectiveFollowUp_carriesTheParentAndCancelNamesThatParent() {
         val followUp = CoreTurnBodies.runObjective(
             "tap-key-0003",

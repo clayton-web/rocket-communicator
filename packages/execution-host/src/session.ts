@@ -206,7 +206,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       });
     }
     await markCoreRequestStatus(db, options.organizationId, taskId, next);
-    if (text.length > 0) {
+    if (text.length > 0 && (kind === 'answer' || kind === 'browse' || kind === 'needs_gate')) {
       await createCoreAuditEvent(db, {
         organizationId: options.organizationId,
         actorKind: 'system',
@@ -259,6 +259,8 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       return parsed.ok ? parsed.totals : null;
     },
     commitSpend: (row) => accounting.sync(row),
+    priorStep6Reservation: (taskId) => accounting.priorStep6Reservation(taskId),
+    markStep6Uncertain: (taskId) => accounting.markStep6Uncertain(taskId),
   });
 
   if (options.drive) await options.drive(host);

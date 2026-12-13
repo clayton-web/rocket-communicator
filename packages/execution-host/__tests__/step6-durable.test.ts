@@ -2,7 +2,12 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createCoreExecution, createCoreRequest, markCoreRequestStatus } from '@aicaa/db';
+import {
+  createCoreExecution,
+  createCoreRequest,
+  markCoreRequestStatus,
+  reserveCoreSpend,
+} from '@aicaa/db';
 import { createTestDatabase } from '@aicaa/db/testing';
 import { blankSignals } from '@aicaa/rocket-core';
 import { describe, expect, it } from 'vitest';
@@ -92,6 +97,87 @@ describe('step 6 durable record', () => {
       expect(commitment?.commitmentState).toBe('settled');
       expect(commitment?.measurementClass).toBe('calculated');
       expect(reservation?.costAmount ?? 0).toBeGreaterThan(commitment?.costAmount ?? 0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('does not call the model again when a step6 reservation already exists', async () => {
+    const db = await createTestDatabase();
+    try {
+      const created = await createCoreRequest(db.prisma, {
+        organizationId: 'org_test',
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'step6.readonly v1; objective again',
+        workflowId: STEP6_READONLY_CAPABILITY,
+        workflowVersion: '1',
+        idempotencyKey: 'step6-reclaim-1',
+      });
+      await markCoreRequestStatus(db.prisma, 'org_test', created.record.id, 'running');
+      const execution = await createCoreExecution(db.prisma, {
+        requestId: created.record.id,
+        organizationId: 'org_test',
+        method: 'browser-ai',
+        engine: 'execution-host',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date('2026-12-13T00:00:00.000Z'),
+        modelProvider: 'openai',
+        modelId: 'gpt-6.2-sol',
+      });
+      await reserveCoreSpend(db.prisma, {
+        organizationId: 'org_test',
+        requestId: created.record.id,
+        executionId: execution.id,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.02,
+        pricingVersion: 'test',
+        limits: { taskLimitUsd: null, monthLimitUsd: null },
+      });
+      const queue = createMemoryQueue();
+      await queue.enqueue({
+        id: `q6_${created.record.id}`,
+        organizationId: 'org_test',
+        taskId: created.record.id,
+        capabilityId: STEP6_READONLY_CAPABILITY,
+        provider: 'openai',
+        modelId: 'gpt-6.2-sol',
+        turns: [{ action: null, signals: { ...blankSignals(), domText: 'ask again' } }],
+        nowMs: Date.parse('2026-12-13T00:00:00.000Z'),
+      });
+      let calls = 0;
+      const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-reclaim-'));
+      await runOnDatabase(db.prisma, {
+        organizationId: 'org_test',
+        queue,
+        workerId: 'host-step6',
+        slots: 1,
+        root,
+        now: () => Date.parse('2026-12-13T00:00:01.000Z'),
+        once: true,
+        guestFirewall: async () => 'present',
+        livePlanner: {
+          model: 'gpt-6.2-sol',
+          answer: async () => {
+            calls += 1;
+            return { kind: 'answer' as const, text: 'should not run' };
+          },
+        },
+      });
+      expect(calls).toBe(0);
+      const request = await db.prisma.coreRequest.findFirst({ where: { id: created.record.id } });
+      expect(request?.status).toBe('failed');
+      const commitment = await db.prisma.coreUsageRecord.findFirst({
+        where: { executionId: execution.id, kind: 'ai_cost_commitment', callSequence: 1 },
+      });
+      expect(commitment?.commitmentState).toBe('uncertain');
+      expect(commitment?.costAmount).toBeCloseTo(0.02);
+      expect(await queue.getByTaskId('org_test', created.record.id)).toMatchObject({
+        status: 'refused',
+      });
     } finally {
       await db.close();
     }

@@ -46,6 +46,8 @@ fun CoreChatScreen(
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
+    var attemptKey by remember { mutableStateOf<String?>(null) }
+    var attemptObjective by remember { mutableStateOf<String?>(null) }
     fun apply(result: OwnerApiResult<CoreTurnPayload>) {
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
@@ -77,15 +79,28 @@ fun CoreChatScreen(
         )
         AicaaFilledButton(
             onClick = {
+                val text = objective
+                val key = step6ObjectiveAttemptKey(
+                    attemptKey,
+                    attemptObjective,
+                    text,
+                    "android-objective-${System.nanoTime()}"
+                )
+                attemptKey = key
+                attemptObjective = text
                 busy = true
                 scope.launch {
                     val sent = repository.sendObjective(
-                        "android-objective-${objective.hashCode()}",
+                        key,
                         fixtureUrl,
                         "step6.readonly",
-                        objective.ifBlank { null },
+                        text.ifBlank { null },
                         requestId.ifBlank { null }
                     )
+                    if (sent is OwnerApiResult.Success) {
+                        attemptKey = null
+                        attemptObjective = null
+                    }
                     apply(sent)
                     busy = false
                 }
@@ -239,6 +254,20 @@ fun CoreChatScreen(
             Text(stringResource(R.string.core_chat_back))
         }
     }
+}
+
+/**
+ * A new tap gets a new idempotency key. A retry of that same tap, with the same
+ * text, reuses the key. A different question does not.
+ */
+internal fun step6ObjectiveAttemptKey(
+    heldKey: String?,
+    heldObjective: String?,
+    objective: String,
+    freshKey: String,
+): String {
+    if (heldKey != null && heldObjective == objective) return heldKey
+    return freshKey
 }
 
 private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {

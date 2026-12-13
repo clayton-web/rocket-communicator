@@ -1561,7 +1561,7 @@ describe('host loop', () => {
         maxOutputTokens: 1024,
         limitUsd: 0.001,
         concurrency: 1,
-        retries: 1,
+        attempts: 1,
         limits: { taskLimitUsd: 0.001, monthLimitUsd: 0.001 },
       },
       livePlanner: {
@@ -1640,6 +1640,80 @@ describe('host loop', () => {
     expect(host.report().launches).toHaveLength(0);
     expect(await queue.getByTaskId('org_test', 'live')).toMatchObject({ status: 'cancelled' });
     const row = host.report().usage.find((item) => item.taskId === 'live');
-    expect(row?.state).toBe('released');
+    expect(row?.state).toBe('uncertain');
+    expect(row?.costNano).toBeGreaterThan(0);
+  });
+
+  it('releases a step6 reservation only when the provider request never started', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-unsent-'));
+    const queue = createMemoryQueue();
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: async () => ({ kind: 'stopped', sent: false }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-unsent',
+      organizationId: 'org_test',
+      taskId: 'unsent',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    expect(host.report().usage.find((item) => item.taskId === 'unsent')?.state).toBe('released');
+  });
+
+  it('keeps the step6 reservation uncertain when a refusal has no provider usage', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-refused-'));
+    const queue = createMemoryQueue();
+    const coordinator = createExecutionCoordinator({
+      slots: 1,
+      root,
+      limits: SPEND_LIMITS_OFF,
+      workerId: 'host-1',
+    });
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator,
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 1,
+      livePlanner: {
+        answer: async () => ({ kind: 'refused', reason: 'invalid-model-output' }),
+      },
+    });
+    await queue.enqueue({
+      id: 'q-refused',
+      organizationId: 'org_test',
+      taskId: 'refused',
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [],
+      threadRef: 'population',
+      nowMs: 0,
+    });
+    await host.tick();
+    const row = coordinator.ledger().find((item) => item.taskId === 'refused');
+    expect(row?.state).toBe('uncertain');
+    expect(row?.costNano).toBe(row?.reservationNano);
+    expect(row?.inputTokens).toBe(0);
+    expect(row?.outputTokens).toBe(0);
   });
 });
