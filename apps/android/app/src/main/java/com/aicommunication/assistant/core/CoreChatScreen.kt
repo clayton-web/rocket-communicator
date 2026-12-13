@@ -345,11 +345,8 @@ internal fun step6ObjectiveAttemptKey(
  * key. To re-enable concurrent interaction later, drop the [following] term here; nothing else
  * depends on it.
  */
-internal fun objectiveSubmitEnabled(
-    busy: Boolean,
-    following: Boolean,
-    objective: String
-): Boolean = !busy && !following && objective.isNotBlank()
+internal fun objectiveSubmitEnabled(busy: Boolean, following: Boolean, objective: String): Boolean =
+    !busy && !following && objective.isNotBlank()
 
 /** Editing the text releases the held key; the same text keeps it (PR72 F2, defect 3). */
 internal fun heldObjectiveAttempt(
