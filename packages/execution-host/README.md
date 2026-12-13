@@ -45,7 +45,7 @@ Live mode is not the default and requires `--worker-id` and `--org`. A read-only
 
 The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. systemd loads that file into the process. The rocket user cannot open it. The process never reads `OPENAI_API_KEY` from a Vercel environment (`VERCEL` set) and, when `ROCKET_WORKER_ENV_FILE` is set, reads planner and spend settings only from that file. The file holds:
 
-- `ROCKET_EXECUTION_DATABASE_URL`
+- `ROCKET_EXECUTION_DATABASE_URL` (connects as `rocket_runner`; the owner binds that role to `ROCKET_ORGANIZATION_ID` with `INSERT INTO execution_runner_org (role_name, organization_id) VALUES ('rocket_runner', '<org>')`, migration `20261213120000_runner_org_grants`)
 - `ROCKET_WORKER_ID`
 - `ROCKET_ORGANIZATION_ID`
 - `ROCKET_STEP6_LIVE_PLANNER` (`true` to enable)
