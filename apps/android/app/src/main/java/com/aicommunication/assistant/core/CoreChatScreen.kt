@@ -264,7 +264,7 @@ internal fun step6ObjectiveAttemptKey(
     heldKey: String?,
     heldObjective: String?,
     objective: String,
-    freshKey: String,
+    freshKey: String
 ): String {
     if (heldKey != null && heldObjective == objective) return heldKey
     return freshKey
