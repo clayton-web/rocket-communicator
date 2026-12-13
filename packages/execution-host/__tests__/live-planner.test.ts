@@ -12,6 +12,7 @@ import {
   readLivePlannerConfig,
   STEP6_MESSAGE_OVERHEAD_TOKENS,
   STEP6_REPLY_PRIMING_TOKENS,
+  step6ProviderErrorReason,
   step6ReservedInputTokens,
   type StopLatch,
 } from '../src/live-planner.js';
@@ -420,7 +421,117 @@ describe('read-only Step 6 planner', () => {
       text: 'Coquitlam.',
       usage: { inputTokens: 11, cachedInputTokens: 2, outputTokens: 3, source: 'provider' },
     });
-    expect(JSON.parse(body).max_tokens).toBe(128);
+    const sent = JSON.parse(body) as Record<string, unknown>;
+    expect(sent.max_completion_tokens).toBe(128);
+    expect(sent).not.toHaveProperty('max_tokens');
+    expect(sent.reasoning_effort).toBe('low');
+    // Only parameters GPT-6.2 Sol accepts on Chat Completions are sent.
+    expect(Object.keys(sent).sort()).toEqual(
+      ['max_completion_tokens', 'messages', 'model', 'reasoning_effort'].sort(),
+    );
+  });
+
+  it('defaults the output cap to 4096 tokens', async () => {
+    let body = '';
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      pageFetch: async () => {
+        throw new Error('no page');
+      },
+      modelFetch: async (_url, init) => {
+        body = init.body ?? '';
+        return textResult(200, modelBody({ type: 'answer', text: 'ok' }));
+      },
+    });
+    await planner.answer({ objective: 'population' });
+    expect(JSON.parse(body).max_completion_tokens).toBe(4096);
+  });
+
+  it('classifies a provider error by status and code without the message', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      pageFetch: async () => {
+        throw new Error('no page');
+      },
+      modelFetch: async () =>
+        textResult(
+          400,
+          JSON.stringify({
+            error: {
+              message: "Unsupported parameter: 'max_tokens'. Objective: secret plan sk-test-123",
+              type: 'invalid_request_error',
+              param: 'max_tokens',
+              code: 'unsupported_parameter',
+            },
+          }),
+        ),
+    });
+    const outcome = await planner.answer({ objective: 'secret plan' });
+    expect(outcome).toEqual({
+      kind: 'refused',
+      reason: 'model-error:400:unsupported_parameter:max_tokens',
+    });
+    expect(JSON.stringify(outcome)).not.toContain('secret');
+    expect(JSON.stringify(outcome)).not.toContain('sk-');
+    expect(outcome).not.toHaveProperty('usage');
+  });
+
+  it('keeps only identifier-shaped provider fields and caps the reason at 64 characters', () => {
+    expect(step6ProviderErrorReason(502, '<html>Bad gateway</html>')).toBe(
+      'model-error:502:unknown',
+    );
+    expect(
+      step6ProviderErrorReason(
+        429,
+        JSON.stringify({ error: { type: 'tokens', code: 'rate_limit_exceeded', message: 'x' } }),
+      ),
+    ).toBe('model-error:429:rate_limit_exceeded');
+    expect(
+      step6ProviderErrorReason(
+        401,
+        JSON.stringify({ error: { type: 'invalid_request_error', code: 'Bad key sk-abc def' } }),
+      ),
+    ).toBe('model-error:401:invalid_request_error');
+    expect(step6ProviderErrorReason(999, '{}')).toBe('model-error:0:unknown');
+    const long = step6ProviderErrorReason(
+      400,
+      JSON.stringify({ error: { code: 'a'.repeat(48), param: 'b'.repeat(48) } }),
+    );
+    expect(long.length).toBeLessThanOrEqual(64);
+  });
+
+  it('reports an empty reply cut off by the output cap with its usage', async () => {
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      pageFetch: async () => {
+        throw new Error('no page');
+      },
+      modelFetch: async () =>
+        textResult(
+          200,
+          JSON.stringify({
+            usage: { prompt_tokens: 800, completion_tokens: 4096 },
+            choices: [{ message: { content: '' }, finish_reason: 'length' }],
+          }),
+        ),
+    });
+    await expect(planner.answer({ objective: 'population' })).resolves.toEqual({
+      kind: 'refused',
+      reason: 'model-incomplete:length',
+      usage: { inputTokens: 800, cachedInputTokens: null, outputTokens: 4096, source: 'provider' },
+    });
   });
 
   it('reserves at least one token per UTF-8 byte plus message overhead', () => {
