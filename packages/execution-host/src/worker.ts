@@ -900,33 +900,45 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   /**
    * 'stop' latches the organization (stop_everything semantics, exit 77). 'operational'
    * is SIGTERM or SIGINT: it latches nothing only when no stop is present before or
-   * after the drain and nothing halted the worker. Otherwise it falls back to 'stop'.
+   * after the drain and nothing halted the worker. Otherwise, and on any error on the
+   * operational path, it falls back to 'stop'.
    * It never deletes or overrides a stop.
    */
   async function shutdown(nowMs: number, mode: 'stop' | 'operational' = 'stop'): Promise<void> {
     options.launcher.stop?.();
-    const operational =
-      mode === 'operational' && !halted && coordinator.interruptAll !== undefined
-        ? !(await stopPresent())
-        : false;
-    if (operational && coordinator.interruptAll) {
-      await coordinator.interruptAll(nowMs);
-      await drain();
-      if (!halted && !(await stopPresent())) {
-        await heartbeat(options.now());
-        await options.afterTick?.();
-        return;
+    let operationalFailed = false;
+    if (mode === 'operational' && coordinator.interruptAll !== undefined) {
+      // Fail-safe (PR73 review F1): any error on the operational path takes the stop path.
+      try {
+        if (!halted && !(await stopPresent())) {
+          await coordinator.interruptAll(nowMs);
+          await drain();
+          if (!halted && !(await stopPresent())) {
+            await heartbeat(options.now());
+            await options.afterTick?.();
+            return;
+          }
+        }
+      } catch {
+        operationalFailed = true;
       }
     }
     halted = true;
-    if (!graceful) {
-      await coordinator.stopEverything(nowMs);
-      graceful = true;
+    try {
+      if (!graceful) {
+        await coordinator.stopEverything(nowMs);
+        graceful = true;
+      }
+      await recordOrgStop('shutdown', nowMs);
+      await drain();
+      await heartbeat(options.now());
+      await options.afterTick?.();
+    } catch (error) {
+      // After an operational-path error the same fault can break the drain again. The org
+      // stop row is written before the drain; return halted so the exit is 77 and
+      // ExecStopPost writes the host stop file, instead of throwing and exiting 1.
+      if (!operationalFailed) throw error;
     }
-    await recordOrgStop('shutdown', nowMs);
-    await drain();
-    await heartbeat(options.now());
-    await options.afterTick?.();
   }
 
   async function tick(): Promise<void> {

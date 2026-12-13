@@ -1879,6 +1879,42 @@ describe('operational shutdown versus stops', () => {
     }
   });
 
+  it('an unexpected error during the operational drain falls back to the stop path', async () => {
+    const { queue, writes } = stopHarness({});
+    const broken: TaskQueue = {
+      ...queue,
+      heartbeat: async () => {
+        throw new Error('db_blip');
+      },
+    };
+    const failing = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root: mkdtempSync(path.join(tmpdir(), 'rocket-opstop-')),
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue: broken,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root: mkdtempSync(path.join(tmpdir(), 'rocket-op-')) }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 5,
+      orgStop: {
+        isSet: async () => false,
+        set: async (reason) => {
+          writes.push(reason);
+        },
+      },
+    });
+    const signal = new AbortController();
+    signal.abort();
+    await failing.serve({ signal: signal.signal, pollMs: 1 });
+    expect(writes).toEqual(['shutdown']);
+    expect(failing.report().halted).toBe(true);
+  });
+
   it('an error-path shutdown still latches, and a direct shutdown() is still a stop', async () => {
     const failing = stopHarness({});
     const broken = createExecutionHost({

@@ -1039,6 +1039,71 @@ describe.skipIf(!RAW_URL)('operational shutdown and stops as rocket_runner', () 
     expect(await status(pending)).toBe('running');
   });
 
+  it('a stored graceful_stop_at at SIGTERM still latches and blocks after restart', async () => {
+    const org = await freshOrg();
+    const workerId = ('wg' + stamp).slice(0, 64);
+    await owner.$executeRawUnsafe(
+      'INSERT INTO execution_host_liveness (worker_id, recorded_at, graceful_stop_at, slot_count, busy_slots, waiting_tasks, organization_id) VALUES ($1, now(), now(), 1, 0, 0, $2)',
+      workerId,
+      org,
+    );
+    const sigterm = new AbortController();
+    sigterm.abort();
+    const report = await work(org, workerId, { signal: sigterm.signal });
+    expect(report.halted).toBe(true);
+    expect(exitStatusForReport(report)).toBe(77);
+    const state = await latchState(org, workerId);
+    expect(state.stop).toBe('shutdown');
+    expect(state.graceful).not.toBeNull();
+    const pending = await ask(org, 'blocked-g');
+    expect((await work(org, workerId)).halted).toBe(true);
+    expect(await status(pending)).toBe('running');
+  });
+
+  it('an unexpected error during the operational drain takes the stop path and blocks after restart', async () => {
+    const org = await freshOrg();
+    const workerId = ('wx' + stamp).slice(0, 64);
+    const sigterm = new AbortController();
+    sigterm.abort();
+    // With the signal already aborted, every heartbeat is inside the shutdown drain.
+    const report = await work(org, workerId, {
+      signal: sigterm.signal,
+      queue: (base) => ({
+        ...base,
+        heartbeat: async () => {
+          throw new Error('db_blip');
+        },
+      }),
+    });
+    expect(report.halted).toBe(true);
+    expect(exitStatusForReport(report)).toBe(77);
+    const state = await latchState(org, workerId);
+    expect(state.stop).toBe('shutdown');
+    const pending = await ask(org, 'blocked-x');
+    expect((await work(org, workerId)).halted).toBe(true);
+    expect(await status(pending)).toBe('running');
+  });
+
+  it('a stop_everything control still queued at SIGTERM is applied by the restart before it claims', async () => {
+    const org = await freshOrg();
+    const workerId = ('wu' + stamp).slice(0, 64);
+    const pending = await ask(org, 'queued-control');
+    await createPostgresQueue(owner as unknown as SqlClient).enqueueControl({
+      id: ('cu' + org).slice(0, 64),
+      organizationId: org,
+      kind: 'stop_everything',
+      nowMs: Date.now(),
+    });
+    const sigterm = new AbortController();
+    sigterm.abort();
+    // The unclaimed control is not seen at SIGTERM (review F3): nothing runs until the next start.
+    await work(org, workerId, { signal: sigterm.signal });
+    const restarted = await work(org, workerId);
+    expect(restarted.halted).toBe(true);
+    expect((await latchState(org, workerId)).stop).toBe('stop_everything');
+    expect(await status(pending)).toBe('running');
+  });
+
   it('a stop activated during shutdown (org stop row, or the host stop file) still blocks after restart', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'rocket-file-latch-'));
     for (const via of ['row', 'file'] as const) {
