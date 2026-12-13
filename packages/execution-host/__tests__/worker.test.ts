@@ -14,7 +14,7 @@ import {
   type ProgressSignals,
   type ScriptedTurn,
 } from '@aicaa/rocket-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseArgs } from '../src/args.js';
 import { confinedEnv } from '@aicaa/s2-action';
@@ -1826,5 +1826,44 @@ describe('queued cancel hook', () => {
     await host.tick();
     expect(closed).toEqual(['waiting']);
     expect(host.report().reasons).toMatchObject({ waiting: 'cancelled', missing: 'not_found' });
+  });
+
+  it('a failing queued cancel hook is logged and does not stop the tick or the control', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-qcancel-'));
+    const queue = createMemoryQueue();
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      errors.push(String(line));
+    });
+    try {
+      const host = createExecutionHost({
+        guestFirewall: async () => 'present',
+        coordinator: createExecutionCoordinator({ slots: 1, root, limits: SPEND_LIMITS_OFF }),
+        queue,
+        organizationId: 'org_test',
+        workerId: 'host-1',
+        launcher: createSlotLauncher({ root }),
+        wake: createWakeLock({ platform: 'linux' }),
+        now: () => 0,
+        claimsSuspended: () => true,
+        onQueuedCancelled: async () => {
+          throw new Error('close failed: secret detail');
+        },
+      });
+      await enqueue(queue, { taskId: 'waiting', turns: [turn('a')] });
+      await queue.enqueueControl({
+        id: 'c-waiting',
+        organizationId: 'org_test',
+        kind: 'cancel',
+        taskId: 'waiting',
+        nowMs: 0,
+      });
+      await host.tick();
+      expect(errors).toContain('step6_cancel_close_failed');
+      expect(errors.join(' ')).not.toContain('secret detail');
+      expect(host.report().halted).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

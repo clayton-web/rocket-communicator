@@ -190,7 +190,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         )
         AND NOT EXISTS (
           SELECT 1 FROM "execution_task_run" t
-          WHERE t."organization_id" = q."organization_id"
+          WHERE (t."organization_id" = q."organization_id" OR t."organization_id" IS NULL)
             AND t."task_id" = q."task_id"
             AND t."status" IN ('queued', 'running', 'awaiting_approval')
         )
@@ -200,7 +200,27 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       options.organizationId,
       STEP6_READONLY_CAPABILITY,
     );
-    for (const row of rows) await closeStep6Request('cancelled', 'cancelled', null, row.task_id);
+    for (const row of rows) {
+      // One row's failure is logged and skipped; the others are still reconciled.
+      try {
+        await closeCancelledStep6(row.task_id);
+      } catch {
+        console.error('step6_reconcile_close_failed');
+      }
+    }
+  }
+
+  /**
+   * Close one cancelled Step 6 request. An outstanding reservation means the model call may
+   * have been sent (a crash mid-call leaves the row leased, and cancelQueued cancels leased
+   * rows), so it becomes uncertain first, as the reclaim path does (PR75 review F1). The
+   * reservation is never released, and the ceiling logic is unchanged.
+   */
+  async function closeCancelledStep6(taskId: string): Promise<void> {
+    if ((await accounting.priorStep6Reservation(taskId)) === 'outstanding') {
+      await accounting.markStep6Uncertain(taskId);
+    }
+    await closeStep6Request('cancelled', 'cancelled', null, taskId);
   }
 
   async function closeStep6Request(
@@ -286,7 +306,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     onQueuedCancelled: async (taskId) => {
       const queued = await options.queue.getByTaskId(options.organizationId, taskId);
       if (queued?.capabilityId !== STEP6_READONLY_CAPABILITY) return;
-      await closeStep6Request('cancelled', 'cancelled', null, taskId);
+      await closeCancelledStep6(taskId);
     },
     livePlanner: options.livePlanner,
     step6Spend,
@@ -308,7 +328,12 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     markStep6Uncertain: (taskId) => accounting.markStep6Uncertain(taskId),
   });
 
-  await reconcileCancelledStep6();
+  // A failing reconcile never blocks the start (PR75 review F2). Stop checks are untouched.
+  try {
+    await reconcileCancelledStep6();
+  } catch {
+    console.error('step6_reconcile_failed');
+  }
   if (options.drive) await options.drive(host);
   else if (options.once) await host.tick();
   else {

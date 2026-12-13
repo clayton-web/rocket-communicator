@@ -366,7 +366,15 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
       remember(taskId, outcome);
-      if (outcome === 'cancelled') await options.onQueuedCancelled?.(taskId);
+      if (outcome === 'cancelled') {
+        try {
+          await options.onQueuedCancelled?.(taskId);
+        } catch {
+          // Bookkeeping only (PR75 review F2): the row is already cancelled, and the next
+          // start's reconcile retries the closure. Never let it stop the control or the tick.
+          console.error('step6_cancel_close_failed');
+        }
+      }
       return;
     }
     if (control.kind === 'approve') {
