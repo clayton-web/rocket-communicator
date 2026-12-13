@@ -292,6 +292,8 @@ The accurate description of the operation is: _one ordered `prisma migrate deplo
 
 **Standing restraint:** the Owner reminder routes are functional in Production. **The Owner must not create or modify a reminder** until a later rollout is authorized — no technical obstacle prevents doing so by accident.
 
+**Rocket Core, Dec 13, 2026 (recorded, not a deployment change).** Production `dpl_47pV4vQC1SjEMqcSuzw9LxYpC1hL` (commit `ddf40a3`, PR #70) was promoted at 4:14 AM PT with no rebuild; the rollback target is `dpl_Frky9jDXhzQ3i9PgeVJKfQowgvG5` (`6a64fd0`). Production auto-assign of custom domains is Disabled (Vercel dashboard, 5:12 AM PT), so the PR #71 (`ad6597b`, 5:12 AM PT) and PR #72 (`af6c0b8`, 5:23 AM PT) merges to `main` did not move production. The guest worker was redeployed from `ad6597b`, keeping the `*.ddf40a3` trees for rollback. Milestone record: [PRODUCT_ROADMAP §3](rocket-core/PRODUCT_ROADMAP.md#initial-supervised-live-android-conversational-milestone-director-instruction-dec-13-2026-1242-pm-pt-edd-78) (EDD-78). The table above predates this promotion.
+
 **Known operational gap:** there is **no documented database credential-rotation procedure**. A rotation was performed on 2026-08-04 without one. Tracked on the [MILESTONES.md](MILESTONES.md) engineering / DX backlog.
 
 ## Production smoke checks
