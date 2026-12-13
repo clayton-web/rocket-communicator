@@ -118,6 +118,65 @@ Strategic direction. It authorizes nothing and does not change the current seque
   - Craigslist is retained as an important early operational integration objective. Compliant access methods, such as permitted alerts, email processing and user-assisted execution, are identified when development reaches the rental matching workflow. The existing automated-browsing restriction (prohibited-sources.ts, OTD-09) remains in force pending an acceptable access method.
 - No additional development scope, no separate workstream, no delay to initial Android readiness, and no change to activation priorities.
 
+### Initial supervised live Android conversational milestone (Director instruction, Dec 13, 2026, 12:42 PM PT; EDD-78)
+
+The Director formally accepted the initial supervised live Android conversational milestone. This record authorizes nothing: no additional billable development, permission expansion, consequential execution or production change, and no broad audit or additional architectural work. Included development allowances continue wherever practical. Times are PT (UTC-7), Dec 13, 2026.
+
+**Release context**
+
+- Production `dpl_47pV4vQC1SjEMqcSuzw9LxYpC1hL` (commit `ddf40a3`, PR #70) was promoted at 4:14 AM with no rebuild. The rollback target is `dpl_Frky9jDXhzQ3i9PgeVJKfQowgvG5` (`6a64fd0`). Production auto-assign of custom domains is Disabled (Vercel dashboard, 5:12 AM), so the later merges to `main` did not change production.
+- Targeted correction: PR #71 (worker) merged at 5:12 AM as `ad6597b`. It sends `max_completion_tokens` 4096 (environment limit 8192) with `reasoning_effort` low and a 60 s timeout, and records provider errors as sanitized `model-error:<status>:<code>`. PR #72 (Android Core screen polling, 0.9.5-rc2, versionCode 8) merged at 5:23 AM as `af6c0b8`. Both received an independent ACCEPT with no P0–P2 findings, and CI was green.
+- The guest worker was redeployed from `ad6597b`; the previous build is kept as the `*.ddf40a3` rollback trees. The owner installed the signed rc2 APK (signing certificate 56:03:FC…).
+
+**Demonstrated capabilities**
+
+- The owner typed objectives on the Android Core screen and tapped Run objective. The request reached the server, the guest worker claimed it and made one read-only Step 6 planner call to model `gpt-6.2-sol`, and the answer was stored and returned to the app.
+- Answers appeared automatically on the Core screen without opening History. The owner reported the app was "a little laggy".
+- Follow-up questions in the same thread were answered in context.
+- Scope stayed read-only and within the six permitted sites (Statistics Canada, CMHC, the Government of British Columbia, the City of Coquitlam, The Weather Network, Wikipedia). REALTOR.ca, Paragon and Craigslist browsing remain blocked. When asked for active rental listings, Rocket said correctly that none of its permitted sites lists them, rather than inventing an answer.
+- An accidental duplicate submission was cancelled before it ran. Spend stayed within the US$2.40 validation ceiling, with the worst case reserved before each call.
+
+**Execution results (supervised conversation, 11:27–11:37 AM)**
+
+| Time     | Objective                                                               | Result                                                                         | Settled cost |
+| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------ |
+| 11:27 AM | "how many websites do you have ability to look at"                      | Answered correctly with the six permitted sites                                | $0.000944    |
+| 11:33 AM | "how many websites do you have ability to look at" (asked again)        | Answered correctly with the same six sites                                     | $0.000944    |
+| 11:35 AM | "what site would you view rental listings from for a market comparison" | Named CMHC for rent and vacancy benchmarks, noting CMHC has no active listings | $0.001282    |
+| 11:36 AM | "what site would you pull active rental listings from"                  | Said correctly that no permitted site provides active rental listings          | $0.001154    |
+
+All four completed with no error and no stop. No failures or repeated retries occurred in this round.
+
+**Expenditure against the US$2.40 ceiling**
+
+| Category                                                                                                    | Amount        |
+| ----------------------------------------------------------------------------------------------------------- | ------------- |
+| Confirmed actual (4 settled calls)                                                                          | $0.004324     |
+| Uncertain (two 4:18 AM refusals caused by the rejected `max_tokens` parameter, counted at full reservation) | $0.023828     |
+| **Total counted**                                                                                           | **$0.028152** |
+
+Each call reserves the worst case (about $0.043) before sending; a reservation is released as the call settles and is not added on top.
+
+**Remaining limitations**
+
+- **P1, normal restart after a graceful stop needs manual database edits.** `execution_host_liveness.graceful_stop_at` persists for the worker id, is restored into memory at the next start, and is written back by the COALESCE heartbeat. On Dec 13, recovery needed owner SQL run outside the guest plus a controlled restart at 11:27 AM.
+- A graceful stop writes an organization stop row in `execution_org_stop` that the worker role `rocket_runner` cannot delete.
+- In-app Cancel for a Step 6 run returns 500. This is a packaging defect: the core routes' file tracing omits `@aicaa/rocket-core`, `@aicaa/s2-action` and `playwright-core`.
+- Double taps can create duplicate requests (PR #72 review findings F1 and F2).
+- A cancelled duplicate's `core_request` and `core_execution` stay "running" (P3 state consistency).
+- One production Postgres 26000 "prepared statement does not exist" error on `GET /api/v1/core/state` at 11:17:33 AM. It was isolated and has not recurred; it is monitored without a configuration change.
+- Polling lag: the Core screen checks for updates every few seconds, so answers appear with a delay.
+
+The Director asked for one bounded reliability correction proposal covering these limitations. That proposal is separate from this record and authorizes no implementation.
+
+**Approved planning context only (owner direction, Dec 13, 2026)**
+
+- **Craigslist:** compile active rental listing links from Craigslist saved-search email alerts into an email. Automated browsing of Craigslist stays blocked. This needs development authorization and the separate Gmail send-permission gate.
+- **MLS Paragon:** the owner uses Paragon's built-in CMA and email-listing tools (to clients, himself or others). Rocket does not browse Paragon.
+- Neither item authorizes development, credentials, Gmail send permission, external communications or expenditure.
+
+**Next product design priority.** The conversation-first Android interface redesign. The Director and owner will establish that design direction separately.
+
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
 
 These run in the existing Android app (RCA#797 §1):

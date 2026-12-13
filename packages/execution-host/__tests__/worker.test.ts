@@ -1057,8 +1057,12 @@ describe('host loop', () => {
     const running = live.serve({ signal: stopping.signal, pollMs: 20 });
     stopping.abort();
     await running;
-    expect(live.report().graceful).toBe(true);
-    expect(live.report().tasks.find((task) => task.id === 'job')?.status).toBe('cancelled');
+    // SIGTERM with no stop present is an operational shutdown: work is cancelled, nothing latches.
+    expect(live.report().graceful).toBe(false);
+    expect(live.report().halted).toBe(false);
+    const job = live.report().tasks.find((task) => task.id === 'job');
+    expect(job?.status).toBe('cancelled');
+    expect(job?.stopReason).toBe('shutdown');
   });
 
   it('heartbeats while a slot launch is still running', async () => {
@@ -1791,6 +1795,153 @@ describe('host loop', () => {
     expect(row?.costNano).toBe(row?.reservationNano);
     expect(row?.inputTokens).toBe(0);
     expect(row?.outputTokens).toBe(0);
+  });
+});
+
+describe('operational shutdown versus stops', () => {
+  function stopHarness(input: {
+    latch?: boolean;
+    file?: () => Promise<boolean>;
+    latchOnHeartbeat?: boolean;
+  }) {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-opstop-'));
+    const queue = createMemoryQueue();
+    const writes: string[] = [];
+    let latch = input.latch === true;
+    const beating: TaskQueue = {
+      ...queue,
+      heartbeat: async (beat) => {
+        if (input.latchOnHeartbeat) latch = true;
+        await queue.heartbeat(beat);
+      },
+    };
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue: beating,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 5,
+      orgStop: {
+        isSet: async () => latch,
+        set: async (reason) => {
+          writes.push(reason);
+          latch = true;
+        },
+      },
+      fileLatch: input.file ? { isSet: input.file } : undefined,
+    });
+    return { host, queue, writes };
+  }
+
+  async function sigterm(host: ReturnType<typeof stopHarness>['host']): Promise<void> {
+    const signal = new AbortController();
+    signal.abort();
+    await host.serve({ signal: signal.signal, pollMs: 1 });
+  }
+
+  it('writes no org stop and leaves the worker unhalted when no stop is present', async () => {
+    const { host, writes } = stopHarness({});
+    await sigterm(host);
+    expect(writes).toEqual([]);
+    expect(host.report().halted).toBe(false);
+    expect(host.report().graceful).toBe(false);
+  });
+
+  it('a stop already present at SIGTERM still latches (org stop wins)', async () => {
+    const { host, writes } = stopHarness({ latch: true });
+    await sigterm(host);
+    expect(writes).toEqual(['shutdown']);
+    expect(host.report().halted).toBe(true);
+    expect(host.report().graceful).toBe(true);
+  });
+
+  it('a stop that appears during the shutdown drain still latches', async () => {
+    const { host, writes } = stopHarness({ latchOnHeartbeat: true });
+    await sigterm(host);
+    expect(writes).toEqual(['shutdown']);
+    expect(host.report().halted).toBe(true);
+  });
+
+  it('a set or unreadable host stop file makes SIGTERM a stop', async () => {
+    for (const file of [async () => true, async () => Promise.reject(new Error('EACCES'))]) {
+      const { host, writes } = stopHarness({ file });
+      await sigterm(host);
+      expect(writes).toEqual(['shutdown']);
+      expect(host.report().halted).toBe(true);
+    }
+  });
+
+  it('an unexpected error during the operational drain falls back to the stop path', async () => {
+    const { queue, writes } = stopHarness({});
+    const broken: TaskQueue = {
+      ...queue,
+      heartbeat: async () => {
+        throw new Error('db_blip');
+      },
+    };
+    const failing = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root: mkdtempSync(path.join(tmpdir(), 'rocket-opstop-')),
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      }),
+      queue: broken,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root: mkdtempSync(path.join(tmpdir(), 'rocket-op-')) }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 5,
+      orgStop: {
+        isSet: async () => false,
+        set: async (reason) => {
+          writes.push(reason);
+        },
+      },
+    });
+    const signal = new AbortController();
+    signal.abort();
+    await failing.serve({ signal: signal.signal, pollMs: 1 });
+    expect(writes).toEqual(['shutdown']);
+    expect(failing.report().halted).toBe(true);
+  });
+
+  it('an error-path shutdown still latches, and a direct shutdown() is still a stop', async () => {
+    const failing = stopHarness({});
+    const broken = createExecutionHost({
+      guestFirewall: async () => 'missing',
+      coordinator: createExecutionCoordinator({ slots: 1, limits: SPEND_LIMITS_OFF }),
+      queue: failing.queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      launcher: createSlotLauncher({ root: mkdtempSync(path.join(tmpdir(), 'rocket-op-')) }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => 5,
+      orgStop: {
+        isSet: async () => false,
+        set: async (reason) => {
+          failing.writes.push(reason);
+        },
+      },
+    });
+    await expect(broken.serve({ signal: new AbortController().signal, pollMs: 1 })).rejects.toThrow(
+      'guest_firewall_missing',
+    );
+    expect(failing.writes).toEqual(['shutdown']);
+    expect(broken.report().halted).toBe(true);
+    const direct = stopHarness({});
+    await direct.host.shutdown(5);
+    expect(direct.writes).toEqual(['shutdown']);
+    expect(direct.host.report().halted).toBe(true);
   });
 });
 
