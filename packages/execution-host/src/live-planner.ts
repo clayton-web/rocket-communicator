@@ -91,23 +91,79 @@ export function fileStopLatch(path = ORG_STOP_LATCH_PATH): StopLatch {
   };
 }
 
+export interface Step6TokenUsage {
+  readonly inputTokens: number;
+  readonly cachedInputTokens: number | null;
+  readonly outputTokens: number;
+  readonly source: 'provider';
+}
+
 export type Step6Outcome =
-  | { readonly kind: 'answer'; readonly text: string }
+  | { readonly kind: 'answer'; readonly text: string; readonly usage?: Step6TokenUsage }
   | {
       readonly kind: 'browse';
       readonly url: string;
       readonly host: string;
       readonly excerpt: string;
+      readonly usage?: Step6TokenUsage;
     }
-  | { readonly kind: 'needs_gate'; readonly summary: string }
-  | { readonly kind: 'refused'; readonly reason: string }
-  | { readonly kind: 'stopped' };
+  | { readonly kind: 'needs_gate'; readonly summary: string; readonly usage?: Step6TokenUsage }
+  | { readonly kind: 'refused'; readonly reason: string; readonly usage?: Step6TokenUsage }
+  | { readonly kind: 'stopped'; readonly usage?: Step6TokenUsage };
 
 export interface LivePlanner {
+  /** Catalog model id this planner calls. Absent on a test double. */
+  readonly model?: string;
   answer(input: {
     readonly objective: string;
     readonly signal?: AbortSignal;
   }): Promise<Step6Outcome>;
+}
+
+/** Characters sent to the model: the system prompt plus the clipped objective. */
+export function step6ModelPromptChars(objective: string): number {
+  return systemPrompt().length + clip(objective.trim(), MAX_ANSWER_CHARS).length;
+}
+
+/** systemd loads `/etc/rocket/worker.env`. The rocket user cannot open that root-only file. */
+export const WORKER_ENV_PATH = '/etc/rocket/worker.env';
+
+export function parseWorkerEnv(text: string): Record<string, string> {
+  const parsed: Record<string, string> = {};
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key.length > 0) parsed[key] = value;
+  }
+  return parsed;
+}
+
+/**
+ * Vercel never supplies the planner config. An explicit worker-env path is the
+ * whole source, including when the file is missing. Otherwise the process
+ * environment is the one systemd filled from `/etc/rocket/worker.env`.
+ */
+export function plannerEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+  readFile: (path: string) => string | null,
+): Record<string, string | undefined> {
+  if (env.VERCEL) return {};
+  const override = env.ROCKET_WORKER_ENV_FILE;
+  if (typeof override === 'string' && override.length > 0) {
+    const text = readFile(override);
+    return text === null ? {} : parseWorkerEnv(text);
+  }
+  return env;
 }
 
 export interface FetchResult {
@@ -138,6 +194,8 @@ export interface LivePlannerOptions {
   readonly fileLatch?: StopLatch;
   /** Host stop signal. Combined with the latch and the fetch timeout. */
   readonly signal?: AbortSignal;
+  /** Output cap sent as max_tokens. The spend reservation uses the same number. */
+  readonly maxOutputTokens?: number;
   /** Test-only map from a permitted https URL to a local fixture URL. */
   readonly locatePage?: (permittedUrl: string) => string;
 }
@@ -354,8 +412,41 @@ async function browse(
  * OpenAI-backed read-only planner. Callers must pass mocked fetch in tests.
  * A set emergency-stop latch aborts an in-flight fetch and returns `stopped`.
  */
-export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
+function providerUsage(value: unknown): Step6TokenUsage | null {
+  if (!isRecord(value)) return null;
+  const inputTokens = value.prompt_tokens;
+  const outputTokens = value.completion_tokens;
+  if (
+    !Number.isSafeInteger(inputTokens) ||
+    !Number.isSafeInteger(outputTokens) ||
+    (inputTokens as number) < 0 ||
+    (outputTokens as number) < 0
+  ) {
+    return null;
+  }
+  const details = value.prompt_tokens_details;
+  let cached: number | null = null;
+  if (isRecord(details) && Number.isSafeInteger(details.cached_tokens)) {
+    const cachedTokens = details.cached_tokens as number;
+    if (cachedTokens >= 0 && cachedTokens <= (inputTokens as number)) cached = cachedTokens;
+  }
   return {
+    inputTokens: inputTokens as number,
+    cachedInputTokens: cached,
+    outputTokens: outputTokens as number,
+    source: 'provider',
+  };
+}
+
+function withUsage<T extends Step6Outcome>(outcome: T, usage: Step6TokenUsage | null): T {
+  if (!usage) return outcome;
+  return { ...outcome, usage };
+}
+
+export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
+  const maxOutputTokens = options.maxOutputTokens ?? 1024;
+  return {
+    model: options.model,
     async answer(input) {
       if (await stopped(options)) return { kind: 'stopped' };
       const objective = input.objective.trim();
@@ -372,6 +463,7 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
             },
             body: JSON.stringify({
               model: options.model,
+              max_tokens: maxOutputTokens,
               messages: [
                 { role: 'system', content: systemPrompt() },
                 { role: 'user', content: clip(objective, MAX_ANSWER_CHARS) },
@@ -389,27 +481,35 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
         }
         if (await stopped(options)) return { kind: 'stopped' };
         let parsed: unknown;
+        let usage: Step6TokenUsage | null = null;
         try {
-          const envelope = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
+          const envelope = JSON.parse(raw) as {
+            choices?: { message?: { content?: string } }[];
+            usage?: unknown;
+          };
+          usage = providerUsage(envelope.usage);
           const content = envelope.choices?.[0]?.message?.content ?? '';
           parsed = JSON.parse(content);
         } catch {
-          return { kind: 'refused', reason: 'invalid-model-output' };
+          return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
         }
         if (!isRecord(parsed) || typeof parsed.type !== 'string') {
-          return { kind: 'refused', reason: 'invalid-model-output' };
+          return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
         }
         if (parsed.type === 'answer' && typeof parsed.text === 'string' && parsed.text.trim()) {
-          return { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) };
+          return withUsage(
+            { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) },
+            usage,
+          );
         }
         if (parsed.type === 'browse' && typeof parsed.url === 'string') {
-          return await browse(options, parsed.url, bound.signal);
+          return withUsage(await browse(options, parsed.url, bound.signal), usage);
         }
         if (parsed.type === 'consequential') {
           const summary = typeof parsed.summary === 'string' ? clip(parsed.summary, 500) : '';
-          return { kind: 'needs_gate', summary };
+          return withUsage({ kind: 'needs_gate', summary }, usage);
         }
-        return { kind: 'refused', reason: 'invalid-model-output' };
+        return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
       } catch {
         if (
           (await stopped(options)) ||

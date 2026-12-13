@@ -25,6 +25,11 @@ export interface SpendLedgerRow {
   readonly outputTokens: number;
   readonly durationMs: number;
   readonly costNano: number;
+  /**
+   * Maximum reserved before the call. Stays put when `costNano` becomes the
+   * settled actual or estimated amount. Absent on rows written before this field.
+   */
+  readonly reservationNano?: number;
   readonly pricingVersion: string;
   readonly measurement: 'actual' | 'estimated';
   /** Provider-included cost, or null when the response did not report one. */

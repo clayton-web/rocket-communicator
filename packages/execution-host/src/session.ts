@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto';
 
-import type { DbClient } from '@aicaa/db';
+import type { CoreStatus, DbClient } from '@aicaa/db';
 import {
+  createCoreAuditEvent,
   createDurableExecutionCoordinator,
+  finishCoreExecution,
+  getCoreExecutionForRequest,
+  getCoreRequest,
   getExecutionLiveness,
+  isPersistenceError,
+  markCoreRequestStatus,
   upsertExecutionLiveness,
   upsertExecutionTaskRun,
 } from '@aicaa/db';
@@ -25,7 +31,8 @@ import type { OrgStopReason } from './org-stop.js';
 import { readOrgStop, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
 import type { GuestFirewallState } from './guest-firewall.js';
-import type { LivePlanner } from './live-planner.js';
+import { STEP6_READONLY_CAPABILITY, type LivePlanner } from './live-planner.js';
+import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 
 export interface SessionOptions {
@@ -47,6 +54,8 @@ export interface SessionOptions {
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
   /** Live read-only Step 6 planner. Fixture runs leave this unset. */
   readonly livePlanner?: LivePlanner;
+  /** Step 6 expenditure ceiling. Omitted uses the US$2.40 supervised default. */
+  readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -67,7 +76,13 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       : { ok: true as const, slots: options.slots };
   if (!parsedSlots.ok) throw new Error('slot_count');
   const spendCache = new Map<string, DurableSpendTotals | null>();
-  const accounting = createDurableUsage(db, options.organizationId);
+  const step6Spend = options.step6Spend ?? defaultStep6Spend();
+  const accounting = createDurableUsage(db, options.organizationId, {
+    limitsFor(row) {
+      if (row.capability !== STEP6_READONLY_CAPABILITY) return SPEND_LIMITS_OFF;
+      return step6Spend.ok ? step6Spend.limits : { taskLimitUsd: 0, monthLimitUsd: 0 };
+    },
+  });
   const coordinator = await createDurableExecutionCoordinator(db, options.organizationId, {
     slots: parsedSlots.slots,
     workerId,
@@ -142,6 +157,67 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         restartedFrom: task.restartedFrom,
         updatedAt: new Date(options.now()),
       });
+      if (queued?.capabilityId === STEP6_READONLY_CAPABILITY) {
+        await closeStep6Request(task.status, task.stopReason, task.report, task.id);
+      }
+    }
+  }
+
+  async function closeStep6Request(
+    status: string,
+    stopReason: string | null,
+    report: string | null,
+    taskId: string,
+  ): Promise<void> {
+    if (status !== 'completed' && status !== 'failed' && status !== 'cancelled') return;
+    let request: Awaited<ReturnType<typeof getCoreRequest>>;
+    try {
+      request = await getCoreRequest(db, options.organizationId, taskId);
+    } catch (error) {
+      if (isPersistenceError(error) && error.code === 'NOT_FOUND') return;
+      throw error;
+    }
+    const terminal = new Set(['completed', 'failed', 'cancelled', 'outcome_uncertain']);
+    if (terminal.has(request.status)) return;
+    const split = report?.indexOf('\n') ?? -1;
+    const kind = (split < 0 ? (report ?? status) : (report?.slice(0, split) ?? status)).slice(
+      0,
+      64,
+    );
+    const text = split < 0 || !report ? '' : report.slice(split + 1);
+    const next: CoreStatus =
+      status === 'completed' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
+    const execution = await getCoreExecutionForRequest(db, options.organizationId, taskId);
+    const reference =
+      text.length === 0 ? null : createHash('sha256').update(text).digest('hex').slice(0, 64);
+    if (execution && (execution.status === 'running' || execution.status === 'pending')) {
+      await finishCoreExecution(db, {
+        organizationId: options.organizationId,
+        executionId: execution.id,
+        status: next,
+        completedAt: new Date(options.now()),
+        durationMs: 0,
+        outcomeKind: status === 'completed' ? kind : (stopReason ?? kind).slice(0, 64),
+        verificationReference: reference,
+        errorClass: status === 'completed' ? null : (stopReason ?? kind).slice(0, 64),
+        stepCount: 1,
+        attempt: execution.attempt,
+        isRetry: execution.isRetry,
+      });
+    }
+    await markCoreRequestStatus(db, options.organizationId, taskId, next);
+    if (text.length > 0) {
+      await createCoreAuditEvent(db, {
+        organizationId: options.organizationId,
+        actorKind: 'system',
+        ownerId: null,
+        action: 'step6_answer',
+        outcome: 'recorded',
+        requestId: taskId,
+        executionId: execution?.id ?? null,
+        correlationId: null,
+        note: text.slice(0, 2000),
+      });
     }
   }
 
@@ -168,6 +244,21 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     guestFirewall: options.guestFirewall,
     claimsSuspended: options.claimsSuspended,
     livePlanner: options.livePlanner,
+    step6Spend,
+    readStep6Spend: async (taskId, nowMs) => {
+      const month = utcMonthWindow(new Date(nowMs));
+      const executionId = accounting.executionId(taskId);
+      const rows = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
+        durableSpendSql(),
+        JSON.stringify(executionId ? [executionId] : []),
+        options.organizationId,
+        month.start.toISOString(),
+        month.end.toISOString(),
+      );
+      const parsed = parseDurableSpendRow(rows[0]);
+      return parsed.ok ? parsed.totals : null;
+    },
+    commitSpend: (row) => accounting.sync(row),
   });
 
   if (options.drive) await options.drive(host);

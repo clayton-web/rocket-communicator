@@ -39,6 +39,30 @@ class CoreTurnBodiesTest {
     }
 
     @Test
+    fun objectiveFollowUp_carriesTheParentAndCancelNamesThatParent() {
+        val followUp = CoreTurnBodies.runObjective(
+            "tap-key-0003",
+            "http://127.0.0.1:9/ok",
+            "step6.readonly",
+            "And the trend?",
+            "cr_parent"
+        )
+        assertEquals(
+            "{\"idempotencyKey\":\"tap-key-0003\",\"kind\":\"run\"," +
+                "\"targetUrl\":\"http://127.0.0.1:9/ok\"," +
+                "\"capabilityId\":\"step6.readonly\"," +
+                "\"objective\":\"And the trend?\"," +
+                "\"parentRequestId\":\"cr_parent\"}",
+            followUp
+        )
+        assertEquals(
+            "{\"idempotencyKey\":\"cancel-cr_parent\",\"kind\":\"cancel\"," +
+                "\"parentRequestId\":\"cr_parent\"}",
+            CoreTurnBodies.cancel("cancel-cr_parent", "cr_parent")
+        )
+    }
+
+    @Test
     fun reject_bindsApprovalIdAndActionHash() {
         assertEquals(
             "{\"approvalId\":\"cap_1\",\"actionHash\":\"abc\"}",

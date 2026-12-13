@@ -10,7 +10,13 @@ import type { ScriptedTurn } from '@aicaa/rocket-core';
 
 import { parseArgs, type HostArgs } from './args.js';
 import { takeDatabaseUrl } from './env.js';
-import { createLivePlanner, fileStopLatch, readLivePlannerConfig } from './live-planner.js';
+import {
+  createLivePlanner,
+  fileStopLatch,
+  plannerEnvironment,
+  readLivePlannerConfig,
+} from './live-planner.js';
+import { readStep6SpendConfig } from './step6-spend.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
@@ -134,13 +140,22 @@ export async function runHost(
     }
   }
   const stop = new AbortController();
-  const plannerConfig = readLivePlannerConfig(env);
+  const workerEnv = plannerEnvironment(env, (file) => {
+    try {
+      return readFileSync(file, 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  const plannerConfig = readLivePlannerConfig(workerEnv);
+  const step6Spend = readStep6SpendConfig(workerEnv);
   const livePlanner =
     plannerConfig.enabled && plannerConfig.apiKey
       ? createLivePlanner({
           apiKey: plannerConfig.apiKey,
           baseUrl: plannerConfig.baseUrl,
           model: plannerConfig.model,
+          maxOutputTokens: step6Spend.ok ? step6Spend.maxOutputTokens : undefined,
           signal: stop.signal,
           modelFetch: async (url, init) => {
             const response = await fetch(url, init);
@@ -153,7 +168,7 @@ export async function runHost(
           latch: fileStopLatch(),
         })
       : undefined;
-  if (plannerConfig.apiKey) delete env.OPENAI_API_KEY;
+  delete env.OPENAI_API_KEY;
   const url = takeDatabaseUrl(env, args.databaseUrlEnv);
   const onStop = () => stop.abort();
   process.on('SIGTERM', onStop);
@@ -179,6 +194,7 @@ export async function runHost(
       guestFirewall: verifyInstalledGuestFirewall,
       claimsSuspended: () => guestFirewallSuspended(),
       livePlanner,
+      step6Spend,
     });
   } finally {
     await prisma.$disconnect();

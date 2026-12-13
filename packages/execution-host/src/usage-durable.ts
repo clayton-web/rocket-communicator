@@ -1,4 +1,9 @@
-import { nanoToUsd, SPEND_LIMITS_OFF, type SpendLedgerRow } from '@aicaa/rocket-core';
+import {
+  nanoToUsd,
+  SPEND_LIMITS_OFF,
+  type SpendLedgerRow,
+  type SpendLimitConfig,
+} from '@aicaa/rocket-core';
 import {
   createCoreExecution,
   createCoreRequest,
@@ -25,7 +30,11 @@ function boundedVersion(value: string): string {
  * Writes one cost row per provider call. A later reconcile of an uncertain
  * commitment records token measurements and does not open a new commitment.
  */
-export function createDurableUsage(db: DbClient, organizationId: string) {
+export function createDurableUsage(
+  db: DbClient,
+  organizationId: string,
+  options?: { limitsFor?: (row: SpendLedgerRow) => SpendLimitConfig },
+) {
   const ids = new Map<string, ExecutionIds>();
   const reserved = new Set<string>();
   const uncertain = new Set<string>();
@@ -34,6 +43,20 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
   async function ensure(row: SpendLedgerRow): Promise<ExecutionIds> {
     const existing = ids.get(row.taskId);
     if (existing) return existing;
+    const found = await db.coreRequest.findFirst({
+      where: { id: row.taskId, organizationId },
+    });
+    if (found) {
+      const execution = await db.coreExecution.findFirst({
+        where: { requestId: found.id, organizationId },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (execution) {
+        const bound = { requestId: found.id, executionId: execution.id };
+        ids.set(row.taskId, bound);
+        return bound;
+      }
+    }
     const request = await createCoreRequest(db, {
       organizationId,
       actorId: 'owner',
@@ -82,7 +105,7 @@ export function createDurableUsage(db: DbClient, organizationId: string) {
           reservationUsd: nanoToUsd(row.costNano),
           pricingVersion: boundedVersion(row.pricingVersion),
           now: new Date(row.recordedAtMs),
-          limits: SPEND_LIMITS_OFF,
+          limits: options?.limitsFor?.(row) ?? SPEND_LIMITS_OFF,
         });
         if (reservedRow.outcome === 'refused')
           throw new Error(`usage_refused:${reservedRow.reason}`);

@@ -82,14 +82,15 @@ fun CoreChatScreen(
                     val sent = repository.sendObjective(
                         "android-objective-${objective.hashCode()}",
                         fixtureUrl,
-                        "synthetic-ai-browse",
-                        objective.ifBlank { null }
+                        "step6.readonly",
+                        objective.ifBlank { null },
+                        requestId.ifBlank { null }
                     )
                     apply(sent)
                     busy = false
                 }
             },
-            enabled = !busy,
+            enabled = !busy && objective.isNotBlank(),
             modifier = Modifier.fillMaxWidth().testTag("core_objective_button")
         ) {
             Text(stringResource(R.string.core_objective_send))
@@ -110,6 +111,21 @@ fun CoreChatScreen(
             modifier = Modifier.fillMaxWidth().testTag("core_send_button")
         ) {
             Text(stringResource(R.string.core_chat_send))
+        }
+        if (requestId.isNotEmpty()) {
+            AicaaTextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        apply(repository.sendCancel("android-cancel-$requestId", requestId))
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("core_cancel_button")
+            ) {
+                Text(stringResource(R.string.core_chat_cancel))
+            }
         }
         AicaaTextButton(
             onClick = {
@@ -232,6 +248,7 @@ private fun render(result: OwnerApiResult<CoreTurnPayload>): String = when (resu
             presented.statusLine.ifBlank { null },
             presented.detail,
             result.value.outcomeKind?.let { "outcome $it" },
+            result.value.answer,
             result.value.verificationReference?.let { "verification $it" },
             result.value.spend?.measurementClass?.let { measurement ->
                 "spend $measurement"

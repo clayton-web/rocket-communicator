@@ -139,4 +139,18 @@ describe('durable usage per call', () => {
       await db.close();
     }
   });
+
+  it('refuses a step6 reservation above the configured limit', async () => {
+    const db = await createTestDatabase();
+    try {
+      const usage = createDurableUsage(db.prisma, 'org-cap', {
+        limitsFor: () => ({ taskLimitUsd: 0.01, monthLimitUsd: 0.01 }),
+      });
+      await expect(
+        usage.sync({ ...row(1, 'outstanding', 50_000_000), capability: 'step6.readonly' }),
+      ).rejects.toThrow('usage_refused:task');
+    } finally {
+      await db.close();
+    }
+  });
 });

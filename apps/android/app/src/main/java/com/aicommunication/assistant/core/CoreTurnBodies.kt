@@ -27,7 +27,8 @@ object CoreTurnBodies {
         idempotencyKey: String,
         targetUrl: String,
         capabilityId: String?,
-        objective: String?
+        objective: String?,
+        parentRequestId: String? = null
     ): String = buildString {
         append("{\"idempotencyKey\":")
         append(json(idempotencyKey))
@@ -41,6 +42,18 @@ object CoreTurnBodies {
             append(",\"objective\":")
             append(json(objective))
         }
+        if (parentRequestId != null) {
+            append(",\"parentRequestId\":")
+            append(json(parentRequestId))
+        }
+        append("}")
+    }
+
+    fun cancel(idempotencyKey: String, parentRequestId: String): String = buildString {
+        append("{\"idempotencyKey\":")
+        append(json(idempotencyKey))
+        append(",\"kind\":\"cancel\",\"parentRequestId\":")
+        append(json(parentRequestId))
         append("}")
     }
 

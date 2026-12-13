@@ -104,6 +104,7 @@ data class CoreTurnPayload(
     val workflowId: String? = null,
     val verificationReference: String? = null,
     val outcomeKind: String? = null,
+    val answer: String? = null,
     val created: Boolean? = null,
     val pendingApproval: CorePendingApproval? = null,
     val spend: CoreSpend? = null,
@@ -141,12 +142,29 @@ class CoreOwnerRepository(
         idempotencyKey: String,
         targetUrl: String,
         capabilityId: String?,
-        objective: String?
+        objective: String?,
+        parentRequestId: String? = null
     ): OwnerApiResult<CoreTurnPayload> = send(
         OwnerApiRequest.Method.POST,
         "/api/v1/core/turns",
         CoreTurnPayload::class.java,
-        CoreTurnBodies.runObjective(idempotencyKey, targetUrl, capabilityId, objective)
+        CoreTurnBodies.runObjective(
+            idempotencyKey,
+            targetUrl,
+            capabilityId,
+            objective,
+            parentRequestId
+        )
+    )
+
+    suspend fun sendCancel(
+        idempotencyKey: String,
+        parentRequestId: String
+    ): OwnerApiResult<CoreTurnPayload> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/turns",
+        CoreTurnPayload::class.java,
+        CoreTurnBodies.cancel(idempotencyKey, parentRequestId)
     )
 
     suspend fun confirmSigned(
