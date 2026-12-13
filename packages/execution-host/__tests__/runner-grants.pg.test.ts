@@ -282,6 +282,80 @@ describe.skipIf(!RAW_URL)('rocket_runner worker grants on PostgreSQL', () => {
     expect(runs.every((row) => row.organizationId === org)).toBe(true);
   });
 
+  it('records a provider error as rocket_runner: sanitized stop reason, uncertain commitment', async () => {
+    const reason = 'model-error:400:unsupported_parameter:max_tokens';
+    const created = await createCoreRequest(owner, {
+      organizationId: org,
+      actorId: 'owner',
+      source: 'owner',
+      derivedDescription: 'step6.readonly v1; objective provider error',
+      workflowId: STEP6_READONLY_CAPABILITY,
+      workflowVersion: '1',
+      idempotencyKey: 'step6-runner-error-' + stamp,
+    });
+    await markCoreRequestStatus(owner, org, created.record.id, 'running');
+    await createCoreExecution(owner, {
+      requestId: created.record.id,
+      organizationId: org,
+      method: 'browser-ai',
+      engine: 'execution-host',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: new Date(),
+      modelProvider: 'openai',
+      modelId: 'gpt-6.2-sol',
+    });
+    const now = Date.now();
+    await createPostgresQueue(owner as unknown as SqlClient).enqueue({
+      id: ('qe' + stamp).slice(0, 64),
+      organizationId: org,
+      taskId: created.record.id,
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      provider: 'openai',
+      modelId: 'gpt-6.2-sol',
+      turns: [{ action: null, signals: { ...blankSignals(), domText: 'permitted websites' } }],
+      nowMs: now,
+    });
+    const workerId = ('we' + stamp).slice(0, 64);
+    await runOnDatabase(runner, {
+      organizationId: org,
+      queue: createPostgresQueue(runner as unknown as SqlClient),
+      workerId,
+      slots: 1,
+      root: mkdtempSync(path.join(tmpdir(), 'rocket-runner-step6-error-')),
+      now: () => now + 1_000,
+      once: true,
+      guestFirewall: async () => 'present',
+      livePlanner: {
+        model: 'gpt-6.2-sol',
+        answer: async () => ({ kind: 'refused' as const, reason }),
+      },
+    });
+    const request = await owner.coreRequest.findFirst({ where: { id: created.record.id } });
+    expect(request?.status).toBe('failed');
+    const execution = await owner.coreExecution.findFirst({
+      where: { requestId: created.record.id },
+    });
+    expect(execution?.status).toBe('failed');
+    expect(execution?.errorClass).toBe(reason);
+    expect(execution?.outcomeKind).toBe(reason);
+    const usage = await owner.coreUsageRecord.findMany({
+      where: { executionId: execution?.id ?? '' },
+    });
+    // No provider usage: billing unknown, the reservation keeps counting and no actual row exists.
+    expect(usage.find((row) => row.kind === 'ai_cost_commitment')?.commitmentState).toBe(
+      'uncertain',
+    );
+    expect(usage.some((row) => row.measurementClass === 'actual')).toBe(false);
+    const runs = await owner.executionTaskRun.findMany({ where: { workerId } });
+    expect(runs.some((row) => row.stopReason === reason)).toBe(true);
+    const queued = await owner.executionTaskQueue.findFirst({
+      where: { organizationId: org, taskId: created.record.id },
+    });
+    expect(queued?.status).toBe('refused');
+  });
+
   it('claims an owner approval, applies a cancel control, and cannot reuse the approval', async () => {
     const queue = createPostgresQueue(owner as unknown as SqlClient);
     const target = 'https://10.88.1.1:8443/form-' + stamp;
