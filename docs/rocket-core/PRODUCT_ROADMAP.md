@@ -58,7 +58,7 @@
 | 6   | Read-only live AI                                    | Owner-signed Dec 10, 2026 (§1; DECISION_REGISTER §2c). §1.10 items remain separately authorized |
 | 7   | First consequential action                           | Owner-signed Dec 10, 2026 (§1; DECISION_REGISTER §2c). §1.10 items remain separately authorized |
 
-Steps 1–4 are credential-free and use synthetic test keys only. Operational key enrollment, physical Android installation, and testing that requires owner participation must be explicitly coordinated with the owner. Steps 1–4 do not authorize steps 5–7, `reference/BROWSER_CONTROLS.md` rows 14–18, hosted execution or live model spend. Step 2 is an adapter outside the pure module (ARCHITECTURE_GUIDE §2 Module), not a second engine (EDD-12) and not step 6. Step 3 uses the existing approval path (ARCHITECTURE_GUIDE §2 Approvals). Step 4 is action history in the existing `core_` tables (ARCHITECTURE_GUIDE §2 Persistence and Records), not a new database. Step 5 stays a separate runner only if justified (ARCHITECTURE_DETAIL §4). On a MacBook the confined environment is provisionally Lima, with runtime portability preserved and Lima not an architectural dependency (EDD-57; guest target: [packages/execution-host/README.md](../../packages/execution-host/README.md)). VM restart, sleep/wake, and durable-queue/dedupe drills are mandatory for Step 5 and are not deferred to Docker retirement (EDD-62). Temporary fixture-only Postgres in Lima needs its own approval (EDD-63). Step 6 is live-model evaluation covered by that Dec 10, 2026 signature, on the package terms; §1.10 items, including any billing commitment, remain separately authorized (ACTIVE_DEVELOPMENT_PLAN §5 J4). Step 7 stays milestone D (ACTIVE_DEVELOPMENT_PLAN §2) and BROWSER_CONTROLS §0 row 17, covered by the same signature; §1.10 expanded permissions remain separately authorized. Local Chrome success is not Vercel compatibility (t184u R5).
+Steps 1–4 are credential-free and use synthetic test keys only. Operational key enrollment, physical Android installation, and testing that requires owner participation must be explicitly coordinated with the owner. Steps 1–4 do not authorize steps 5–7, `reference/BROWSER_CONTROLS.md` rows 14–18, hosted execution or live model spend. Step 2 is an adapter outside the pure module (ARCHITECTURE_GUIDE §2 Module), not a second engine (EDD-12) and not step 6. Step 3 uses the existing approval path (ARCHITECTURE_GUIDE §2 Approvals). Step 4 is action history in the existing `core_` tables (ARCHITECTURE_GUIDE §2 Persistence and Records), not a new database. Step 5 stays a separate runner only if justified (ARCHITECTURE_DETAIL §4). On a MacBook the confined environment is provisionally Lima, with runtime portability preserved and Lima not an architectural dependency (EDD-57; guest target: [packages/execution-host/README.md](../../packages/execution-host/README.md)). VM restart and durable-queue/dedupe drills are mandatory for Step 5 and are not deferred to Docker retirement (EDD-62); the owner-attended sleep/wake drill is deferred to natural operational experience (EDD-76). Temporary fixture-only Postgres in Lima needs its own approval (EDD-63). Step 6 is live-model evaluation covered by that Dec 10, 2026 signature, on the package terms; §1.10 items, including any billing commitment, remain separately authorized (ACTIVE_DEVELOPMENT_PLAN §5 J4). Step 7 stays milestone D (ACTIVE_DEVELOPMENT_PLAN §2) and BROWSER_CONTROLS §0 row 17, covered by the same signature; §1.10 expanded permissions remain separately authorized. Local Chrome success is not Vercel compatibility (t184u R5).
 
 - **Prior direction, superseded within scope** (EDD-03, EDD-04; PSS-1, 2, 3, 7, 8, 15 accepted in principle; their exact changes are stated in each implementing WP; until the accepted plan lands, the existing sequence binds):
   - RCA#813 §3–§4 and RCA#820 §5: "Complete Rocket Core and Rocket Communicator MVP first… Prove end-to-end orchestration through property-linked task capture… Subsequently assess secure general-purpose remote computer interaction". WP-CU was not authorized.
@@ -81,6 +81,42 @@ None of these is callable by Rocket Core. The demonstrated runs used Grok Bot's 
 - **First useful workflow (milestone B):** chosen after the permitted-source assessment (OTD-06, EDD-15). Rental comps are not a dependency of milestone A; the historical comps runs were executor fetches, so no browser feasibility is claimed from them.
 - **Re-aim (owner t167u, t168u):** the first functional sequence is SEQ-A, then WP-RC-A′ ∥ WP-CC-1′, then WP-AGENT-1 (MS-G1), then WP-PILOT-1 (MS-G2). MS-A stays the deterministic synthetic milestone. Hosting follows the director's Hobby ruling (DECISION_REGISTER §2c).
 - Software verified to exist (read-only check, 2026-12-04): rocket-communicator, rocket-pm-dashboard, rocket-inspection-app and rocketlogic. A "Rocket Documents" coming-soon entry exists in `rocketlogic/lib/products.ts`. No functioning agent exists, which matches RCA#820.
+
+### Initial professional software ecosystem (Director t170u and t171u, Dec 12, 2026, 12:17 PM PT; EDD-77)
+
+Strategic direction. It authorizes nothing and does not change the current sequence: initial Android operational readiness stays the immediate priority.
+
+| Platform       | Use                                                                       |
+| -------------- | ------------------------------------------------------------------------- |
+| MLS Paragon    | Authoritative professional listing and market research                    |
+| Touchbase      | Real estate showing scheduling and coordination                           |
+| Dropbox Sign   | Electronic signature preparation, delivery and tracking                   |
+| Lone Wolf      | Real estate contract and form preparation                                 |
+| Buildium       | Property management, rent data, tenancy records and financial information |
+| Equifax Canada | Authorized credit checks and tenant screening                             |
+
+- These platforms are prioritized as early operational-learning and authenticated-execution use cases after initial Step 6 validation.
+- Software-first execution hierarchy: (1) approved APIs and existing integrations; (2) deterministic software and reusable procedures; (3) specialized hybrid AI workflows; (4) secure authenticated browser execution; (5) general computer interaction where necessary and authorized.
+- Prefer API-based integration for Buildium and Dropbox Sign where existing subscriptions, permissions and commercial terms support it. Evaluate permitted authenticated browser access for Paragon, Touchbase and Lone Wolf.
+- Equifax Canada: prefer an approved API integration under existing commercial arrangements; otherwise evaluate permitted secure authenticated browser execution. It supports future integration with rental application processing, Buildium, Rocket Documents and Dropbox Sign. It requires verified applicant consent, an authorized purpose, appropriate access controls, privacy protection, restricted data retention, and human oversight of screening decisions. Credit inquiries and their charges stay subject to applicable authorization controls. Raw credit reports are never retained in general AI memory or shared operational learning records.
+- Workflows within and across these platforms are learned and optimized progressively from actual operational experience.
+- Preserve user and organization isolation, applicable licensing restrictions, data privacy, credential security and human authority over consequential actions.
+- No separate intelligence, memory or learning system per platform: reuse the existing Rocket Core architecture and capability infrastructure. No separate development work packages, additional audits or premature integrations.
+- This direction authorizes no credential placement, authenticated access, credit inquiry, additional expenditure, external communications or consequential actions.
+
+**Step 6 public browsing targets and source preferences (Director t172u, Dec 12, 2026, 12:27 PM PT; revised by Director t173u, 12:31 PM PT).**
+
+- Final Step 6 public browsing targets: statcan.gc.ca, cmhc-schl.gc.ca, www2.gov.bc.ca, coquitlam.ca, theweathernetwork.com and wikipedia.org. If The Weather Network cannot be reached through permitted execution methods, use Environment Canada (weather.gc.ca) as the weather fallback. REALTOR.ca remains blocked.
+- Source preferences, kept as reusable operational knowledge within the existing knowledge architecture and not hardcoded exclusive dependencies:
+  - Craigslist and MLS Paragon are both essential for identifying currently available rental listings and matching properties against client requirements.
+  - Craigslist is specifically for live rental listing discovery, not general rental market research.
+  - MLS Paragon is preferred for residential sales, historical listing data, comparable properties and professional rental listing searches. Rocket Core progressively develops its own analytics and reporting from authorized Paragon data rather than depending on existing consolidated reports.
+  - CMHC is for broader rental market statistics and housing research. It is not a replacement for Craigslist or Paragon.
+  - Statistics Canada for demographic and population research.
+  - Provincial government sites for regulatory research.
+  - Municipal sites for local regulations and development information. Coquitlam is the initial municipal test target, expanding to other municipalities naturally through use.
+  - Craigslist is retained as an important early operational integration objective. Compliant access methods, such as permitted alerts, email processing and user-assisted execution, are identified when development reaches the rental matching workflow. The existing automated-browsing restriction (prohibited-sources.ts, OTD-09) remains in force pending an acceptable access method.
+- No additional development scope, no separate workstream, no delay to initial Android readiness, and no change to activation priorities.
 
 ## 4. Property-linked capture (the accepted Stage 1 workflows, retained by t3u §14)
 
