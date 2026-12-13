@@ -24,7 +24,11 @@ import { blankSignals, LIVENESS_STALE_MS, type ScriptedTurn } from '@aicaa/rocke
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { exitStatusForReport } from '../src/cli.js';
-import { fileStopLatch, STEP6_READONLY_CAPABILITY } from '../src/live-planner.js';
+import {
+  fileStopLatch,
+  STEP6_READONLY_CAPABILITY,
+  type Step6Outcome,
+} from '../src/live-planner.js';
 import { createPostgresQueue, type SqlClient } from '../src/pg-queue.js';
 import type { TaskQueue } from '../src/queue.js';
 import { runOnDatabase } from '../src/session.js';
@@ -881,9 +885,9 @@ describe.skipIf(!RAW_URL)('operational shutdown and stops as rocket_runner', () 
   function planner(onAnswer?: () => Promise<void>, stopped = false) {
     return {
       model: 'gpt-6.2-sol',
-      answer: async () => {
+      answer: async (): Promise<Step6Outcome> => {
         await onAnswer?.();
-        if (stopped) return { kind: 'stopped' as const, sent: false };
+        if (stopped) return { kind: 'stopped', sent: false };
         return {
           kind: 'answer' as const,
           text: 'Fixture answer.',
