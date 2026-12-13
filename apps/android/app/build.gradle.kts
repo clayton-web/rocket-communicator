@@ -96,8 +96,8 @@ android {
         applicationId = "com.aicommunication.assistant"
         minSdk = 31
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.9.5-rc1"
+        versionCode = 8
+        versionName = "0.9.5-rc2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Sideload / local defaults. Override via apps/android/local.properties (see README).

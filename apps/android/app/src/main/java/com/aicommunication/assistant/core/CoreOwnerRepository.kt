@@ -104,6 +104,7 @@ data class CoreTurnPayload(
     val workflowId: String? = null,
     val verificationReference: String? = null,
     val outcomeKind: String? = null,
+    val errorClass: String? = null,
     val answer: String? = null,
     val created: Boolean? = null,
     val pendingApproval: CorePendingApproval? = null,
