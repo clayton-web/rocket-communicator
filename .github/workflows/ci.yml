@@ -734,10 +734,12 @@ jobs:
             --reporter=default --reporter=json --outputFile.json=/tmp/db-pg.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/db-pg.json
 
-      - name: Execution host SKIP LOCKED concurrency
+      # runner-grants connects as rocket_runner itself, not the table owner.
+      - name: Execution host SKIP LOCKED concurrency and rocket_runner grants
         run: |
           pnpm --filter @aicaa/execution-host exec vitest run \
             __tests__/queue-claim.pg.test.ts \
+            __tests__/runner-grants.pg.test.ts \
             --reporter=default --reporter=json --outputFile.json=/tmp/host-skip.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/host-skip.json
 

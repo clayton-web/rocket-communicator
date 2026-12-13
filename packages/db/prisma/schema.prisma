@@ -1500,6 +1500,8 @@ model ExecutionHostLiveness {
   slotCount      Int       @map("slot_count")
   busySlots      Int       @map("busy_slots")
   waitingTasks   Int       @map("waiting_tasks")
+  /// Filled from execution_runner_org for rocket_runner. NULL on rows the owner writes.
+  organizationId String?   @default(dbgenerated("execution_runner_org_id()")) @map("organization_id") @db.VarChar(64)
 
   @@map("execution_host_liveness")
 }
@@ -1522,6 +1524,8 @@ model ExecutionTaskRun {
   restartedFrom String?  @map("restarted_from") @db.VarChar(64)
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Filled from execution_runner_org for rocket_runner. NULL on rows the owner writes.
+  organizationId String? @default(dbgenerated("execution_runner_org_id()")) @map("organization_id") @db.VarChar(64)
 
   @@index([workerId, status], map: "execution_task_run_worker_status_idx")
   @@map("execution_task_run")
@@ -1572,4 +1576,12 @@ model ExecutionOrgStop {
   setAt          DateTime @map("set_at") @db.Timestamptz(3)
 
   @@map("execution_org_stop")
+}
+
+/// Owner-written organization for a restricted database role. rocket_runner reads only its own row.
+model ExecutionRunnerOrg {
+  roleName       String @id @map("role_name") @db.VarChar(63)
+  organizationId String @map("organization_id") @db.VarChar(64)
+
+  @@map("execution_runner_org")
 }

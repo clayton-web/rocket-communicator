@@ -523,10 +523,13 @@ describe('durable execution host', () => {
       expect(names).toContain(name);
     }
     expect(rows.rows.every((row) => row.relrowsecurity)).toBe(true);
-    const grant = await db.pglite.query<{ allowed: boolean }>(
-      `SELECT has_table_privilege('rocket_runner', 'execution_task_queue', 'SELECT') AS allowed`,
+    // rocket_runner reads the queue and changes lease columns only. The server enqueues.
+    const grant = await db.pglite.query<{ reads: boolean; inserts: boolean; deletes: boolean }>(
+      `SELECT has_table_privilege('rocket_runner', 'execution_task_queue', 'SELECT') AS reads,
+              has_table_privilege('rocket_runner', 'execution_task_queue', 'INSERT') AS inserts,
+              has_table_privilege('rocket_runner', 'execution_task_queue', 'DELETE') AS deletes`,
     );
-    expect(grant.rows[0]?.allowed).toBe(false);
+    expect(grant.rows[0]).toEqual({ reads: true, inserts: false, deletes: false });
   });
 
   it('interrupts this worker stale running rows on startup and does not dispatch them', async () => {

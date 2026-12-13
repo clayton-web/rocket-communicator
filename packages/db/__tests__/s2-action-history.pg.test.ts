@@ -188,6 +188,12 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
     const requestId = `req${stamp}`;
     const digest = sha(`runner-${stamp}`);
     const past = new Date('2000-01-01T00:00:00.000Z');
+    // rocket_runner writes only in the organization the owner bound it to.
+    await db.$executeRaw`
+      INSERT INTO execution_runner_org (role_name, organization_id)
+      VALUES ('rocket_runner', ${organizationId})
+      ON CONFLICT (role_name) DO UPDATE SET organization_id = EXCLUDED.organization_id
+    `;
 
     await db.$transaction(async (tx) => {
       await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
@@ -275,9 +281,13 @@ describe.skipIf(!RAW_URL)('S2 action history on PostgreSQL', () => {
     await expect(
       db.$transaction(async (tx) => {
         await tx.$executeRaw`SET LOCAL ROLE rocket_runner`;
-        await tx.$executeRaw`SELECT id FROM core_request LIMIT 1`;
+        await tx.$executeRaw`SELECT id FROM recipients LIMIT 1`;
       }),
     ).rejects.toThrow(/permission denied/i);
+    await db.$executeRaw`
+      DELETE FROM execution_runner_org
+      WHERE role_name = 'rocket_runner' AND organization_id = ${organizationId}
+    `;
   });
 
   it('refuses release after gate evidence and consumption after release', async () => {
