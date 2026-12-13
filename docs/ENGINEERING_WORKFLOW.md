@@ -194,6 +194,23 @@ Prefer small, one-concern pull requests.
 
 No blanket CI retries, no quarantining a check, and no weakened required checks. The rerun this leaves in place is an unchanged head after a documented transient infrastructure failure (GOVERNANCE row 4). Defects stay reported ([Verification and honest reporting](#verification-and-honest-reporting)).
 
+## Engineering efficiency standard
+
+Director ruling Dec 12, 2026, 10:29 AM PT ([rocket-core/DECISION_REGISTER.md](rocket-core/DECISION_REGISTER.md) EDD-76). Permanent standard for Rocket engineering, testing and review:
+
+- Test outcomes, not implementation details.
+- Keep acceptance requirements proportionate to risk.
+- Verify deterministically wherever practical.
+- Reuse relevant verified evidence, including CI, independent review and earlier operational results.
+- Do not repeat tests or documentation that add no evidence.
+- Keep independent reviews focused; after a correction, review the delta ([Review after an acceptance](#review-after-an-acceptance)).
+- Defer non-critical reliability and optimization work until operational experience supports it.
+- Report exceptions concisely instead of opening approval cycles.
+- Every test addresses a meaningful risk, establishes a required capability, or provides actionable evidence.
+- Do not create additional governance layers, testing frameworks or administrative workstreams.
+
+Security, privacy, authorization and expenditure controls, and Levels 1–3, are unchanged.
+
 ## Out of band
 
 - **Development-branch commits, pushes, pull requests, and merges are Level 1** under the owner-approved Streamlined Development Standard (`director/OWNER_DECISION_STREAMLINED_DEVELOPMENT_STANDARD_20261208_t21u.md`, sha256 `b5b5a4fd3657afe20caa12c501f899d1e3592f2d1fd4da4299ebc6f736df31b8`). The coordinator acts, and merges when the O2 gate passes, without a separate owner ask. Level 2 merges only after an independent review recorded in the pull request. Level 3 (production activation, alias, containment lift, secrets, settings, rulesets, deletion, history rewrite) stops for the owner. Review scope after an ACCEPT verdict is [Review after an acceptance](#review-after-an-acceptance). A push to `main` remains a Production action: Vercel builds and promotes it automatically with no inspection gate, so a push is never a deployment mechanism ([DEPLOYMENT.md](DEPLOYMENT.md)). Each commit is one coherent checkpoint whose message names the milestone from [MILESTONES.md](MILESTONES.md).
