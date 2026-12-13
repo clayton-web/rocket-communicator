@@ -2,7 +2,12 @@ import type { SpendLimitConfig } from '@aicaa/rocket-core';
 
 /** Supervised validation ceiling. A worker.env value may replace it. */
 export const STEP6_VALIDATION_LIMIT_USD = 2.4;
-export const STEP6_DEFAULT_MAX_OUTPUT_TOKENS = 1024;
+/**
+ * Output cap per call, reasoning tokens included. 1024 left a reasoning model
+ * little room before the visible JSON reply. At gpt-6.2-sol rates the worst-case
+ * reservation is about $0.043 per call, so the $2.40 ceiling still bounds a run.
+ */
+export const STEP6_DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 export const STEP6_DEFAULT_CONCURRENCY = 1;
 export const STEP6_DEFAULT_ATTEMPTS = 1;
 

@@ -9,6 +9,8 @@ import {
   type Step6BrowseTarget,
 } from '@aicaa/s2-action';
 
+import { STEP6_DEFAULT_MAX_OUTPUT_TOKENS } from './step6-spend.js';
+
 /** Exact enable flag. Any other value, including "TRUE" or "1", stays off. */
 export const STEP6_LIVE_PLANNER_FLAG = 'ROCKET_STEP6_LIVE_PLANNER';
 export const STEP6_READONLY_CAPABILITY = 'step6.readonly';
@@ -24,7 +26,21 @@ const DEFAULT_BASE = 'https://api.openai.com/v1';
 const MAX_PAGE_CHARS = 4_000;
 const MAX_ANSWER_CHARS = 2_000;
 const MAX_MODEL_CHARS = 32_000;
-const FETCH_TIMEOUT_MS = 20_000;
+/**
+ * Whole-answer deadline: the model call plus at most one page read. Reasoning
+ * models think before they write, so 20 s was too short for a 4096-token cap.
+ * Kept well under LIVENESS_STALE_MS (90 s): the tick does not heartbeat while
+ * it waits, and a stale host would have its running task interrupted.
+ */
+const FETCH_TIMEOUT_MS = 60_000;
+/**
+ * Chat Completions reasoning effort. GPT-6.2 Sol rejects `none`; `low` keeps
+ * reasoning tokens well inside the output cap for a short JSON reply.
+ * https://developers.openai.com/api/docs/guides/reasoning
+ */
+export const STEP6_REASONING_EFFORT = 'low';
+/** Provider error bodies are read only this far, to pull the type and code. */
+const MAX_ERROR_CHARS = 4_000;
 const MAX_REDIRECTS = 3;
 const STOP_POLL_MS = 50;
 
@@ -213,7 +229,10 @@ export interface LivePlannerOptions {
   readonly fileLatch?: StopLatch;
   /** Host stop signal. Combined with the latch and the fetch timeout. */
   readonly signal?: AbortSignal;
-  /** Output cap sent as max_tokens. The spend reservation uses the same number. */
+  /**
+   * Output cap sent as max_completion_tokens (visible plus reasoning tokens).
+   * The spend reservation uses the same number.
+   */
   readonly maxOutputTokens?: number;
   /** Test-only map from a permitted https URL to a local fixture URL. */
   readonly locatePage?: (permittedUrl: string) => string;
@@ -462,8 +481,41 @@ function withUsage<T extends Step6Outcome>(outcome: T, usage: Step6TokenUsage | 
   return { ...outcome, usage };
 }
 
+/** Lowercase identifier from a provider field, or null. Free text never passes. */
+function providerToken(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const lower = value.toLowerCase();
+  return /^[a-z0-9_.-]{1,48}$/.test(lower) ? lower : null;
+}
+
+/**
+ * Stop reason for a non-2xx model response: `model-error:<status>:<code|type>[:<param>]`,
+ * at most 64 characters. Only the HTTP status and the provider's identifier
+ * fields are kept. The error message is never read, because it can echo input.
+ */
+export function step6ProviderErrorReason(status: number, raw: string): string {
+  const httpStatus = Number.isSafeInteger(status) && status >= 100 && status <= 599 ? status : 0;
+  let code: string | null = null;
+  let type: string | null = null;
+  let param: string | null = null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const error = isRecord(parsed) ? parsed.error : null;
+    if (isRecord(error)) {
+      code = providerToken(error.code);
+      type = providerToken(error.type);
+      param = providerToken(error.param);
+    }
+  } catch {
+    // Not JSON. The status alone is recorded.
+  }
+  const parts = ['model-error', String(httpStatus), code ?? type ?? 'unknown'];
+  if (param) parts.push(param);
+  return parts.join(':').slice(0, 64);
+}
+
 export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
-  const maxOutputTokens = options.maxOutputTokens ?? 1024;
+  const maxOutputTokens = options.maxOutputTokens ?? STEP6_DEFAULT_MAX_OUTPUT_TOKENS;
   return {
     model: options.model,
     async answer(input) {
@@ -473,6 +525,7 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
       const bound = bindSignal(options, input.signal);
       try {
         let raw = '';
+        let httpStatus = 0;
         try {
           if (bound.signal.aborted || input.signal?.aborted || options.signal?.aborted) {
             return { kind: 'stopped', sent: false };
@@ -485,7 +538,8 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
             },
             body: JSON.stringify({
               model: options.model,
-              max_tokens: maxOutputTokens,
+              max_completion_tokens: maxOutputTokens,
+              reasoning_effort: STEP6_REASONING_EFFORT,
               messages: [
                 { role: 'system', content: systemPrompt() },
                 { role: 'user', content: clip(objective, MAX_ANSWER_CHARS) },
@@ -494,7 +548,13 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
             redirect: 'error',
             signal: bound.signal,
           });
-          raw = await readCapped(response.body, MAX_MODEL_CHARS, bound.signal);
+          httpStatus = response.status;
+          const ok = httpStatus >= 200 && httpStatus < 300;
+          raw = await readCapped(
+            response.body,
+            ok ? MAX_MODEL_CHARS : MAX_ERROR_CHARS,
+            bound.signal,
+          );
         } catch {
           if ((await stopped(options)) || input.signal?.aborted || options.signal?.aborted) {
             return { kind: 'stopped' };
@@ -502,15 +562,24 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
           return { kind: 'refused', reason: 'model-unreachable' };
         }
         if (await stopped(options)) return { kind: 'stopped' };
+        if (httpStatus < 200 || httpStatus >= 300) {
+          return { kind: 'refused', reason: step6ProviderErrorReason(httpStatus, raw) };
+        }
         let parsed: unknown;
         let usage: Step6TokenUsage | null = null;
         try {
           const envelope = JSON.parse(raw) as {
-            choices?: { message?: { content?: string } }[];
+            choices?: { message?: { content?: string | null }; finish_reason?: unknown }[];
             usage?: unknown;
           };
           usage = providerUsage(envelope.usage);
-          const content = envelope.choices?.[0]?.message?.content ?? '';
+          const choice = envelope.choices?.[0];
+          const content = choice?.message?.content ?? '';
+          const finish = providerToken(choice?.finish_reason);
+          if (content.trim().length === 0 && finish && finish !== 'stop') {
+            // e.g. the cap was spent on reasoning (`length`) or a content filter.
+            return withUsage({ kind: 'refused', reason: `model-incomplete:${finish}` }, usage);
+          }
           parsed = JSON.parse(content);
         } catch {
           return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);

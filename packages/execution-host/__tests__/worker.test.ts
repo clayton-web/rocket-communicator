@@ -9,6 +9,7 @@ import {
   blankSignals,
   createExecutionCoordinator,
   LIVENESS_STALE_MS,
+  maxReservationNano,
   SPEND_LIMITS_OFF,
   type ProgressSignals,
   type ScriptedTurn,
@@ -23,7 +24,8 @@ import { assertNoCredentialArgs, databaseUrlFromEnv, takeDatabaseUrl } from '../
 import { createSlotLauncher } from '../src/launcher.js';
 import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.js';
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
-import { STEP6_READONLY_CAPABILITY } from '../src/live-planner.js';
+import { STEP6_READONLY_CAPABILITY, step6ReservedInputTokens } from '../src/live-planner.js';
+import { defaultStep6Spend } from '../src/step6-spend.js';
 import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
 
 const MINUTE = 60_000;
@@ -1676,6 +1678,80 @@ describe('host loop', () => {
     });
     await host.tick();
     expect(host.report().usage.find((item) => item.taskId === 'unsent')?.state).toBe('released');
+  });
+
+  it('reserves the default 4096-token worst case and refuses a call the ceiling cannot cover', async () => {
+    const objective = 'In one sentence, what permitted websites can you read?';
+    const expected = maxReservationNano({
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      inputTokens: step6ReservedInputTokens(objective),
+      maxOutputTokens: 4096,
+      concurrency: 1,
+      retries: 1,
+    }).nano;
+    expect(defaultStep6Spend().maxOutputTokens).toBe(4096);
+    // About $0.043 per call: the $2.40 ceiling still bounds a run.
+    expect(expected).toBeLessThan(0.05 * 1_000_000_000);
+    const run = async (limitUsd: number) => {
+      const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-default-'));
+      const queue = createMemoryQueue();
+      const coordinator = createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'host-1',
+      });
+      let calls = 0;
+      const host = createExecutionHost({
+        guestFirewall: async () => 'present',
+        coordinator,
+        queue,
+        organizationId: 'org_test',
+        workerId: 'host-1',
+        launcher: createSlotLauncher({ root }),
+        wake: createWakeLock({ platform: 'linux' }),
+        now: () => 1,
+        step6Spend: {
+          ...defaultStep6Spend(),
+          limitUsd,
+          limits: { taskLimitUsd: limitUsd, monthLimitUsd: limitUsd },
+        },
+        livePlanner: {
+          model: 'gpt-6.2-sol',
+          answer: async () => {
+            calls += 1;
+            return { kind: 'refused', reason: 'model-error:400:unsupported_parameter' };
+          },
+        },
+      });
+      await queue.enqueue({
+        id: 'q-default',
+        organizationId: 'org_test',
+        taskId: 'default',
+        capabilityId: STEP6_READONLY_CAPABILITY,
+        turns: [],
+        threadRef: objective,
+        nowMs: 0,
+      });
+      await host.tick();
+      return {
+        calls,
+        row: coordinator.ledger().find((item) => item.taskId === 'default'),
+        reason: host.report().reasons.default,
+      };
+    };
+    const covered = await run(2.4);
+    expect(covered.calls).toBe(1);
+    expect(covered.row?.reservationNano).toBe(expected);
+    // A provider error carries no usage: the full reservation stays counted as uncertain.
+    expect(covered.row?.state).toBe('uncertain');
+    expect(covered.row?.costNano).toBe(expected);
+    expect(covered.reason).toBe('model-error:400:unsupported_parameter');
+    // Enough for the old 1024-token reservation but not the new worst case.
+    const short = await run(0.03);
+    expect(short.calls).toBe(0);
+    expect(short.reason).toBe('task');
   });
 
   it('keeps the step6 reservation uncertain when a refusal has no provider usage', async () => {
