@@ -405,6 +405,12 @@ export interface ExecutionCoordinator {
   ): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
   cancel(taskId: string): { ok: true; status: RuntimeTaskStatus } | { ok: false; reason: string };
   stopEverything(nowMs: number): { readonly cancelled: readonly string[] };
+  /**
+   * Operational shutdown (SIGTERM or SIGINT with no stop present). Cancels active
+   * tasks with the emergency-stop preservation, like stopEverything, but records
+   * no stop: the coordinator is not stopped and gracefulStopAtMs is unchanged.
+   */
+  interruptAll(nowMs: number): { readonly cancelled: readonly string[] };
   approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string };
   restart(taskId: string): { ok: true; taskId: string } | { ok: false; reason: string };
   kill(): void;
@@ -1158,6 +1164,26 @@ export function createExecutionCoordinator(
       stopped = true;
       gracefulStopAtMs = nowMs;
       pulse(nowMs);
+      return { cancelled };
+    },
+    interruptAll(_nowMs: number): { readonly cancelled: readonly string[] } {
+      const cancelled: string[] = [];
+      for (const task of tasks.values()) {
+        if (
+          task.status === 'queued' ||
+          task.status === 'running' ||
+          task.status === 'awaiting_approval'
+        ) {
+          if (task.status === 'queued') {
+            const index = queue.indexOf(task.id);
+            if (index >= 0) queue.splice(index, 1);
+          }
+          preserveHeld(task, 'emergency_stop');
+          releaseTaskCommitment(task);
+          finish(task, 'cancelled', 'shutdown');
+          cancelled.push(task.id);
+        }
+      }
       return { cancelled };
     },
     approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string } {
