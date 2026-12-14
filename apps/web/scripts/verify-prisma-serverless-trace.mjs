@@ -9,13 +9,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CORE_ROUTE_NAMES,
   INVALID_ROOT_PATTERN,
   RHEL_ENGINE,
   SCHEMA_FILE,
   assertNftIncludesDbPackageRuntime,
   assertNftIncludesResolvableDomainPackage,
   getRequiredDbPackageRuntimeFiles,
+  listCoreRouteNfts,
   nftIncludesNodeModulesDomainIndex,
+  simulateCoreIndexImport,
 } from './lib/db-package-trace.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +69,25 @@ function assertTasksRouteNftTrace() {
   }
 }
 
+/** Every core route, not just /tasks: the in-app Cancel 500 was a core-route trace gap. */
+function assertCoreRoutesNftTrace() {
+  const nfts = listCoreRouteNfts(webRoot);
+  for (const name of CORE_ROUTE_NAMES) {
+    if (!nfts.includes(`app/api/v1/core/${name}/route.js.nft.json`)) {
+      fail(`missing core route NFT: ${name}`);
+    }
+  }
+  for (const nftRelativePath of nfts) {
+    const files = readJson(path.join(webRoot, '.next/server', nftRelativePath)).files ?? [];
+    try {
+      assertNftIncludesDbPackageRuntime(files, repoRoot, nftRelativePath);
+      simulateCoreIndexImport({ webRoot, repoRoot, nftRelativePath });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
 function assertNoInvalidRootBundling() {
   const tasksRouteJs = path.join(webRoot, '.next/server/app/api/v1/tasks/route.js');
   const chunkDirs = [path.join(webRoot, '.next/server/chunks'), path.dirname(tasksRouteJs)];
@@ -108,6 +130,7 @@ function assertNextConfig() {
     SCHEMA_FILE,
     "'/c/[token]'",
     "'/c/**/*'",
+    'coreIndexRouteTraceFiles',
   ];
 
   for (const snippet of requiredSnippets) {
@@ -134,6 +157,7 @@ function main() {
   assertNextConfig();
   getRequiredDbPackageRuntimeFiles(repoRoot);
   assertTasksRouteNftTrace();
+  assertCoreRoutesNftTrace();
   assertNoInvalidRootBundling();
   console.log('verify-prisma-serverless-trace: ok');
 }

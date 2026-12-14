@@ -39,6 +39,25 @@ const dbBackedRouteTraceFiles = [
   ...workspacePackageEntryTraceFiles,
   ...prismaServerlessTraceFiles,
 ];
+/**
+ * Core routes also load packages/db/dist/index.js (approvals, spend, cancel), which imports
+ * @aicaa/rocket-core and @aicaa/s2-action/owner. Without them that import throws
+ * ERR_MODULE_NOT_FOUND and the route answers 500. Neither import graph reaches playwright-core.
+ */
+const rocketCorePackageRoot = '../../packages/rocket-core';
+const s2ActionPackageRoot = '../../packages/s2-action';
+const dbWorkspaceDependencies = `${dbPackageRoot}/node_modules/@aicaa`;
+const coreIndexRouteTraceFiles = [
+  ...dbBackedRouteTraceFiles,
+  `${rocketCorePackageRoot}/package.json`,
+  `${rocketCorePackageRoot}/dist/**/*.js`,
+  `${s2ActionPackageRoot}/package.json`,
+  `${s2ActionPackageRoot}/dist/**/*.js`,
+  `${dbWorkspaceDependencies}/rocket-core/package.json`,
+  `${dbWorkspaceDependencies}/rocket-core/dist/**/*.js`,
+  `${dbWorkspaceDependencies}/s2-action/package.json`,
+  `${dbWorkspaceDependencies}/s2-action/dist/**/*.js`,
+];
 /** Narrow AI include for the suggestion process route only (A6.3). */
 const suggestionProcessRouteTraceFiles = [
   ...dbBackedRouteTraceFiles,
@@ -54,8 +73,8 @@ const nextConfig = {
   serverExternalPackages: ['@aicaa/db', 'google-auth-library'].concat('playwright-core'),
   outputFileTracingRoot: monorepoRoot,
   outputFileTracingIncludes: {
-    '/api/v1/core': dbBackedRouteTraceFiles,
-    '/api/v1/core/**/*': dbBackedRouteTraceFiles,
+    '/api/v1/core': coreIndexRouteTraceFiles,
+    '/api/v1/core/**/*': coreIndexRouteTraceFiles,
     '/api/v1/tasks': dbBackedRouteTraceFiles,
     '/api/v1/tasks/**/*': dbBackedRouteTraceFiles,
     '/api/v1/task-suggestions': dbBackedRouteTraceFiles,

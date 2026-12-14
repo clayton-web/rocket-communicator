@@ -10,6 +10,7 @@ import {
   A6_2_SUGGESTION_ROUTE_NFTS,
   A6_3_PROCESS_ROUTE_NFT,
   A6_3_REQUIRED_RUNTIME_MODULES,
+  CORE_ROUTE_NAMES,
   DB_BACKED_ROUTE_NFTS,
   DB_RUNTIME_RELATIVE,
   DOMAIN_NODE_MODULES_DIST_INDEX_RELATIVE,
@@ -28,12 +29,14 @@ import {
   findCompiledBridgeExportNames,
   getRequiredDbPackageRuntimeFiles,
   getRequiredDomainPackageRuntimeFiles,
+  listCoreRouteNfts,
   materializeNftLayout,
   nftIncludesNodeModulesDomainDist,
   nftIncludesNodeModulesDomainIndex,
   nftIncludesRepoFile,
   simulateLambdaLayoutBridgeInit,
   simulateRouteRuntimeRequire,
+  simulateCoreIndexImport,
   simulateRuntimeImportFailureWithoutDomainDist,
   walkDbPackageRuntimeJsFiles,
 } from '../scripts/lib/db-package-trace.mjs';
@@ -265,6 +268,30 @@ describe('Prisma serverless packaging configuration', () => {
     expect(result.resolved.replace(/\\/g, '/')).toMatch(/packages\/db\/dist\/runtime\.js$/);
     expect(result.exportNames).toContain('createPrismaClient');
     expect(result.exportNames).not.toContain('createTestDatabase');
+  });
+
+  it('traces rocket-core and s2-action for every core route in next.config.mjs', () => {
+    const config = fs.readFileSync(nextConfigPath, 'utf8');
+    expect(config).toContain("'/api/v1/core': coreIndexRouteTraceFiles");
+    expect(config).toContain("'/api/v1/core/**/*': coreIndexRouteTraceFiles");
+    expect(config).toContain('${rocketCorePackageRoot}/dist/**/*.js');
+    expect(config).toContain('${s2ActionPackageRoot}/dist/**/*.js');
+    expect(config).toContain('${dbWorkspaceDependencies}/rocket-core/package.json');
+    expect(config).toContain('${dbWorkspaceDependencies}/s2-action/package.json');
+  });
+
+  it('loads packages/db/dist/index.js from every core route traced layout when built', () => {
+    const nfts = listCoreRouteNfts(webRoot);
+    if (nfts.length === 0) {
+      return;
+    }
+    expect(nfts).toEqual(
+      CORE_ROUTE_NAMES.map((name) => `app/api/v1/core/${name}/route.js.nft.json`),
+    );
+    for (const nftRelativePath of nfts) {
+      const result = simulateCoreIndexImport({ webRoot, repoRoot, nftRelativePath });
+      expect(result.exportCount).toBeGreaterThan(0);
+    }
   });
 
   it('covers Owner, Recipient capability, and Recipient page route NFT manifests when built', () => {
