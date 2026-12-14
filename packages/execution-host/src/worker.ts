@@ -124,6 +124,8 @@ export interface ExecutionHostOptions {
    * in-flight gates refuse consequential forwards. A throw counts as true.
    */
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
+  /** A never-claimed task whose queue row this worker just cancelled. Closes its request. */
+  readonly onQueuedCancelled?: (taskId: string) => Promise<void>;
   /**
    * Root's host stop file (/var/lib/rocket/org-stop). Read only at shutdown: a set or
    * unreadable file makes SIGTERM a stop. Start refusal stays with ExecCondition.
@@ -377,6 +379,15 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
       remember(taskId, outcome);
+      if (outcome === 'cancelled') {
+        try {
+          await options.onQueuedCancelled?.(taskId);
+        } catch {
+          // Bookkeeping only (PR75 review F2): the row is already cancelled, and the next
+          // start's reconcile retries the closure. Never let it stop the control or the tick.
+          console.error('step6_cancel_close_failed');
+        }
+      }
       return;
     }
     if (control.kind === 'approve') {

@@ -165,6 +165,66 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     }
   }
 
+  /**
+   * Step 6 requests left open although their queue row was cancelled (a cancel that reached
+   * a never-claimed task before onQueuedCancelled existed). Only definitively terminal rows:
+   * the queue row is cancelled with no lease, and no other queue row for the task (including
+   * a pending control) is queued, leased, running or interrupted (retryable), and no task run
+   * is active. Anything else is left for the normal path. Runs once, before the first tick.
+   */
+  async function reconcileCancelledStep6(): Promise<void> {
+    const rows = await db.$queryRawUnsafe<Array<{ task_id: string }>>(
+      `
+      SELECT q."task_id"
+      FROM "execution_task_queue" q
+      JOIN "core_request" r ON r."organization_id" = q."organization_id" AND r."id" = q."task_id"
+      WHERE q."organization_id" = $1
+        AND q."capability_id" = $2
+        AND q."status" = 'cancelled'
+        AND q."lease_owner" IS NULL
+        AND r."status" IN ('pending', 'running')
+        AND NOT EXISTS (
+          SELECT 1 FROM "execution_task_queue" o
+          WHERE o."organization_id" = q."organization_id"
+            AND o."task_id" = q."task_id"
+            AND o."id" <> q."id"
+            AND o."status" IN ('queued', 'leased', 'running', 'interrupted')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "execution_task_run" t
+          WHERE (t."organization_id" = q."organization_id" OR t."organization_id" IS NULL)
+            AND t."task_id" = q."task_id"
+            AND t."status" IN ('queued', 'running', 'awaiting_approval')
+        )
+      ORDER BY q."task_id"
+      LIMIT 100
+      `,
+      options.organizationId,
+      STEP6_READONLY_CAPABILITY,
+    );
+    for (const row of rows) {
+      // One row's failure is logged and skipped; the others are still reconciled.
+      try {
+        await closeCancelledStep6(row.task_id);
+      } catch {
+        console.error('step6_reconcile_close_failed');
+      }
+    }
+  }
+
+  /**
+   * Close one cancelled Step 6 request. An outstanding reservation means the model call may
+   * have been sent (a crash mid-call leaves the row leased, and cancelQueued cancels leased
+   * rows), so it becomes uncertain first, as the reclaim path does (PR75 review F1). The
+   * reservation is never released, and the ceiling logic is unchanged.
+   */
+  async function closeCancelledStep6(taskId: string): Promise<void> {
+    if ((await accounting.priorStep6Reservation(taskId)) === 'outstanding') {
+      await accounting.markStep6Uncertain(taskId);
+    }
+    await closeStep6Request('cancelled', 'cancelled', null, taskId);
+  }
+
   async function closeStep6Request(
     status: string,
     stopReason: string | null,
@@ -245,6 +305,11 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     },
     guestFirewall: options.guestFirewall,
     claimsSuspended: options.claimsSuspended,
+    onQueuedCancelled: async (taskId) => {
+      const queued = await options.queue.getByTaskId(options.organizationId, taskId);
+      if (queued?.capabilityId !== STEP6_READONLY_CAPABILITY) return;
+      await closeCancelledStep6(taskId);
+    },
     fileLatch: options.fileLatch,
     livePlanner: options.livePlanner,
     step6Spend,
@@ -266,6 +331,12 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     markStep6Uncertain: (taskId) => accounting.markStep6Uncertain(taskId),
   });
 
+  // A failing reconcile never blocks the start (PR75 review F2). Stop checks are untouched.
+  try {
+    await reconcileCancelledStep6();
+  } catch {
+    console.error('step6_reconcile_failed');
+  }
   if (options.drive) await options.drive(host);
   else if (options.once) await host.tick();
   else {
