@@ -193,6 +193,7 @@ export async function runHost(
       signal: stop.signal,
       guestFirewall: verifyInstalledGuestFirewall,
       claimsSuspended: () => guestFirewallSuspended(),
+      fileLatch: fileStopLatch(),
       livePlanner,
       step6Spend,
     });

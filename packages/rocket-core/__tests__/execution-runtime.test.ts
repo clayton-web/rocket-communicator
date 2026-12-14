@@ -331,6 +331,25 @@ describe('execution slots', () => {
     expect(worker.phone(5).phone).toBe(PHONE_OFFLINE);
     expect(worker.phone(5 + 86_400_000).phone).toBe(PHONE_OFFLINE);
   });
+
+  it('interruptAll keeps the emergency-stop preservation but records no stop', () => {
+    const port = createMemoryConsequentialPort();
+    const worker = createExecutionCoordinator({ slots: 1, consequential: port });
+    worker.submit({
+      id: 'sent',
+      capability: 'C1',
+      turns: [turn(1, { consequential: { key: 'sent-mail' } }), turn(2)],
+    });
+    worker.step(0);
+    port.recordDispatch('open-question');
+    port.recordUnconfirmed('open-question');
+    expect(worker.interruptAll(5).cancelled).toEqual(['sent']);
+    expect(worker.task('sent')).toMatchObject({ status: 'cancelled', stopReason: 'shutdown' });
+    expect(port.lookup('sent-mail')).toBe('dispatched');
+    expect(port.lookup('open-question')).toBe('outcome_uncertain');
+    expect(worker.liveness().every((row) => row.gracefulStopAtMs === null)).toBe(true);
+    expect(worker.submit({ id: 'next', capability: 'C1', turns: [turn(3)] }).ok).toBe(true);
+  });
 });
 
 describe('runaway backstops', () => {

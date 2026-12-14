@@ -292,6 +292,8 @@ The accurate description of the operation is: _one ordered `prisma migrate deplo
 
 **Standing restraint:** the Owner reminder routes are functional in Production. **The Owner must not create or modify a reminder** until a later rollout is authorized — no technical obstacle prevents doing so by accident.
 
+**Rocket Core, Dec 13, 2026 (recorded, not a deployment change).** Production `dpl_47pV4vQC1SjEMqcSuzw9LxYpC1hL` (commit `ddf40a3`, PR #70) was promoted at 4:14 AM PT with no rebuild; the rollback target is `dpl_Frky9jDXhzQ3i9PgeVJKfQowgvG5` (`6a64fd0`). Production auto-assign of custom domains is Disabled (Vercel dashboard, 5:12 AM PT), so the PR #71 (`ad6597b`, 5:12 AM PT) and PR #72 (`af6c0b8`, 5:23 AM PT) merges to `main` did not move production. The guest worker was redeployed from `ad6597b`, keeping the `*.ddf40a3` trees for rollback. Milestone record: [PRODUCT_ROADMAP §3](rocket-core/PRODUCT_ROADMAP.md#initial-supervised-live-android-conversational-milestone-director-instruction-dec-13-2026-1242-pm-pt-edd-78) (EDD-78). The table above predates this promotion.
+
 **Known operational gap:** there is **no documented database credential-rotation procedure**. A rotation was performed on 2026-08-04 without one. Tracked on the [MILESTONES.md](MILESTONES.md) engineering / DX backlog.
 
 ## Production smoke checks
@@ -422,11 +424,13 @@ The endpoint has two independently gated phases: a **capture** phase observing c
 
 ### Execution host graceful stop
 
-`stop_everything`, `kill`, and shutdown insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Nothing in the host deletes it.
+`stop_everything`, `kill`, and stop-path shutdowns insert one row in `execution_org_stop` for the organization. While that row exists, no worker claims or launches consequential tasks. Nothing in the host deletes it.
+
+**Operational stop is not an org stop (Director ruling Dec 13, 2026, pt246u).** A plain SIGTERM or SIGINT (`systemctl stop` or `restart`, a deploy, OS shutdown, a restart of `rocket-guest-firewall.service` through `Requires=`) with no stop present cancels in-flight work with the emergency-stop preservation (held consequential keys stay `outcome_uncertain` and are never resumed), writes no `execution_org_stop` row, no `graceful_stop_at` and no `/var/lib/rocket/org-stop`, and exits 0. `systemctl start` then resumes claiming with no database step. A stop always wins: if the org stop row, a stored `graceful_stop_at`, a set or unreadable `/var/lib/rocket/org-stop`, an unreadable `execution_org_stop` read, or any halt is present when the signal arrives or appears before the final stop check of the shutdown, the shutdown takes the stop path (row with reason `shutdown` if none exists, `graceful_stop_at`, exit 77). Error-path shutdowns (guest firewall missing or unverified, `usage_missing`, any unexpected error) always take the stop path, and so does an unexpected error during an operational shutdown. `rocket_runner` grants are unchanged: it still cannot delete the row or clear `graceful_stop_at`.
 
 `stopEverything` also records `execution_host_liveness.graceful_stop_at` for that worker. No application path clears that column: a later pulse keeps the existing timestamp, and there is no resume call. Owner-key enrollment is not in place, so a signed resume is not accepted. A later process with the same worker id loads the column and refuses tasks until it is cleared. A different worker id does not carry that column.
 
-Resuming after a stop is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md). Restarting `rocket-guest-firewall.service` also stops the worker (`Requires=`), which writes `execution_org_stop` and `/var/lib/rocket/org-stop`. The worker environment file is `/etc/rocket/worker.env`, mode `0600`, owner `root:root`.
+Resuming after an emergency, org or error-path stop (an operational stop needs nothing) is the signed database steps, then the root file, then the unit. Each SQL statement requires a signed owner ruling before it is run. The same order is in the resume section of [packages/execution-host/README.md](../packages/execution-host/README.md). The worker environment file is `/etc/rocket/worker.env`, mode `0600`, owner `root:root`.
 
 1. Stop the worker process first, with SIGTERM. Shutdown re-inserts the `execution_org_stop` row with reason `shutdown`, so a delete done while the process is still exiting is overwritten.
 2. Delete the organization's stop row:

@@ -1164,3 +1164,64 @@ export function readTaskRouteNftFiles(webRoot) {
   const nft = JSON.parse(fs.readFileSync(nftPath, 'utf8'));
   return Array.isArray(nft.files) ? nft.files : [];
 }
+
+/** Core routes load packages/db/dist/index.js through loadCoreIndex (apps/web/lib/core/core-db.ts). */
+export const CORE_INDEX_RELATIVE = 'packages/db/dist/index.js';
+export const CORE_ROUTE_NAMES = ['confirm', 'reject', 'state', 'turns'];
+export const CORE_INDEX_REQUIRED_EXPORTS = [
+  'findLatestCoreApproval',
+  'findPendingApproval',
+  'summarizeCoreSpend',
+];
+
+/** Every built core route NFT, by directory listing, so a new core route is covered too. */
+export function listCoreRouteNfts(webRoot) {
+  const coreDir = path.join(webRoot, '.next/server/app/api/v1/core');
+  if (!fs.existsSync(coreDir)) return [];
+  return fs
+    .readdirSync(coreDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `app/api/v1/core/${entry.name}/route.js.nft.json`)
+    .filter((relative) => fs.existsSync(path.join(webRoot, '.next/server', relative)))
+    .sort();
+}
+
+/**
+ * Import packages/db/dist/index.js inside an isolated layout built only from the route's
+ * NFT files. Every bare import it makes (@aicaa/rocket-core, @aicaa/s2-action/owner) must
+ * resolve from the traced files alone, as in the deployed function.
+ */
+export function simulateCoreIndexImport({ webRoot, repoRoot, nftRelativePath }) {
+  const { layoutRoot } = materializeNftLayout({
+    webRoot,
+    repoRoot,
+    nftRelativePath,
+    includeWorkspaceSymlinks: false,
+  });
+  const indexPath = path.join(layoutRoot, CORE_INDEX_RELATIVE);
+  try {
+    if (!fs.existsSync(indexPath)) {
+      throw new Error(`${nftRelativePath}: traced layout missing ${CORE_INDEX_RELATIVE}`);
+    }
+    const script = `
+const loaded = await import(${JSON.stringify(pathToFileURL(indexPath).href)});
+for (const name of ${JSON.stringify(CORE_INDEX_REQUIRED_EXPORTS)}) {
+  if (typeof loaded[name] !== 'function') throw new Error('core index missing export: ' + name);
+}
+console.log(JSON.stringify(Object.keys(loaded).length));
+`;
+    const proc = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      env: process.env,
+    });
+    if (proc.status !== 0) {
+      const detail = (proc.stderr || proc.stdout || '').match(/ERR_[A-Z_]+[^\n]*/)?.[0];
+      throw new Error(
+        `${nftRelativePath}: packages/db/dist/index.js does not load from traced files: ${detail ?? 'import failed'}`,
+      );
+    }
+    return { exportCount: Number(proc.stdout.trim()) };
+  } finally {
+    fs.rmSync(layoutRoot, { recursive: true, force: true });
+  }
+}

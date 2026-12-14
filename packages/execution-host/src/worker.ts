@@ -54,6 +54,13 @@ export interface HostCoordinator {
     | {
         readonly cancelled: readonly string[];
       };
+  /**
+   * Operational shutdown only: cancel active tasks with the emergency-stop preservation
+   * without recording a stop. A coordinator without it always gets the stop path.
+   */
+  interruptAll?(
+    nowMs: number,
+  ): Promise<{ readonly cancelled: readonly string[] }> | { readonly cancelled: readonly string[] };
   kill(): Promise<void> | void;
   step(nowMs: number): Promise<void> | void;
   approve(taskId: string, nowMs: number): { ok: true } | { ok: false; reason: string };
@@ -117,6 +124,13 @@ export interface ExecutionHostOptions {
    * in-flight gates refuse consequential forwards. A throw counts as true.
    */
   readonly claimsSuspended?: () => boolean | Promise<boolean>;
+  /** A never-claimed task whose queue row this worker just cancelled. Closes its request. */
+  readonly onQueuedCancelled?: (taskId: string) => Promise<void>;
+  /**
+   * Root's host stop file (/var/lib/rocket/org-stop). Read only at shutdown: a set or
+   * unreadable file makes SIGTERM a stop. Start refusal stays with ExecCondition.
+   */
+  readonly fileLatch?: { isSet(): Promise<boolean> };
   /** Organization stop latch. While set, consequential work is not claimed or launched. */
   readonly orgStop?: {
     isSet(): Promise<boolean>;
@@ -258,6 +272,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   let halted = false;
   let graceful = false;
   let stopWriteError: string | null = null;
+  let shutdownSignal: AbortSignal | null = null;
   const step6: { taskId: string; outcome: Step6Outcome }[] = [];
 
   function remember(taskId: string, reason: string): void {
@@ -364,6 +379,15 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }
       const outcome = await queue.cancelQueued(options.organizationId, taskId);
       remember(taskId, outcome);
+      if (outcome === 'cancelled') {
+        try {
+          await options.onQueuedCancelled?.(taskId);
+        } catch {
+          // Bookkeeping only (PR75 review F2): the row is already cancelled, and the next
+          // start's reconcile retries the closure. Never let it stop the control or the tick.
+          console.error('step6_cancel_close_failed');
+        }
+      }
       return;
     }
     if (control.kind === 'approve') {
@@ -670,9 +694,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       (outcome.kind === 'stopped' && outcome.sent === false) ||
       (outcome.kind === 'refused' && outcome.reason === 'missing-objective');
     if (outcome.kind === 'stopped' || cancelRequested) {
-      const orgStop = !cancelRequested;
+      // The host signal alone (SIGTERM, no stop present) is a shutdown, not an org stop.
+      const shutdownOnly =
+        !cancelRequested && shutdownSignal?.aborted === true && !(await stopPresent());
+      const orgStop = !cancelRequested && !shutdownOnly;
       if (orgStop) halted = true;
-      const reason = orgStop ? 'org_stop' : 'cancelled';
+      const reason = orgStop ? 'org_stop' : shutdownOnly ? 'shutdown' : 'cancelled';
       if (outcome.usage) {
         coordinator.settleStep6(
           row.taskId,
@@ -856,14 +883,20 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     });
   }
 
-  async function shutdown(nowMs: number): Promise<void> {
-    halted = true;
-    options.launcher.stop?.();
-    if (!graceful) {
-      await coordinator.stopEverything(nowMs);
-      graceful = true;
+  /** Any stop the worker knows of. Unreadable counts as present (fail closed). */
+  async function stopPresent(): Promise<boolean> {
+    if (graceful) return true;
+    if (coordinator.liveness().some((row) => row.gracefulStopAtMs !== null)) return true;
+    if ((await readLatch()) !== 'clear') return true;
+    if (!options.fileLatch) return false;
+    try {
+      return await options.fileLatch.isSet();
+    } catch {
+      return true;
     }
-    await recordOrgStop('shutdown', nowMs);
+  }
+
+  async function drain(): Promise<void> {
     await heartbeat(options.now());
     while (inflight.size > 0) {
       await Promise.race([
@@ -873,8 +906,50 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await heartbeat(options.now());
     }
     await finishTerminal();
-    await heartbeat(options.now());
-    await options.afterTick?.();
+  }
+
+  /**
+   * 'stop' latches the organization (stop_everything semantics, exit 77). 'operational'
+   * is SIGTERM or SIGINT: it latches nothing only when no stop is present before or
+   * after the drain and nothing halted the worker. Otherwise, and on any error on the
+   * operational path, it falls back to 'stop'.
+   * It never deletes or overrides a stop.
+   */
+  async function shutdown(nowMs: number, mode: 'stop' | 'operational' = 'stop'): Promise<void> {
+    options.launcher.stop?.();
+    let operationalFailed = false;
+    if (mode === 'operational' && coordinator.interruptAll !== undefined) {
+      // Fail-safe (PR73 review F1): any error on the operational path takes the stop path.
+      try {
+        if (!halted && !(await stopPresent())) {
+          await coordinator.interruptAll(nowMs);
+          await drain();
+          if (!halted && !(await stopPresent())) {
+            await heartbeat(options.now());
+            await options.afterTick?.();
+            return;
+          }
+        }
+      } catch {
+        operationalFailed = true;
+      }
+    }
+    halted = true;
+    try {
+      if (!graceful) {
+        await coordinator.stopEverything(nowMs);
+        graceful = true;
+      }
+      await recordOrgStop('shutdown', nowMs);
+      await drain();
+      await heartbeat(options.now());
+      await options.afterTick?.();
+    } catch (error) {
+      // After an operational-path error the same fault can break the drain again. The org
+      // stop row is written before the drain; return halted so the exit is 77 and
+      // ExecStopPost writes the host stop file, instead of throwing and exiting 1.
+      if (!operationalFailed) throw error;
+    }
   }
 
   async function tick(): Promise<void> {
@@ -930,6 +1005,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     shutdown,
     async serve(input) {
       const pollMs = input.pollMs ?? POLL_MS;
+      shutdownSignal = input.signal;
       let polls = 0;
       try {
         while (!input.signal.aborted) {
@@ -954,7 +1030,8 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         }
         throw error;
       }
-      await shutdown(options.now());
+      // Only the host signal ends the loop here; errors took the stop path above.
+      await shutdown(options.now(), 'operational');
     },
     async runUntilIdle(maxTicks = 1000) {
       for (let index = 0; index < maxTicks; index += 1) {
