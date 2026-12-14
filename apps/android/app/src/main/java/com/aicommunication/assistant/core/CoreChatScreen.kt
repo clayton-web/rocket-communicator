@@ -64,6 +64,12 @@ fun CoreChatScreen(
         status = renderCoreResult(result)
     }
 
+    // PR72 F1: a new action replaces the active follow, so a stale follow cannot overwrite it.
+    fun supersedeFollow() {
+        followId = null
+        followToken += 1
+    }
+
     // Follows the request after Run objective. Leaving the screen cancels this.
     LaunchedEffect(followToken) {
         val id = followId ?: return@LaunchedEffect
@@ -73,6 +79,7 @@ fun CoreChatScreen(
             val end = CoreTurnPolling.follow(
                 read = { repository.readState(id) },
                 onUpdate = { update ->
+                    if (!followUpdateApplies(id, followId)) return@follow
                     if (update is OwnerApiResult.Success) {
                         apply(update)
                     } else {
@@ -81,6 +88,9 @@ fun CoreChatScreen(
                 }
             )
             followTimedOut = end == CoreTurnPolling.End.TimedOut
+            // Settled, not replaced (that cancels before here): same text is a new question.
+            attemptKey = null
+            attemptObjective = null
         } finally {
             following = false
         }
@@ -100,7 +110,12 @@ fun CoreChatScreen(
         )
         OutlinedTextField(
             value = objective,
-            onValueChange = { objective = it },
+            onValueChange = {
+                objective = it
+                val held = heldObjectiveAttempt(attemptKey, attemptObjective, it)
+                attemptKey = held.first
+                attemptObjective = held.second
+            },
             modifier = Modifier.fillMaxWidth().testTag("core_objective"),
             label = { Text(stringResource(R.string.core_objective_label)) }
         )
@@ -115,6 +130,7 @@ fun CoreChatScreen(
                 )
                 attemptKey = key
                 attemptObjective = text
+                supersedeFollow()
                 busy = true
                 scope.launch {
                     val sent = repository.sendObjective(
@@ -124,26 +140,27 @@ fun CoreChatScreen(
                         text.ifBlank { null },
                         requestId.ifBlank { null }
                     )
-                    if (sent is OwnerApiResult.Success) {
-                        attemptKey = null
-                        attemptObjective = null
-                    }
                     apply(sent)
                     val started = (sent as? OwnerApiResult.Success)?.value
                     if (started?.requestId != null && !CoreTurnPolling.shouldStop(started.status)) {
+                        // The key stays held while following, so a repeat tap maps to this request.
                         followId = started.requestId
                         followToken += 1
+                    } else if (started != null) {
+                        attemptKey = null
+                        attemptObjective = null
                     }
                     busy = false
                 }
             },
-            enabled = !busy && objective.isNotBlank(),
+            enabled = objectiveSubmitEnabled(busy, following, objective),
             modifier = Modifier.fillMaxWidth().testTag("core_objective_button")
         ) {
             Text(stringResource(R.string.core_objective_send))
         }
         AicaaFilledButton(
             onClick = {
+                supersedeFollow()
                 busy = true
                 scope.launch {
                     val sent = repository.sendRun(
@@ -162,6 +179,7 @@ fun CoreChatScreen(
         if (requestId.isNotEmpty()) {
             AicaaTextButton(
                 onClick = {
+                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.sendCancel("android-cancel-$requestId", requestId))
@@ -176,6 +194,7 @@ fun CoreChatScreen(
         }
         AicaaTextButton(
             onClick = {
+                supersedeFollow()
                 busy = true
                 scope.launch {
                     status = renderCoreResult(
@@ -195,6 +214,7 @@ fun CoreChatScreen(
         }
         AicaaTextButton(
             onClick = {
+                supersedeFollow()
                 busy = true
                 scope.launch {
                     val state = repository.readState(requestId)
@@ -216,6 +236,7 @@ fun CoreChatScreen(
                 confirmEnabled = !busy && signer != null,
                 onConfirm = {
                     val payloadSigner = signer ?: return@OwnerApprovalScreen
+                    supersedeFollow()
                     busy = true
                     val payload = S2OwnerMessage.canonical(
                         bound.actionId,
@@ -247,6 +268,7 @@ fun CoreChatScreen(
                     )
                 },
                 onReject = {
+                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.reject(approvalId, actionHash))
@@ -268,6 +290,7 @@ fun CoreChatScreen(
             )
             AicaaTextButton(
                 onClick = {
+                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.reject(approvalId, actionHash))
@@ -314,6 +337,28 @@ internal fun step6ObjectiveAttemptKey(
     if (heldKey != null && heldObjective == objective) return heldKey
     return freshKey
 }
+
+/**
+ * TEMPORARY UX CORRECTION (Director ruling Dec 13, 2026, pt246u), not an architectural limit:
+ * Run objective is disabled while a question is being sent or followed, so repeated taps cannot
+ * create duplicate requests. The server accepts concurrent requests and keeps idempotency per
+ * key. To re-enable concurrent interaction later, drop the [following] term here; nothing else
+ * depends on it.
+ */
+internal fun objectiveSubmitEnabled(busy: Boolean, following: Boolean, objective: String): Boolean =
+    !busy && !following && objective.isNotBlank()
+
+/** Editing the text releases the held key; the same text keeps it (PR72 F2, defect 3). */
+internal fun heldObjectiveAttempt(
+    heldKey: String?,
+    heldObjective: String?,
+    objective: String
+): Pair<String?, String?> =
+    if (heldKey != null && heldObjective == objective) heldKey to heldObjective else null to null
+
+/** A follow only applies updates while it is still the active follow (PR72 F1). */
+internal fun followUpdateApplies(followedId: String, activeFollowId: String?): Boolean =
+    followedId == activeFollowId
 
 internal fun renderCoreResult(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
