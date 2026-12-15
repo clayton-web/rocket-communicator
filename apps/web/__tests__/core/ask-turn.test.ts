@@ -320,7 +320,10 @@ describe('ask turn and conversation routes', () => {
       }),
     );
     expect(late.status).toBe(409);
-    expect((await late.json()).error.code).toBe('INVALID_STATE_TRANSITION');
+    expect((await late.json()).error).toMatchObject({
+      code: 'ALREADY_TERMINAL',
+      message: 'That request already completed. There is nothing to cancel.',
+    });
     expect(await db.prisma.coreRequest.count()).toBe(before);
     const completed = await db.prisma.coreRequest.findFirst({ where: { id: b.body.requestId } });
     expect(completed?.status).toBe('completed');
@@ -333,6 +336,75 @@ describe('ask turn and conversation routes', () => {
       }),
     );
     expect(replay.status).toBe(200);
+  });
+
+  it.each([
+    ['failed', 'That request already failed. There is nothing to cancel.'],
+    [
+      'outcome_uncertain',
+      'That request already ended and its outcome is uncertain. There is nothing to cancel.',
+    ],
+  ] as const)(
+    'refuses cancel on a request in status %s with ALREADY_TERMINAL and changes nothing',
+    async (status, message) => {
+      const a = await ask(`ask-terminal-${status}`, 'Finished question');
+      await db.prisma.coreRequest.update({ where: { id: a.body.requestId }, data: { status } });
+      const target = await db.prisma.coreRequest.findFirstOrThrow({
+        where: { id: a.body.requestId },
+      });
+      const counts = async () => ({
+        requests: await db.prisma.coreRequest.count(),
+        executions: await db.prisma.coreExecution.count(),
+        audits: await db.prisma.coreAuditEvent.count(),
+        queue: Number(
+          (
+            await db.prisma.$queryRawUnsafe<Array<{ n: number }>>(
+              'SELECT COUNT(*)::int AS n FROM execution_task_queue',
+            )
+          )[0]?.n,
+        ),
+      });
+      const before = await counts();
+      const refused = await turn(
+        post({
+          idempotencyKey: `ask-terminal-cancel-${status}`,
+          kind: 'cancel',
+          parentRequestId: a.body.requestId,
+        }),
+      );
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).error).toMatchObject({ code: 'ALREADY_TERMINAL', message });
+      expect(await counts()).toEqual(before);
+      const after = await db.prisma.coreRequest.findFirstOrThrow({
+        where: { id: a.body.requestId },
+      });
+      expect(after.status).toBe(status);
+      expect(after.updatedAt.getTime()).toBe(target.updatedAt.getTime());
+    },
+  );
+
+  it('isolates conversation history by user and organization', async () => {
+    const a = await ask('ask-iso-a1', 'Private question');
+    await answer(a.body.requestId, 'Private answer', '2026-12-15T20:00:00.000Z');
+    const path = `/api/v1/core/conversation?requestId=${a.body.requestId}`;
+    expect((await conversation(get(path))).status).toBe(200);
+
+    vi.mocked(requireOwnerSession).mockResolvedValue({ ...owner, ownerId: 'owner-2' });
+    const sameOrgOtherUser = await conversation(get(path));
+    expect(sameOrgOtherUser.status).toBe(404);
+    expect(JSON.stringify(await sameOrgOtherUser.json())).not.toContain('Private');
+    const borrowed = await ask('ask-iso-borrow', 'Use their context', a.body.requestId);
+    expect(borrowed.response.status).toBe(404);
+
+    vi.mocked(requireOwnerSession).mockResolvedValue({ ...owner, organizationId: 'org_other' });
+    const otherOrg = await conversation(get(path));
+    expect(otherOrg.status).toBe(404);
+    expect(JSON.stringify(await otherOrg.json())).not.toContain('Private');
+
+    vi.mocked(requireOwnerSession).mockResolvedValue(null);
+    const anonymous = await conversation(get(path));
+    expect(anonymous.status).toBe(401);
+    expect(JSON.stringify(await anonymous.json())).not.toContain('Private');
   });
 
   it('reads the conversation newest first, paginated, and only for the owner', async () => {

@@ -23,16 +23,16 @@ import java.io.Serializable
 /**
  * 
  *
- * @param committed Amount the spend ceilings count, including settled worst-case reservations.
+ * @param committed Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count.
  * @param calculated Settled actual usage cost.
  * @param measurementClass 
- * @param countedAgainstCeiling Same as committed. Never add it to calculated.
+ * @param countedAgainstCeiling What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated.
  */
 
 
 data class CoreSpend (
 
-    /* Amount the spend ceilings count, including settled worst-case reservations. */
+    /* Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count. */
     @Json(name = "committed")
     val committed: java.math.BigDecimal,
 
@@ -43,7 +43,7 @@ data class CoreSpend (
     @Json(name = "measurementClass")
     val measurementClass: kotlin.String,
 
-    /* Same as committed. Never add it to calculated. */
+    /* What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated. */
     @Json(name = "countedAgainstCeiling")
     val countedAgainstCeiling: java.math.BigDecimal? = null
 

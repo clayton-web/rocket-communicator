@@ -1453,11 +1453,14 @@ export interface components {
          *     - HANDOFF_INCOMPLETE_FORWARD_PROHIBITED — D088 incomplete forward blocked before send.
          *     - HANDOFF_DELIVERY_FAILED — outbound send attempted and failed (retryable provider failure).
          *     - HANDOFF_IN_PROGRESS — durable attempt already running for this handoff/idempotency key.
+         *     - ALREADY_TERMINAL — Core cancel targeted a request that already completed, failed, or
+         *       ended with an uncertain outcome. HTTP 409. Nothing was changed. Clients that do not
+         *       know the code still receive the message.
          *     RECIPIENT_HANDOFF_NOT_AVAILABLE remains the A6 suggestion-approve rejection when recipientId is present (D080).
          *
          * @enum {string}
          */
-        ErrorCode: "VALIDATION_ERROR" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "INVALID_STATE_TRANSITION" | "PRECONDITION_REQUIRED" | "PRECONDITION_FAILED" | "DOMAIN_CONFLICT" | "RATE_LIMITED" | "DEPENDENCY_UNAVAILABLE" | "RECIPIENT_HANDOFF_NOT_AVAILABLE" | "CAPABILITY_NO_LONGER_ACTIVE" | "IDEMPOTENCY_KEY_CONFLICT" | "HANDOFF_NOT_ELIGIBLE" | "RECIPIENT_INACTIVE" | "GMAIL_NOT_CONNECTED" | "GMAIL_SEND_SCOPE_REQUIRED" | "GMAIL_SOURCE_UNAVAILABLE" | "HANDOFF_INCOMPLETE_FORWARD_PROHIBITED" | "HANDOFF_DELIVERY_FAILED" | "HANDOFF_IN_PROGRESS" | "INTERNAL_ERROR";
+        ErrorCode: "VALIDATION_ERROR" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "INVALID_STATE_TRANSITION" | "PRECONDITION_REQUIRED" | "PRECONDITION_FAILED" | "DOMAIN_CONFLICT" | "RATE_LIMITED" | "DEPENDENCY_UNAVAILABLE" | "RECIPIENT_HANDOFF_NOT_AVAILABLE" | "CAPABILITY_NO_LONGER_ACTIVE" | "IDEMPOTENCY_KEY_CONFLICT" | "HANDOFF_NOT_ELIGIBLE" | "RECIPIENT_INACTIVE" | "GMAIL_NOT_CONNECTED" | "GMAIL_SEND_SCOPE_REQUIRED" | "GMAIL_SOURCE_UNAVAILABLE" | "HANDOFF_INCOMPLETE_FORWARD_PROHIBITED" | "HANDOFF_DELIVERY_FAILED" | "HANDOFF_IN_PROGRESS" | "ALREADY_TERMINAL" | "INTERNAL_ERROR";
         ErrorDetail: {
             field: string;
             message: string;
@@ -2779,11 +2782,11 @@ export interface components {
             s2?: components["schemas"]["CoreS2ActionCopy"];
         };
         CoreSpend: {
-            /** @description Amount the spend ceilings count, including settled worst-case reservations. */
+            /** @description Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count. */
             committed: number;
             /** @description Settled actual usage cost. */
             calculated: number;
-            /** @description Same as committed. Never add it to calculated. */
+            /** @description What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated. */
             countedAgainstCeiling?: number;
             measurementClass: string;
         };
@@ -3167,7 +3170,18 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            /** @description ALREADY_TERMINAL when a cancel targets a request that already completed, failed,
+             *     or ended with an uncertain outcome. Nothing is changed. Other conflicts use the
+             *     standard conflict codes.
+             *      */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     getCoreState: {

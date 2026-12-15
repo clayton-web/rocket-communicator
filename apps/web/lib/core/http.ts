@@ -19,6 +19,17 @@ import {
   CoreRequestFinishedError,
 } from './turn-service';
 
+/** Cancel on a finished request. Android rc3 shows this message as the status line. */
+export function alreadyTerminalMessage(targetStatus: string): string {
+  if (targetStatus === 'completed') {
+    return 'That request already completed. There is nothing to cancel.';
+  }
+  if (targetStatus === 'failed') {
+    return 'That request already failed. There is nothing to cancel.';
+  }
+  return 'That request already ended and its outcome is uncertain. There is nothing to cancel.';
+}
+
 export function coreDisabledResponse(): Response {
   return jsonErrorResponse('FORBIDDEN', 'Core is off.', 403);
 }
@@ -41,11 +52,7 @@ export async function coreErrorResponse(error: unknown): Promise<Response> {
     return coreDisabledResponse();
   }
   if (error instanceof CoreRequestFinishedError) {
-    return jsonErrorResponse(
-      'INVALID_STATE_TRANSITION',
-      'The request already finished. There is nothing to cancel.',
-      409,
-    );
+    return jsonErrorResponse('ALREADY_TERMINAL', alreadyTerminalMessage(error.targetStatus), 409);
   }
   if (error instanceof CoreParentNotFoundError) {
     return jsonErrorResponse('NOT_FOUND', 'Parent request was not found.', 404);

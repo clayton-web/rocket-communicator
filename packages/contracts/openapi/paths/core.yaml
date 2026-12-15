@@ -32,7 +32,14 @@ paths:
         '404':
           $ref: '../components/responses.yaml#/components/responses/NotFound'
         '409':
-          $ref: '../components/responses.yaml#/components/responses/Conflict'
+          description: |
+            ALREADY_TERMINAL when a cancel targets a request that already completed, failed,
+            or ended with an uncertain outcome. Nothing is changed. Other conflicts use the
+            standard conflict codes.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
   /api/v1/core/state:
     get:
       operationId: getCoreState
