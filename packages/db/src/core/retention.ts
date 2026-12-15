@@ -1,10 +1,16 @@
 /**
- * Provisional 90-day raw conversation retention (Director ruling pt3u item 3).
- * Raw conversation text lives in two places: the owner's message in the
- * step6.readonly queue row's turns, and the step6_answer audit note.
+ * Provisional 90-day raw conversation retention (Director rulings pt3u item 3 and
+ * pt5u items 1-2). Raw conversation text lives in two places: the owner's message
+ * in the step6.readonly queue row's turns, and the step6_answer audit note.
  * Core request, execution and usage rows hold no raw text (ADR-020) and are kept.
+ *
+ * Holds and purges go through SQL functions in migration
+ * 20261215120000_core_retention_hold, so the TypeScript calls and the operator
+ * runbook (GOVERNANCE_AND_SECURITY section 5) share one implementation. Each call
+ * writes one append-only core_audit_event row with actor_kind 'operator'.
  */
-import { CONVERSATION_ACTIVE_STATUSES, conversationRetentionCutoff } from '@aicaa/rocket-core';
+import { createHash } from 'node:crypto';
+import { CONVERSATION_RETENTION_DAYS, conversationRetentionCutoff } from '@aicaa/rocket-core';
 import type { DbClient } from '../client/create-prisma-client.js';
 import { notFound } from '../errors/persistence-errors.js';
 import type { CoreDb } from './core-repository.js';
@@ -12,14 +18,23 @@ import type { CoreDb } from './core-repository.js';
 export const CONVERSATION_HOLD_REASONS = ['legal', 'professional'] as const;
 export type ConversationHoldReason = (typeof CONVERSATION_HOLD_REASONS)[number];
 
-/** Replaces a redacted step6_answer note. Not conversation text. */
-export const REDACTED_ANSWER_NOTE = '[redacted: conversation retention]';
+/** Every redacted step6_answer note starts with this, followed by the purge run's event id. */
+export const REDACTED_ANSWER_PREFIX = '[redacted: conversation retention';
 
-const PURGE_BATCH_MAX = 500;
+export function redactedAnswerNote(purgeEventId: string): string {
+  return `${REDACTED_ANSWER_PREFIX} ${purgeEventId}]`;
+}
+
+function checkActor(actor: string): void {
+  if (actor.trim().length === 0 || actor.length > 64) {
+    throw new Error('A retention action needs an actor of 1 to 64 characters.');
+  }
+}
 
 /**
  * Keep one request's raw text past the retention period. Placing a hold again
  * after a release reopens it. The request must exist in the organization.
+ * Returns the id of the 'retention_hold_placed' audit event.
  */
 export async function placeConversationHold(
   db: CoreDb,
@@ -28,55 +43,44 @@ export async function placeConversationHold(
     requestId: string;
     reason: ConversationHoldReason;
     placedBy: string;
-    now: Date;
   },
-) {
+): Promise<{ auditEventId: string }> {
   if (!CONVERSATION_HOLD_REASONS.includes(input.reason)) {
     throw new Error('Unknown conversation hold reason.');
   }
+  checkActor(input.placedBy);
   const request = await db.coreRequest.findFirst({
     where: { id: input.requestId, organizationId: input.organizationId },
     select: { id: true },
   });
   if (!request) throw notFound('Core request was not found in this organization.');
-  return db.coreRetentionHold.upsert({
-    where: {
-      organizationId_requestId: {
-        organizationId: input.organizationId,
-        requestId: input.requestId,
-      },
-    },
-    create: {
-      organizationId: input.organizationId,
-      requestId: input.requestId,
-      reason: input.reason,
-      placedBy: input.placedBy,
-      placedAt: input.now,
-    },
-    update: {
-      reason: input.reason,
-      placedBy: input.placedBy,
-      placedAt: input.now,
-      releasedAt: null,
-      releasedBy: null,
-    },
-  });
+  const rows = await db.$queryRawUnsafe<Array<{ id: string }>>(
+    'SELECT "core_place_retention_hold"($1, $2, $3, $4) AS "id"',
+    input.organizationId,
+    input.requestId,
+    input.reason,
+    input.placedBy,
+  );
+  return { auditEventId: String(rows[0]?.id) };
 }
 
-/** End a hold. The row stays as the record that a hold existed. */
+/**
+ * End a hold. The row stays, with released_at and released_by, and a
+ * 'retention_hold_released' audit event is written. Nothing is deleted.
+ */
 export async function releaseConversationHold(
   db: CoreDb,
-  input: { organizationId: string; requestId: string; releasedBy: string; now: Date },
-): Promise<{ released: boolean }> {
-  const result = await db.coreRetentionHold.updateMany({
-    where: {
-      organizationId: input.organizationId,
-      requestId: input.requestId,
-      releasedAt: null,
-    },
-    data: { releasedAt: input.now, releasedBy: input.releasedBy },
-  });
-  return { released: result.count > 0 };
+  input: { organizationId: string; requestId: string; releasedBy: string },
+): Promise<{ released: boolean; auditEventId: string | null }> {
+  checkActor(input.releasedBy);
+  const rows = await db.$queryRawUnsafe<Array<{ id: string | null }>>(
+    'SELECT "core_release_retention_hold"($1, $2, $3) AS "id"',
+    input.organizationId,
+    input.requestId,
+    input.releasedBy,
+  );
+  const id = rows[0]?.id ?? null;
+  return { released: id !== null, auditEventId: id };
 }
 
 /** Request ids in the organization with an active hold. */
@@ -93,66 +97,128 @@ export async function heldConversationRequestIds(
   return new Set(rows.map((row) => row.requestId));
 }
 
+export interface ConversationPurgeResult {
+  auditEventId: string;
+  queueRowsRedacted: number;
+  answersRedacted: number;
+  requestIdsSha256: string;
+  cutoff: Date;
+}
+
 /**
- * Redact raw conversation text of finished requests created before the
- * retention cutoff and not on hold. Queue turns become an empty array and the
- * step6_answer note becomes REDACTED_ANSWER_NOTE. Active requests, held
- * requests and queue rows a worker still owns are left alone. Idempotent; run
- * it again until both counts are zero. Nothing schedules it yet.
+ * Redact raw conversation text of one organization's finished, unheld requests
+ * created before the 90-day cutoff. Only execution_task_queue.turns and the
+ * step6_answer note change; no row is deleted. Rows a worker still owns are
+ * skipped. Each run, including one that redacts nothing, writes one
+ * 'conversation_text_purged' audit event with the actor, cutoff, counts and a
+ * sha256 of the affected request ids. Idempotent and batch-limited (500).
+ * Nothing schedules it.
  */
 export async function purgeExpiredConversationText(
   db: DbClient,
-  input: { now: Date; organizationId?: string; limit?: number },
-): Promise<{ queueRowsRedacted: number; answersRedacted: number; cutoff: Date }> {
-  const cutoff = conversationRetentionCutoff(input.now);
-  const limit = Math.min(Math.max(Math.trunc(input.limit ?? PURGE_BATCH_MAX), 1), PURGE_BATCH_MAX);
-  const active = JSON.stringify([...CONVERSATION_ACTIVE_STATUSES]);
-  const organizationId = input.organizationId ?? null;
-  const expired = `
-      SELECT r."id", r."organization_id" FROM "core_request" AS r
-      WHERE r."created_at" < $1::timestamptz
-        AND r."status" NOT IN (SELECT jsonb_array_elements_text($2::jsonb))
-        AND ($3::varchar IS NULL OR r."organization_id" = $3::varchar)
-        AND NOT EXISTS (
-          SELECT 1 FROM "core_retention_hold" AS h
-          WHERE h."organization_id" = r."organization_id"
-            AND h."request_id" = r."id"
-            AND h."released_at" IS NULL
-        )`;
-  return db.$transaction(async (tx) => {
-    const queueRowsRedacted = await tx.$executeRawUnsafe(
-      `
-      UPDATE "execution_task_queue" SET "turns" = '[]'::jsonb, "updated_at" = $5::timestamptz
-      WHERE "id" IN (
-        SELECT q."id" FROM "execution_task_queue" AS q
-        JOIN (${expired}) AS e ON e."id" = q."task_id" AND e."organization_id" = q."organization_id"
-        WHERE q."capability_id" = 'step6.readonly'
-          AND q."control" IS NULL
-          AND q."status" NOT IN ('queued', 'leased', 'running')
-          AND q."turns" <> '[]'::jsonb
-        LIMIT $4
-      )`,
-      cutoff.toISOString(),
-      active,
-      organizationId,
-      limit,
-      input.now.toISOString(),
-    );
-    const answersRedacted = await tx.$executeRawUnsafe(
-      `
-      UPDATE "core_audit_event" SET "note" = $5
-      WHERE "id" IN (
-        SELECT a."id" FROM "core_audit_event" AS a
-        JOIN (${expired}) AS e ON e."id" = a."request_id" AND e."organization_id" = a."organization_id"
-        WHERE a."action" = 'step6_answer' AND a."note" <> $5
-        LIMIT $4
-      )`,
-      cutoff.toISOString(),
-      active,
-      organizationId,
-      limit,
-      REDACTED_ANSWER_NOTE,
-    );
-    return { queueRowsRedacted, answersRedacted, cutoff };
+  input: { organizationId: string; ranBy: string; now?: Date; limit?: number },
+): Promise<ConversationPurgeResult> {
+  checkActor(input.ranBy);
+  const now = input.now ?? new Date();
+  const rows = await db.$queryRawUnsafe<
+    Array<{
+      audit_event_id: string;
+      queue_rows_redacted: number;
+      answers_redacted: number;
+      request_ids_sha256: string;
+    }>
+  >(
+    'SELECT * FROM "core_purge_expired_conversation_text"($1, $2, $3::timestamptz, $4::integer)',
+    input.organizationId,
+    input.ranBy,
+    now.toISOString(),
+    input.limit ?? 500,
+  );
+  const row = rows[0];
+  if (!row) throw new Error('The purge returned no result.');
+  return {
+    auditEventId: row.audit_event_id,
+    queueRowsRedacted: Number(row.queue_rows_redacted),
+    answersRedacted: Number(row.answers_redacted),
+    requestIdsSha256: row.request_ids_sha256,
+    cutoff: conversationRetentionCutoff(now),
+  };
+}
+
+export function requestIdsSha256(requestIds: Iterable<string>): string {
+  const sorted = [...new Set(requestIds)].sort();
+  return createHash('sha256').update(sorted.join(','), 'utf8').digest('hex');
+}
+
+/**
+ * Re-derive a purge run from the rows it marked and compare with its audit
+ * event: counts, request-id hash, and for every affected request that it still
+ * exists, was finished, was older than the cutoff, and had no hold active at
+ * the time of the run.
+ */
+export async function verifyConversationPurge(
+  db: DbClient,
+  input: { organizationId: string; auditEventId: string },
+): Promise<{ ok: boolean; problems: string[]; requestIds: string[] }> {
+  const problems: string[] = [];
+  const event = await db.coreAuditEvent.findFirst({
+    where: {
+      id: input.auditEventId,
+      organizationId: input.organizationId,
+      action: 'conversation_text_purged',
+    },
   });
+  if (!event) return { ok: false, problems: ['purge event not found'], requestIds: [] };
+  let note: Record<string, unknown>;
+  try {
+    note = JSON.parse(event.note) as Record<string, unknown>;
+  } catch {
+    return { ok: false, problems: ['purge event note is not JSON'], requestIds: [] };
+  }
+  const answers = await db.coreAuditEvent.findMany({
+    where: {
+      organizationId: input.organizationId,
+      action: 'step6_answer',
+      note: redactedAnswerNote(event.id),
+    },
+    select: { requestId: true },
+  });
+  const queue = await db.$queryRawUnsafe<Array<{ task_id: string }>>(
+    `SELECT "task_id" FROM "execution_task_queue"
+     WHERE "organization_id" = $1 AND "turns" -> 0 ->> 'retentionPurge' = $2`,
+    input.organizationId,
+    event.id,
+  );
+  if (note.answersRedacted !== answers.length) problems.push('answer count differs');
+  if (note.queueRowsRedacted !== queue.length) problems.push('queue row count differs');
+  if (note.retentionDays !== CONVERSATION_RETENTION_DAYS) problems.push('retention period differs');
+  const ids = [
+    ...new Set([...answers.map((row) => row.requestId ?? ''), ...queue.map((row) => row.task_id)]),
+  ].sort();
+  if (note.requestCount !== ids.length) problems.push('request count differs');
+  if (note.requestIdsSha256 !== requestIdsSha256(ids)) problems.push('request id hash differs');
+  const cutoff = new Date(String(note.cutoff));
+  if (Number.isNaN(cutoff.getTime())) problems.push('cutoff is not a time');
+  const requests = await db.coreRequest.findMany({
+    where: { organizationId: input.organizationId, id: { in: ids } },
+    select: { id: true, status: true, createdAt: true },
+  });
+  if (requests.length !== ids.length) problems.push('an affected request is missing');
+  for (const request of requests) {
+    if (!(request.createdAt < cutoff)) problems.push(`${request.id} is newer than the cutoff`);
+    if (['pending', 'running', 'awaiting_approval'].includes(request.status)) {
+      problems.push(`${request.id} is active`);
+    }
+  }
+  const holds = await db.coreRetentionHold.findMany({
+    where: {
+      organizationId: input.organizationId,
+      requestId: { in: ids },
+      placedAt: { lte: event.recordedAt },
+      OR: [{ releasedAt: null }, { releasedAt: { gt: event.recordedAt } }],
+    },
+    select: { requestId: true },
+  });
+  for (const hold of holds) problems.push(`${hold.requestId} was on hold`);
+  return { ok: problems.length === 0, problems, requestIds: ids };
 }

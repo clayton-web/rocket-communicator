@@ -1,5 +1,6 @@
 /**
- * Provisional 90-day raw conversation retention (Director ruling pt3u item 3).
+ * Provisional 90-day raw conversation retention (Director rulings pt3u item 3 and
+ * pt5u items 1-2): attributable, verifiable purge and audited holds.
  */
 import { describe, expect, it } from 'vitest';
 import { conversationTextRetained, CONVERSATION_RETENTION_DAYS } from '@aicaa/rocket-core';
@@ -8,14 +9,16 @@ import {
   heldConversationRequestIds,
   placeConversationHold,
   purgeExpiredConversationText,
-  REDACTED_ANSWER_NOTE,
+  redactedAnswerNote,
   releaseConversationHold,
+  requestIdsSha256,
+  verifyConversationPurge,
 } from '../src/core/retention.js';
 import { isPersistenceError } from '../src/errors/persistence-errors.js';
 import { createTestDatabase, type TestDatabase } from '../src/testing.js';
 
 const DAY = 86_400_000;
-const NOW = new Date('2026-12-15T20:00:00.000Z');
+const NOW = new Date(Date.now() - 60_000);
 
 async function turn(
   db: TestDatabase,
@@ -35,8 +38,9 @@ async function turn(
   const id = created.record.id;
   if (input.status !== 'pending') {
     await markCoreRequestStatus(db.prisma, org, id, 'running');
-    if (input.status !== 'running')
+    if (input.status !== 'running') {
       await markCoreRequestStatus(db.prisma, org, id, input.status as never);
+    }
   }
   await db.prisma.coreRequest.update({
     where: { id },
@@ -79,6 +83,19 @@ async function rawText(db: TestDatabase, id: string) {
   return { turns: rows[0]?.turns, answer: audit?.note };
 }
 
+/** Every column except the two text fields a purge may change. */
+async function durableSnapshot(db: TestDatabase) {
+  const audit = await db.pglite.query(
+    'SELECT id, organization_id, actor_kind, owner_id, action, outcome, request_id, execution_id, correlation_id, recorded_at FROM core_audit_event ORDER BY id',
+  );
+  const queue = await db.pglite.query(
+    'SELECT id, organization_id, task_id, capability_id, provider, model_id, status, operation_key, payload_digest, created_at FROM execution_task_queue ORDER BY id',
+  );
+  const requests = await db.pglite.query('SELECT * FROM core_request ORDER BY id');
+  const holds = await db.pglite.query('SELECT * FROM core_retention_hold ORDER BY request_id');
+  return { audit: audit.rows, queue: queue.rows, requests: requests.rows, holds: holds.rows };
+}
+
 describe('conversation retention policy', () => {
   it('keeps active and held requests, and expires finished ones after 90 days', () => {
     expect(CONVERSATION_RETENTION_DAYS).toBe(90);
@@ -101,13 +118,13 @@ describe('conversation retention policy', () => {
 });
 
 describe('conversation retention purge', () => {
-  it('redacts expired finished turns only, honours holds and active work, and is idempotent', async () => {
+  it('redacts only expired, finished, unheld text in one organization and records a verifiable run', async () => {
     const db = await createTestDatabase();
     try {
       const org = 'org-retention';
       const expired = await turn(db, org, 'expired', { ageDays: 91, status: 'completed' });
       const failed = await turn(db, org, 'failed', { ageDays: 120, status: 'failed' });
-      const recent = await turn(db, org, 'recent', { ageDays: 10, status: 'completed' });
+      const recent = await turn(db, org, 'recent', { ageDays: 89, status: 'completed' });
       const active = await turn(db, org, 'active', {
         ageDays: 200,
         status: 'running',
@@ -119,20 +136,25 @@ describe('conversation retention purge', () => {
         organizationId: org,
         requestId: held,
         reason: 'legal',
-        placedBy: 'owner',
-        now: NOW,
+        placedBy: 'records-officer',
       });
       expect(await heldConversationRequestIds(db.prisma, org, [held, expired])).toEqual(
         new Set([held]),
       );
+      const before = await durableSnapshot(db);
 
       const first = await purgeExpiredConversationText(db.prisma, {
-        now: NOW,
         organizationId: org,
+        ranBy: 'operator:clayton',
+        now: NOW,
       });
       expect(first).toMatchObject({ queueRowsRedacted: 2, answersRedacted: 2 });
+      expect(first.requestIdsSha256).toBe(requestIdsSha256([expired, failed]));
       for (const id of [expired, failed]) {
-        expect(await rawText(db, id)).toEqual({ turns: [], answer: REDACTED_ANSWER_NOTE });
+        expect(await rawText(db, id)).toEqual({
+          turns: [{ retentionPurge: first.auditEventId }],
+          answer: redactedAnswerNote(first.auditEventId),
+        });
       }
       for (const [id, key] of [
         [recent, 'recent'],
@@ -144,38 +166,200 @@ describe('conversation retention purge', () => {
         expect(JSON.stringify(text.turns)).toContain(`raw ${key}`);
         expect(text.answer).toBe(`answer ${key}`);
       }
-      // Core rows are kept; only raw text is removed.
-      expect(await db.prisma.coreRequest.count({ where: { id: { in: [expired, failed] } } })).toBe(
-        2,
-      );
 
+      // Durable evidence is intact: no row deleted, no other column changed.
+      // The only new audit row is the run's own event.
+      const after = await durableSnapshot(db);
+      expect(after.queue).toEqual(before.queue);
+      expect(after.requests).toEqual(before.requests);
+      expect(after.holds).toEqual(before.holds);
       expect(
-        await purgeExpiredConversationText(db.prisma, { now: NOW, organizationId: org }),
-      ).toMatchObject({
-        queueRowsRedacted: 0,
-        answersRedacted: 0,
+        after.audit.filter((row) => (row as { id: string }).id !== first.auditEventId),
+      ).toEqual(before.audit);
+      const event = await db.prisma.coreAuditEvent.findUniqueOrThrow({
+        where: { id: first.auditEventId },
       });
-
-      expect(
-        await releaseConversationHold(db.prisma, {
-          organizationId: org,
-          requestId: held,
-          releasedBy: 'owner',
-          now: NOW,
-        }),
-      ).toEqual({ released: true });
-      expect(await heldConversationRequestIds(db.prisma, org, [held])).toEqual(new Set());
-      expect(await purgeExpiredConversationText(db.prisma, { now: NOW })).toMatchObject({
+      expect(event).toMatchObject({
+        organizationId: org,
+        actorKind: 'operator',
+        action: 'conversation_text_purged',
+        requestId: null,
+      });
+      expect(JSON.parse(event.note)).toEqual({
+        by: 'operator:clayton',
+        cutoff: first.cutoff.toISOString(),
+        retentionDays: 90,
         queueRowsRedacted: 2,
         answersRedacted: 2,
+        requestCount: 2,
+        requestIdsSha256: first.requestIdsSha256,
       });
-      expect(await rawText(db, other)).toEqual({ turns: [], answer: REDACTED_ANSWER_NOTE });
+      expect(
+        await verifyConversationPurge(db.prisma, {
+          organizationId: org,
+          auditEventId: first.auditEventId,
+        }),
+      ).toEqual({ ok: true, problems: [], requestIds: [expired, failed].sort() });
+
+      // A second run redacts nothing but is still recorded.
+      const second = await purgeExpiredConversationText(db.prisma, {
+        organizationId: org,
+        ranBy: 'operator:clayton',
+        now: NOW,
+      });
+      expect(second).toMatchObject({ queueRowsRedacted: 0, answersRedacted: 0 });
+      expect(second.auditEventId).not.toBe(first.auditEventId);
+      const verifiedSecond = await verifyConversationPurge(db.prisma, {
+        organizationId: org,
+        auditEventId: second.auditEventId,
+      });
+      expect(verifiedSecond.ok).toBe(true);
+      // The run is not visible from another organization.
+      const foreign = await verifyConversationPurge(db.prisma, {
+        organizationId: 'org-other',
+        auditEventId: first.auditEventId,
+      });
+      expect(foreign.problems).toEqual(['purge event not found']);
+
+      const release = await releaseConversationHold(db.prisma, {
+        organizationId: org,
+        requestId: held,
+        releasedBy: 'records-officer',
+      });
+      expect(release.released).toBe(true);
+      const third = await purgeExpiredConversationText(db.prisma, {
+        organizationId: org,
+        ranBy: 'operator:clayton',
+        now: NOW,
+      });
+      expect(third).toMatchObject({ queueRowsRedacted: 1, answersRedacted: 1 });
+      expect(await rawText(db, other)).toMatchObject({ answer: 'answer other' });
     } finally {
       await db.close();
     }
   });
 
-  it('places a hold only on a request in the same organization', async () => {
+  it('detects a run whose marked rows no longer match its event', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-tamper';
+      const a = await turn(db, org, 'a', { ageDays: 100, status: 'completed' });
+      await turn(db, org, 'b', { ageDays: 100, status: 'completed' });
+      const run = await purgeExpiredConversationText(db.prisma, {
+        organizationId: org,
+        ranBy: 'operator',
+        now: NOW,
+      });
+      await db.prisma.coreAuditEvent.update({
+        where: { id: `ca_answer_${a}` },
+        data: { note: 'restored text' },
+      });
+      const result = await verifyConversationPurge(db.prisma, {
+        organizationId: org,
+        auditEventId: run.auditEventId,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.problems).toContain('answer count differs');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('refuses a purge without an actor or with a future time', async () => {
+    const db = await createTestDatabase();
+    try {
+      await expect(
+        purgeExpiredConversationText(db.prisma, { organizationId: 'org', ranBy: ' ' }),
+      ).rejects.toThrow('actor');
+      await expect(
+        purgeExpiredConversationText(db.prisma, {
+          organizationId: 'org',
+          ranBy: 'operator',
+          now: new Date(Date.now() + 365 * DAY),
+        }),
+      ).rejects.toThrow();
+      expect(
+        await db.prisma.coreAuditEvent.count({ where: { action: 'conversation_text_purged' } }),
+      ).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+describe('conversation holds', () => {
+  it('audits placement and release, keeps the released row, and reopens on a new hold', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-hold';
+      const id = await turn(db, org, 'h', { ageDays: 1, status: 'completed' });
+      const placed = await placeConversationHold(db.prisma, {
+        organizationId: org,
+        requestId: id,
+        reason: 'professional',
+        placedBy: 'records-officer',
+      });
+      const row = await db.prisma.coreRetentionHold.findFirstOrThrow({ where: { requestId: id } });
+      expect(row).toMatchObject({
+        reason: 'professional',
+        placedBy: 'records-officer',
+        releasedAt: null,
+      });
+      const placedEvent = await db.prisma.coreAuditEvent.findUniqueOrThrow({
+        where: { id: placed.auditEventId },
+      });
+      expect(placedEvent).toMatchObject({
+        organizationId: org,
+        actorKind: 'operator',
+        action: 'retention_hold_placed',
+        requestId: id,
+      });
+      expect(JSON.parse(placedEvent.note)).toEqual({
+        by: 'records-officer',
+        reason: 'professional',
+      });
+
+      const released = await releaseConversationHold(db.prisma, {
+        organizationId: org,
+        requestId: id,
+        releasedBy: 'counsel',
+      });
+      expect(released.released).toBe(true);
+      const kept = await db.prisma.coreRetentionHold.findFirstOrThrow({ where: { requestId: id } });
+      expect(kept.releasedBy).toBe('counsel');
+      expect(kept.releasedAt).not.toBeNull();
+      const releasedEvent = await db.prisma.coreAuditEvent.findUniqueOrThrow({
+        where: { id: released.auditEventId ?? '' },
+      });
+      expect(releasedEvent.action).toBe('retention_hold_released');
+      expect(JSON.parse(releasedEvent.note)).toEqual({ by: 'counsel', reason: 'professional' });
+
+      expect(
+        await releaseConversationHold(db.prisma, {
+          organizationId: org,
+          requestId: id,
+          releasedBy: 'counsel',
+        }),
+      ).toEqual({ released: false, auditEventId: null });
+      await placeConversationHold(db.prisma, {
+        organizationId: org,
+        requestId: id,
+        reason: 'legal',
+        placedBy: 'counsel',
+      });
+      expect(await heldConversationRequestIds(db.prisma, org, [id])).toEqual(new Set([id]));
+      expect(await db.prisma.coreRetentionHold.count()).toBe(1);
+      expect(
+        await db.prisma.coreAuditEvent.count({
+          where: { requestId: id, action: { startsWith: 'retention_hold_' } },
+        }),
+      ).toBe(3);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('places a hold only on a request in the same organization, with a known reason and an actor', async () => {
     const db = await createTestDatabase();
     try {
       const id = await turn(db, 'org-a', 'mine', { ageDays: 1, status: 'completed' });
@@ -184,25 +368,40 @@ describe('conversation retention purge', () => {
         requestId: id,
         reason: 'professional',
         placedBy: 'owner',
-        now: NOW,
       }).catch((caught: unknown) => caught);
       expect(isPersistenceError(error) && error.code).toBe('NOT_FOUND');
-      expect(await db.prisma.coreRetentionHold.count()).toBe(0);
       await expect(
         placeConversationHold(db.prisma, {
           organizationId: 'org-a',
           requestId: id,
           reason: 'personal' as never,
           placedBy: 'owner',
-          now: NOW,
         }),
       ).rejects.toThrow('Unknown conversation hold reason.');
+      await expect(
+        placeConversationHold(db.prisma, {
+          organizationId: 'org-a',
+          requestId: id,
+          reason: 'legal',
+          placedBy: '',
+        }),
+      ).rejects.toThrow('actor');
+      // The SQL function refuses the same inputs when called directly.
+      await expect(
+        db.pglite.query("SELECT core_place_retention_hold('org-b', $1, 'legal', 'owner')", [id]),
+      ).rejects.toThrow('not found');
+      expect(await db.prisma.coreRetentionHold.count()).toBe(0);
+      expect(
+        await db.prisma.coreAuditEvent.count({
+          where: { action: { startsWith: 'retention_hold_' } },
+        }),
+      ).toBe(0);
     } finally {
       await db.close();
     }
   });
 
-  it('creates the hold table deny-by-default with row level security', async () => {
+  it('creates the hold table and functions deny-by-default', async () => {
     const db = await createTestDatabase();
     try {
       const rows = await db.pglite.query<{ relrowsecurity: boolean }>(
@@ -213,6 +412,24 @@ describe('conversation retention purge', () => {
         "SELECT policyname FROM pg_policies WHERE tablename = 'core_retention_hold'",
       );
       expect(policies.rows).toEqual([]);
+      const functions = await db.pglite.query<{
+        proname: string;
+        acl: string | null;
+        secdef: boolean;
+      }>(
+        "SELECT proname, proacl::text AS acl, prosecdef AS secdef FROM pg_proc WHERE proname IN ('core_place_retention_hold', 'core_release_retention_hold', 'core_purge_expired_conversation_text') ORDER BY proname",
+      );
+      expect(functions.rows.map((row) => row.proname)).toEqual([
+        'core_place_retention_hold',
+        'core_purge_expired_conversation_text',
+        'core_release_retention_hold',
+      ]);
+      for (const row of functions.rows) {
+        expect(row.secdef).toBe(false);
+        // A non-null ACL with no entry for PUBLIC (which starts with "=").
+        expect(row.acl).not.toBeNull();
+        expect(row.acl ?? '').not.toMatch(/(^\{|,)=/);
+      }
     } finally {
       await db.close();
     }

@@ -471,7 +471,6 @@ describe('ask turn and conversation routes', () => {
       requestId: h.body.requestId,
       reason: 'professional',
       placedBy: owner.ownerId,
-      now: new Date(),
     });
     const c = await ask('ask-ret-c1', 'New question', h.body.requestId);
     const prompt = await queuedPrompt(c.body.requestId);

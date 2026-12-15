@@ -541,9 +541,13 @@ export {
   heldConversationRequestIds,
   placeConversationHold,
   purgeExpiredConversationText,
-  REDACTED_ANSWER_NOTE,
+  REDACTED_ANSWER_PREFIX,
+  redactedAnswerNote,
   releaseConversationHold,
+  requestIdsSha256,
+  verifyConversationPurge,
   type ConversationHoldReason,
+  type ConversationPurgeResult,
 } from './core/retention.js';
 
 export { loadOperationEvidence } from './core/consequential-ledger.js';
