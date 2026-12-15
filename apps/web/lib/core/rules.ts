@@ -54,6 +54,7 @@ export {
   type BudgetUsage,
   type CoordinatorResult,
   type CoreReport,
+  type CoreReportSpend,
   type CoreStatus,
   type ExecutionBudget,
   type ExecutionRecord,

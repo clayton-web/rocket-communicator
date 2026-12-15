@@ -38,6 +38,12 @@ export interface CoreReport {
   providerReportedUsd: number | null;
   /** Conservative commitments. Not added into calculated or estimated usage cost. */
   commitments: { outstanding: number; uncertain: number; settledEstimated: number };
+  /**
+   * Spend view. A settled reservation is a worst-case hold, never spend, so it is
+   * reported apart from the actual cost. `countedAgainstCeilingUsd` uses the same
+   * rule as `durableSpendSql` (the task and month ceilings).
+   */
+  spend: CoreReportSpend;
   /** Calculated cost divided by verified_read_back rows. Null when either side is missing. */
   costPerVerifiedSuccess: number | null;
   elapsedMs: number;
@@ -52,6 +58,26 @@ export interface CoreReport {
     historicalModelInput: 'not-reconstructable';
     ephemeralObservations: 'discarded';
   };
+}
+
+export interface CoreReportSpend {
+  /** Settled actual usage cost: calculated plus locally estimated actuals. */
+  actualUsd: number;
+  /** Reserved for calls still in flight. */
+  outstandingUsd: number;
+  /** Calls whose outcome is unknown. They may or may not have been billed. */
+  uncertainUsd: number;
+  /** Worst-case holds whose call has settled to an actual. Not spend. */
+  settledReservationUsd: number;
+  /** What the spend ceilings count: reservation rows plus commitments without one. */
+  countedAgainstCeilingUsd: number;
+}
+
+const CEILING_COUNTED_STATES = new Set(['outstanding', 'settled', 'uncertain']);
+
+/** Matches FINITE_NONNEG_COST in spend-query.ts. Other amounts stay out of every sum. */
+function ceilingAmount(amount: number | null): number | null {
+  return amount !== null && Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
 /** Call sequences are reused by every execution, so the pair is the identity. */
@@ -125,6 +151,8 @@ export function buildCoreReport(input: {
   let uncertain = 0;
   let settledEstimated = 0;
   let providerTokens: number | null = null;
+  let settledReservation = 0;
+  let countedAgainstCeiling = 0;
   const reservedCalls = new Set<string>();
   const executionsWithReservation = new Set<string>();
   for (const row of input.usage) {
@@ -142,6 +170,21 @@ export function buildCoreReport(input: {
       missingDataCount += 1;
     }
     const amount = row.costAmount;
+    const ceiling = ceilingAmount(amount);
+    if (row.kind === 'reservation' && ceiling !== null) {
+      countedAgainstCeiling += ceiling;
+      if (row.commitmentState === 'settled') settledReservation += ceiling;
+    } else if (
+      row.kind === 'ai_cost_commitment' &&
+      ceiling !== null &&
+      CEILING_COUNTED_STATES.has(row.commitmentState ?? '') &&
+      !(
+        typeof row.callSequence === 'number' &&
+        reservedCalls.has(reservationKey(row.executionId, row.callSequence))
+      )
+    ) {
+      countedAgainstCeiling += ceiling;
+    }
     if (row.kind === 'reservation' && amount !== null) {
       if (row.commitmentState === 'outstanding') outstanding += amount;
       else if (row.commitmentState === 'uncertain') uncertain += amount;
@@ -212,6 +255,13 @@ export function buildCoreReport(input: {
     estimatedUsd: sawEstimated ? estimatedUsd : null,
     providerReportedUsd: sawProviderReported ? providerReportedUsd : null,
     commitments: { outstanding, uncertain, settledEstimated },
+    spend: {
+      actualUsd: (sawCalculated ? calculated : 0) + (sawEstimated ? estimatedUsd : 0),
+      outstandingUsd: outstanding,
+      uncertainUsd: uncertain,
+      settledReservationUsd: settledReservation,
+      countedAgainstCeilingUsd: countedAgainstCeiling,
+    },
     costPerVerifiedSuccess: sawCalculated && verified > 0 ? calculated / verified : null,
     elapsedMs,
     measurementClasses,

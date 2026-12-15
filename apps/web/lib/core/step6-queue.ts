@@ -70,6 +70,25 @@ export async function insertStep6Task(
     now: Date;
   },
 ): Promise<void> {
+  await insertStep6Prompt(db, {
+    organizationId: input.organizationId,
+    requestId: input.requestId,
+    prompt: step6ConversationPrompt(input.objective, input.priorAnswer),
+    now: input.now,
+  });
+}
+
+/**
+ * Same queue row with an already assembled objective (the ask turn).
+ * Accepts a transaction so the row commits with its request and execution.
+ */
+export async function insertStep6Prompt(
+  db: Pick<DbClient, '$executeRawUnsafe'>,
+  input: { organizationId: string; requestId: string; prompt: string; now: Date },
+): Promise<void> {
+  if (input.prompt.length > STEP6_OBJECTIVE_CAP) {
+    throw new Error('step6 objective too long');
+  }
   const id = `q6_${input.requestId}`;
   assertIdentity(id, input.organizationId, input.requestId);
   await db.$executeRawUnsafe(
@@ -87,7 +106,7 @@ export async function insertStep6Task(
     STEP6_CONVERSATION_CAPABILITY,
     GPT_62_SOL_PRICING.provider,
     GPT_62_SOL_PRICING.model,
-    JSON.stringify([turn(step6ConversationPrompt(input.objective, input.priorAnswer))]),
+    JSON.stringify([turn(input.prompt)]),
     input.now.toISOString(),
   );
 }

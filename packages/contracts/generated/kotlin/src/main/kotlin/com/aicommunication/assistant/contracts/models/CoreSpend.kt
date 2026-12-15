@@ -23,22 +23,29 @@ import java.io.Serializable
 /**
  * 
  *
- * @param committed 
- * @param calculated 
+ * @param committed Amount the spend ceilings count, including settled worst-case reservations.
+ * @param calculated Settled actual usage cost.
  * @param measurementClass 
+ * @param countedAgainstCeiling Same as committed. Never add it to calculated.
  */
 
 
 data class CoreSpend (
 
+    /* Amount the spend ceilings count, including settled worst-case reservations. */
     @Json(name = "committed")
     val committed: java.math.BigDecimal,
 
+    /* Settled actual usage cost. */
     @Json(name = "calculated")
     val calculated: java.math.BigDecimal,
 
     @Json(name = "measurementClass")
-    val measurementClass: kotlin.String
+    val measurementClass: kotlin.String,
+
+    /* Same as committed. Never add it to calculated. */
+    @Json(name = "countedAgainstCeiling")
+    val countedAgainstCeiling: java.math.BigDecimal? = null
 
 ) : Serializable {
     companion object {

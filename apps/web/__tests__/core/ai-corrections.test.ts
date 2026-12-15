@@ -7,7 +7,12 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
 import { setCoreIndexForTests } from '@/lib/core/core-db';
-import { confirmTurn, performTurn, type TurnPresentation } from '@/lib/core/turn-service';
+import {
+  confirmTurn,
+  CoreRequestFinishedError,
+  performTurn,
+  type TurnPresentation,
+} from '@/lib/core/turn-service';
 import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { buildCoreReport } from '@/lib/core/rules';
 import { SYNTHETIC_AI_BROWSE_CAPABILITY } from '@/lib/core/rules';
@@ -743,18 +748,23 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
       { db: db.prisma, sessionFor: () => second.open() },
     );
     expect('conflict' in confirmed).toBe(false);
-    const late = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'interleave-late-cancel',
-        kind: 'cancel',
-        parentRequestId: live.requestId,
-      },
-      { db: db.prisma },
-    );
+    // A cancel that arrives after the run completed is refused, not recorded (G4 follow-up 1).
+    await expect(
+      performTurn(
+        {
+          ...owner,
+          idempotencyKey: 'interleave-late-cancel',
+          kind: 'cancel',
+          parentRequestId: live.requestId,
+        },
+        { db: db.prisma },
+      ),
+    ).rejects.toBeInstanceOf(CoreRequestFinishedError);
     const stored = await rows(live.requestId);
     expect(stored.request?.status).toBe('completed');
-    expect(late.requestId).not.toBe('');
+    expect(
+      await db.prisma.coreRequest.count({ where: { idempotencyKey: 'interleave-late-cancel' } }),
+    ).toBe(0);
   });
 
   it('reports unknown external action when verification is missing after the click', async () => {

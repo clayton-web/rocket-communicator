@@ -22,7 +22,7 @@ import com.squareup.moshi.JsonClass
 /**
  * 
  *
- * Values: run,report,cancel
+ * Values: run,report,cancel,ask
  */
 
 @JsonClass(generateAdapter = false)
@@ -35,7 +35,10 @@ enum class CoreTurnKind(val value: kotlin.String) {
     report("report"),
 
     @Json(name = "cancel")
-    cancel("cancel");
+    cancel("cancel"),
+
+    @Json(name = "ask")
+    ask("ask");
 
     /**
      * Override [toString()] to avoid using the enum variable name as the value, and instead use

@@ -163,6 +163,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.4,
         calculated: 0.01,
+        countedAgainstCeiling: 0.4,
         measurementClass: 'calculated',
       });
     } finally {
@@ -214,6 +215,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.2,
         calculated: 0.05,
+        countedAgainstCeiling: 0.2,
         measurementClass: 'estimated',
       });
       const zeroCharge = await opened(db, org, 'telemetry-zero-charge');
@@ -559,6 +561,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.3,
         calculated: 0.04,
+        countedAgainstCeiling: 0.3,
         measurementClass: 'calculated',
       });
 
@@ -604,6 +607,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, other.executionId)).toEqual({
         committed: 0.3,
         calculated: 0.05,
+        countedAgainstCeiling: 0.3,
         measurementClass: 'calculated',
       });
     } finally {

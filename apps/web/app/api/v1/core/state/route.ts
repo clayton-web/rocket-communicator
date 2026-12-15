@@ -1,9 +1,13 @@
 import { getDb } from '@/lib/db/server';
 import { jsonErrorResponse } from '@/lib/auth/http';
-import { coreErrorResponse, requireCoreOwner } from '@/lib/core/http';
+import { coreErrorResponse, requireCoreOwner, withCoreRouteLog } from '@/lib/core/http';
 import { readCoreState } from '@/lib/core/turn-service';
 
 export async function GET(request: Request) {
+  return withCoreRouteLog('core.state', request, () => readState(request));
+}
+
+async function readState(request: Request): Promise<Response> {
   const owner = await requireCoreOwner();
   if (owner instanceof Response) {
     return owner;

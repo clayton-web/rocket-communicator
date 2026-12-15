@@ -84,6 +84,8 @@ paths:
     $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1turns'
   /api/v1/core/state:
     $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1state'
+  /api/v1/core/conversation:
+    $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1conversation'
   /api/v1/core/confirm:
     $ref: './paths/core.yaml#/paths/~1api~1v1~1core~1confirm'
   /api/v1/core/reject:
@@ -204,6 +206,8 @@ components:
       $ref: './components/schemas/core.yaml#/components/schemas/CoreTurnResponse'
     CoreStateResponse:
       $ref: './components/schemas/core.yaml#/components/schemas/CoreStateResponse'
+    CoreConversationPage:
+      $ref: './components/schemas/core.yaml#/components/schemas/CoreConversationPage'
     AuthenticatedRole:
       $ref: './components/schemas/session.yaml#/components/schemas/AuthenticatedRole'
     Recipient:

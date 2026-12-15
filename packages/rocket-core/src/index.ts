@@ -308,6 +308,7 @@ export {
 export {
   buildCoreReport,
   type CoreReport,
+  type CoreReportSpend,
   type MeasurementClass,
   type ReportExecutionRow,
   type ReportUsageRow,

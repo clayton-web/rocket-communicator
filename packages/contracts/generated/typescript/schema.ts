@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/core/conversation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one conversation thread for the signed-in owner, newest first */
+        get: operations["getCoreConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/core/confirm": {
         parameters: {
             query?: never;
@@ -1484,6 +1501,8 @@ export interface components {
             capabilityId?: string;
             /** @description Derived objective text. Not stored raw; the server keeps a digest. */
             objective?: string;
+            /** @description Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent. */
+            message?: string;
         };
         CoreTurnResponse: {
             requestId: string;
@@ -1503,6 +1522,10 @@ export interface components {
             pendingApproval?: components["schemas"]["CorePendingApproval"];
             spend?: components["schemas"]["CoreSpend"];
             visibility?: components["schemas"]["CoreRunVisibility"];
+            /** @description Worker answer text, once recorded (step6.readonly and ask turns). */
+            answer?: string;
+            /** @description Ask turns only. The parent after cancelled turns were passed over. */
+            parentRequestId?: string | null;
         };
         CoreStateResponse: {
             requestId: string;
@@ -1514,6 +1537,12 @@ export interface components {
             pendingApproval?: components["schemas"]["CorePendingApproval"];
             spend?: components["schemas"]["CoreSpend"];
             visibility?: components["schemas"]["CoreRunVisibility"];
+        };
+        CoreConversationPage: {
+            /** @description Newest first. */
+            items: components["schemas"]["CoreConversationItem"][];
+            /** @description Pass back as cursor for older turns. Null at the start of the thread. */
+            nextCursor: string | null;
         };
         /**
          * @description The only authenticated application role in version one (D048).
@@ -2725,7 +2754,7 @@ export interface components {
             taskSuggestions: components["schemas"]["TaskSuggestion"][];
         };
         /** @enum {string} */
-        CoreTurnKind: "run" | "report" | "cancel";
+        CoreTurnKind: "run" | "report" | "cancel" | "ask";
         /** @description Bound S2 action fields the owner phone recomputes before signing. No body bytes. */
         CoreS2ActionCopy: {
             actionId: string;
@@ -2750,8 +2779,12 @@ export interface components {
             s2?: components["schemas"]["CoreS2ActionCopy"];
         };
         CoreSpend: {
+            /** @description Amount the spend ceilings count, including settled worst-case reservations. */
             committed: number;
+            /** @description Settled actual usage cost. */
             calculated: number;
+            /** @description Same as committed. Never add it to calculated. */
+            countedAgainstCeiling?: number;
             measurementClass: string;
         };
         CoreRunVisibility: {
@@ -2760,6 +2793,20 @@ export interface components {
             /** @enum {string} */
             externalAction: "unknown" | "none_recorded" | "recorded";
             detail?: string | null;
+        };
+        CoreConversationItem: {
+            requestId: string;
+            parentRequestId?: string | null;
+            createdAt: string;
+            status: string;
+            /** @enum {string} */
+            kind: "ask" | "objective" | "cancel" | "other";
+            workflowId: string;
+            /** @description The owner's message while its queued turn is retained, checked against the stored digest. */
+            message?: string | null;
+            answer?: string | null;
+            outcomeKind?: string | null;
+            errorClass?: string | null;
         };
         /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
@@ -3119,6 +3166,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -3142,6 +3190,36 @@ export interface operations {
                     "application/json": components["schemas"]["CoreStateResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getCoreConversation: {
+        parameters: {
+            query: {
+                /** @description The newest turn of the thread to render. */
+                requestId: string;
+                /** @description nextCursor from the previous page. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the thread */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreConversationPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

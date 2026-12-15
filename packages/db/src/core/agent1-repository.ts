@@ -785,7 +785,9 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
     : sawEstimatedActual || committed > 0
       ? 'estimated'
       : 'unavailable';
-  return { committed, calculated, measurementClass };
+  // `committed` already uses the ceiling rule (reservation rows plus unlinked commitments).
+  // The explicit name keeps clients from adding settled reservations to spend.
+  return { committed, calculated, countedAgainstCeiling: committed, measurementClass };
 }
 
 /** Cancel closes the request, a still-open execution, and a pending approval together. */
