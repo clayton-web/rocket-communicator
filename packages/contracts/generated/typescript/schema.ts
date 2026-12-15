@@ -2808,6 +2808,8 @@ export interface components {
             /** @description The owner's message while its queued turn is retained, checked against the stored digest. */
             message?: string | null;
             answer?: string | null;
+            /** @description False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text. */
+            textRetained: boolean;
             outcomeKind?: string | null;
             errorClass?: string | null;
         };

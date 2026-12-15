@@ -313,3 +313,10 @@ export {
   type ReportExecutionRow,
   type ReportUsageRow,
 } from './report.js';
+
+export {
+  CONVERSATION_ACTIVE_STATUSES,
+  CONVERSATION_RETENTION_DAYS,
+  conversationRetentionCutoff,
+  conversationTextRetained,
+} from './retention.js';

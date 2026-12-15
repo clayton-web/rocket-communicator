@@ -32,6 +32,7 @@ import {
   isAskDescription,
   readConversation,
   recentConversationTurns,
+  requestTextRetained,
   resolveFollowUpParent,
   type ChainPorts,
   type ConversationPage,
@@ -194,8 +195,10 @@ async function present(
       : null,
     consequentialExecuted: approval?.decision === 'approved',
   });
+  // Past the 90-day retention period (and not on hold) the answer is not shown.
   const answer =
-    request.workflowId === STEP6_CONVERSATION_CAPABILITY
+    request.workflowId === STEP6_CONVERSATION_CAPABILITY &&
+    (await requestTextRetained(db, organizationId, request))
       ? await latestStep6Answer(db, organizationId, requestId)
       : null;
   const base = {
@@ -505,7 +508,10 @@ export async function performTurn(
     let prior: string | null = null;
     if (command.parentRequestId) {
       const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-      if (parent.workflowId === STEP6_CONVERSATION_CAPABILITY) {
+      if (
+        parent.workflowId === STEP6_CONVERSATION_CAPABILITY &&
+        (await requestTextRetained(db, command.organizationId, parent))
+      ) {
         prior = await latestStep6Answer(db, command.organizationId, parent.id);
       }
     }

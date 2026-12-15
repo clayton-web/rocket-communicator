@@ -28,6 +28,7 @@ import java.io.Serializable
  * @param status 
  * @param kind 
  * @param workflowId 
+ * @param textRetained False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text.
  * @param parentRequestId 
  * @param message The owner's message while its queued turn is retained, checked against the stored digest.
  * @param answer 
@@ -52,6 +53,10 @@ data class CoreConversationItem (
 
     @Json(name = "workflowId")
     val workflowId: kotlin.String,
+
+    /* False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text. */
+    @Json(name = "textRetained")
+    val textRetained: kotlin.Boolean,
 
     @Json(name = "parentRequestId")
     val parentRequestId: kotlin.String? = null,

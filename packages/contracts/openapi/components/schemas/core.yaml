@@ -186,7 +186,7 @@ components:
           type: string
     CoreConversationItem:
       type: object
-      required: [requestId, createdAt, status, kind, workflowId]
+      required: [requestId, createdAt, status, kind, workflowId, textRetained]
       properties:
         requestId:
           type: string
@@ -206,6 +206,9 @@ components:
           description: The owner's message while its queued turn is retained, checked against the stored digest.
         answer:
           type: [string, 'null']
+        textRetained:
+          type: boolean
+          description: False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text.
         outcomeKind:
           type: [string, 'null']
         errorClass:

@@ -1,5 +1,5 @@
 import type { DbClient } from '@aicaa/db';
-import { GPT_62_SOL_PRICING } from '@aicaa/rocket-core';
+import { conversationTextRetained, GPT_62_SOL_PRICING } from '@aicaa/rocket-core';
 
 import { sha256Hex } from './digest';
 import { STEP6_CONVERSATION_CAPABILITY, STEP6_OBJECTIVE_CAP } from './step6-queue';
@@ -261,7 +261,39 @@ async function latestAnswers(
   return answers;
 }
 
-/** Recent answered turns of the same conversation, newest first, for context only. */
+/** Requests in the organization whose raw conversation text is on hold. */
+async function heldRequestIds(
+  db: DbClient,
+  organizationId: string,
+  requestIds: readonly string[],
+): Promise<Set<string>> {
+  if (requestIds.length === 0) return new Set();
+  const rows = await db.coreRetentionHold.findMany({
+    where: { organizationId, requestId: { in: [...requestIds] }, releasedAt: null },
+    select: { requestId: true },
+  });
+  return new Set(rows.map((row) => row.requestId));
+}
+
+/**
+ * Whether one request's raw conversation text may be read or reused now
+ * (provisional 90-day retention; active and held requests keep it).
+ */
+export async function requestTextRetained(
+  db: DbClient,
+  organizationId: string,
+  request: { id: string; status: string; createdAt: Date },
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (conversationTextRetained(request, false, now)) return true;
+  const held = await heldRequestIds(db, organizationId, [request.id]);
+  return held.has(request.id);
+}
+
+/**
+ * Recent answered turns of the same conversation, newest first, for context only.
+ * Turns past the retention period are left out.
+ */
 export async function recentConversationTurns(
   db: DbClient,
   ports: ChainPorts,
@@ -269,11 +301,18 @@ export async function recentConversationTurns(
   parentId: string | null,
 ): Promise<ContextTurn[]> {
   const { records } = await walkChain(db, ports, owner, parentId, ASK_ANCESTOR_WALK);
-  const turns = records
-    .filter((record) => {
-      const kind = turnKindOf(record);
-      return (kind === 'ask' || kind === 'objective') && record.status !== 'cancelled';
-    })
+  const now = new Date();
+  const candidates = records.filter((record) => {
+    const kind = turnKindOf(record);
+    return (kind === 'ask' || kind === 'objective') && record.status !== 'cancelled';
+  });
+  const held = await heldRequestIds(
+    db,
+    owner.organizationId,
+    candidates.map((record) => record.id),
+  );
+  const turns = candidates
+    .filter((record) => conversationTextRetained(record, held.has(record.id), now))
     .slice(0, ASK_CONTEXT_TURNS);
   const ids = turns.map((record) => record.id);
   const [prompts, answers] = await Promise.all([
@@ -297,6 +336,8 @@ export interface ConversationItem {
   /** The owner's message while its queued turn is retained; otherwise null. */
   message: string | null;
   answer: string | null;
+  /** False once the turn is past the 90-day retention period and not on hold. */
+  textRetained: boolean;
   outcomeKind: string | null;
   errorClass: string | null;
 }
@@ -327,9 +368,11 @@ export async function readConversation(
   if (!start || start.actorId !== owner.actorId) return null;
   const { records, nextId } = await walkChain(db, ports, owner, startId, limit);
   const ids = records.map((record) => record.id);
-  const [prompts, answers, executions] = await Promise.all([
+  const now = new Date();
+  const [prompts, answers, held, executions] = await Promise.all([
     queuedPrompts(db, owner.organizationId, ids),
     latestAnswers(db, owner.organizationId, ids),
+    heldRequestIds(db, owner.organizationId, ids),
     db.coreExecution.findMany({
       where: { organizationId: owner.organizationId, requestId: { in: ids } },
       orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
@@ -347,6 +390,7 @@ export async function readConversation(
     items: records.map((record) => {
       const kind = turnKindOf(record);
       const execution = latestExecution.get(record.id);
+      const textRetained = conversationTextRetained(record, held.has(record.id), now);
       return {
         requestId: record.id,
         parentRequestId: record.parentId,
@@ -355,10 +399,11 @@ export async function readConversation(
         kind,
         workflowId: record.workflowId,
         message:
-          kind === 'ask' || kind === 'objective'
+          textRetained && (kind === 'ask' || kind === 'objective')
             ? ownerMessageFrom(prompts.get(record.id) ?? null, record.derivedDescription)
             : null,
-        answer: answers.get(record.id) ?? null,
+        answer: textRetained ? (answers.get(record.id) ?? null) : null,
+        textRetained,
         outcomeKind: execution?.outcomeKind ?? null,
         errorClass: execution?.errorClass ?? null,
       };

@@ -9,6 +9,7 @@
 | **status** | **kotlin.String** |  |  |
 | **kind** | [**inline**](#Kind) |  |  |
 | **workflowId** | **kotlin.String** |  |  |
+| **textRetained** | **kotlin.Boolean** | False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text. |  |
 | **parentRequestId** | **kotlin.String** |  |  [optional] |
 | **message** | **kotlin.String** | The owner&#39;s message while its queued turn is retained, checked against the stored digest. |  [optional] |
 | **answer** | **kotlin.String** |  |  [optional] |

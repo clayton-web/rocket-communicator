@@ -453,6 +453,68 @@ describe('ask turn and conversation routes', () => {
     ).toBe(401);
   });
 
+  it('hides raw text past 90 days unless the request is active or held, and leaves it out of context', async () => {
+    const ageDays = async (requestId: string, days: number) => {
+      await db.prisma.coreRequest.update({
+        where: { id: requestId },
+        data: { createdAt: new Date(Date.now() - days * 86_400_000) },
+      });
+    };
+    const a = await ask('ask-ret-a1', 'Expired question');
+    await answer(a.body.requestId, 'Expired answer', '2026-09-01T20:00:00.000Z');
+    await ageDays(a.body.requestId, 91);
+    const h = await ask('ask-ret-h1', 'Held question', a.body.requestId);
+    await answer(h.body.requestId, 'Held answer', '2026-09-02T20:00:00.000Z');
+    await ageDays(h.body.requestId, 91);
+    await dbIndex.placeConversationHold(db.prisma, {
+      organizationId: owner.organizationId,
+      requestId: h.body.requestId,
+      reason: 'professional',
+      placedBy: owner.ownerId,
+      now: new Date(),
+    });
+    const c = await ask('ask-ret-c1', 'New question', h.body.requestId);
+    const prompt = await queuedPrompt(c.body.requestId);
+    expect(prompt).toContain('Held question');
+    expect(prompt).not.toContain('Expired question');
+    expect(prompt).not.toContain('Expired answer');
+
+    const page = await (
+      await conversation(get(`/api/v1/core/conversation?requestId=${c.body.requestId}`))
+    ).json();
+    expect(page.items.map((item: { textRetained: boolean }) => item.textRetained)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(page.items[1]).toMatchObject({ message: 'Held question', answer: 'Held answer' });
+    expect(page.items[2]).toMatchObject({
+      requestId: a.body.requestId,
+      status: 'completed',
+      message: null,
+      answer: null,
+    });
+    expect(JSON.stringify(page)).not.toContain('Expired');
+
+    const expiredState = await (
+      await state(get(`/api/v1/core/state?requestId=${a.body.requestId}`))
+    ).json();
+    expect(expiredState.status).toBe('completed');
+    expect(JSON.stringify(expiredState)).not.toContain('Expired answer');
+
+    // An active request keeps its text regardless of age.
+    const d = await ask('ask-ret-d1', 'Still running');
+    await ageDays(d.body.requestId, 200);
+    const active = await (
+      await conversation(get(`/api/v1/core/conversation?requestId=${d.body.requestId}`))
+    ).json();
+    expect(active.items[0]).toMatchObject({
+      status: 'running',
+      textRetained: true,
+      message: 'Still running',
+    });
+  });
+
   it('reports settled reservations apart from spend and matches the ceiling query', async () => {
     const a = await ask('ask-spend-a1', 'What did that cost?');
     const execution = await db.prisma.coreExecution.findFirstOrThrow({
