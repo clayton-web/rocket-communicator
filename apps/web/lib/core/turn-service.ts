@@ -489,7 +489,7 @@ export async function performTurn(
       chainPorts,
       command.organizationId,
       command.parentRequestId,
-      command.kind === 'ask' ? command.actorId : undefined,
+      command.actorId,
     );
     if (!resolved.found) {
       if (command.kind === 'ask') throw new CoreParentNotFoundError();
@@ -508,6 +508,8 @@ export async function performTurn(
     let prior: string | null = null;
     if (command.parentRequestId) {
       const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
+      // Another user's request in the same organization is not found (review F5).
+      if (parent.actorId !== command.actorId) throw new CoreRequestNotFoundError();
       if (
         parent.workflowId === STEP6_CONVERSATION_CAPABILITY &&
         (await requestTextRetained(db, command.organizationId, parent))
@@ -863,13 +865,15 @@ async function refuseCancelOfFinishedRequest(
     select: { id: true },
   });
   if (replay) return;
-  let target: { status: string } | null = null;
+  let target: { status: string; actorId: string } | null = null;
   try {
     target = await runtime.getCoreRequest(db, command.organizationId, command.parentRequestId);
   } catch (error) {
     if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') throw error;
   }
-  if (target && FINISHED_FOR_CANCEL.has(target.status)) {
+  // Only the requesting user's own finished request is refused, so the 409 never
+  // reveals the status of another user's request (review F5).
+  if (target && target.actorId === command.actorId && FINISHED_FOR_CANCEL.has(target.status)) {
     throw new CoreRequestFinishedError(target.status);
   }
 }
@@ -1011,16 +1015,22 @@ export async function readConversationPage(
   return readConversation(db, runtime as unknown as ChainPorts, owner, input);
 }
 
+/**
+ * State of one of the caller's own requests. A request of another user in the
+ * same organization gets the same 404 as a missing one (review F5).
+ */
 export async function readCoreState(
   db: DbClient,
-  organizationId: string,
+  owner: { organizationId: string; actorId: string },
   requestId: string,
 ): Promise<TurnPresentation> {
   if (!isCoreEnabled()) {
     throw new CoreDisabledError();
   }
+  const { organizationId } = owner;
   const { getCoreRequest } = await coreRuntime();
   const request = await getCoreRequest(db, organizationId, requestId);
+  if (request.actorId !== owner.actorId) throw new CoreRequestNotFoundError();
   let result: TurnPresentation['result'] = null;
   if (request.workflowId === 'report') {
     const match = /from (.+); to (.+)$/.exec(request.derivedDescription);
@@ -1036,6 +1046,14 @@ export async function readCoreState(
     }
   }
   return present(db, organizationId, requestId, false, result);
+}
+
+/** Same message and code as the persistence NOT_FOUND for a missing request. */
+export class CoreRequestNotFoundError extends Error {
+  constructor() {
+    super('Core request was not found in this organization.');
+    this.name = 'CoreRequestNotFoundError';
+  }
 }
 
 export class CoreDisabledError extends Error {

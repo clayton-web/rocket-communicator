@@ -17,6 +17,7 @@ import {
   CoreDisabledError,
   CoreParentNotFoundError,
   CoreRequestFinishedError,
+  CoreRequestNotFoundError,
 } from './turn-service';
 
 /** Cancel on a finished request. Android rc3 shows this message as the status line. */
@@ -53,6 +54,9 @@ export async function coreErrorResponse(error: unknown): Promise<Response> {
   }
   if (error instanceof CoreRequestFinishedError) {
     return jsonErrorResponse('ALREADY_TERMINAL', alreadyTerminalMessage(error.targetStatus), 409);
+  }
+  if (error instanceof CoreRequestNotFoundError) {
+    return jsonErrorResponse('NOT_FOUND', error.message, 404);
   }
   if (error instanceof CoreParentNotFoundError) {
     return jsonErrorResponse('NOT_FOUND', 'Parent request was not found.', 404);

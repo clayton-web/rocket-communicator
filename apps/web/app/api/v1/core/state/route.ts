@@ -18,7 +18,7 @@ async function readState(request: Request): Promise<Response> {
   }
   try {
     const db = await getDb();
-    const result = await readCoreState(db, owner.organizationId, requestId);
+    const result = await readCoreState(db, owner, requestId);
     return Response.json(result);
   } catch (error) {
     return coreErrorResponse(error);

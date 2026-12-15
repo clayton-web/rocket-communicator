@@ -407,6 +407,76 @@ describe('ask turn and conversation routes', () => {
     expect(JSON.stringify(await anonymous.json())).not.toContain('Private');
   });
 
+  it('scopes the state read and follow-up parents to the signed-in user (review F5)', async () => {
+    const a = await ask('ask-actor-a1', 'Private question');
+    await answer(a.body.requestId, 'Private answer', '2026-12-15T20:00:00.000Z');
+    const path = `/api/v1/core/state?requestId=${a.body.requestId}`;
+    // The owner (Android rc3's single actor) reads it as before.
+    const own = await state(get(path));
+    expect(own.status).toBe(200);
+    expect((await own.json()).answer).toBe('Private answer');
+
+    vi.mocked(requireOwnerSession).mockResolvedValue({ ...owner, ownerId: 'owner-2' });
+    const missing = await state(get('/api/v1/core/state?requestId=cr_does_not_exist'));
+    const missingBody = await missing.json();
+    const other = await state(get(path));
+    expect(other.status).toBe(404);
+    expect(missing.status).toBe(404);
+    const otherBody = await other.json();
+    // Same code, message and shape as a missing request (only per-call ids differ).
+    expect(otherBody.error.code).toBe('NOT_FOUND');
+    expect(otherBody.error.message).toBe(missingBody.error.message);
+    expect(Object.keys(otherBody.error).sort()).toEqual(Object.keys(missingBody.error).sort());
+    expect(Object.keys(otherBody).sort()).toEqual(Object.keys(missingBody).sort());
+    expect(JSON.stringify(otherBody)).not.toContain('Private');
+
+    // A step6 run cannot take another user's request as its parent.
+    const otherActor = { organizationId: owner.organizationId, actorId: 'owner-2' };
+    const run = (key: string, parentRequestId: string) =>
+      performTurn(
+        {
+          ...otherActor,
+          idempotencyKey: key,
+          kind: 'run',
+          capabilityId: 'step6.readonly',
+          objective: 'Continue',
+          parentRequestId,
+          targetUrl: 'http://127.0.0.1:9/synthetic',
+        },
+        { db: db.prisma },
+      );
+    await expect(run('run-actor-borrow', a.body.requestId)).rejects.toThrow(
+      'Core request was not found in this organization.',
+    );
+    await expect(run('run-actor-missing', 'cr_does_not_exist')).rejects.toThrow(
+      'Core request was not found in this organization.',
+    );
+    // An ask cannot either (unchanged).
+    expect((await ask('ask-actor-borrow', 'Use theirs', a.body.requestId)).response.status).toBe(
+      404,
+    );
+    // Cancel never answers ALREADY_TERMINAL for another user's request.
+    const cancel = await turn(
+      post({
+        idempotencyKey: 'cancel-actor-b1',
+        kind: 'cancel',
+        parentRequestId: a.body.requestId,
+      }),
+    );
+    expect(cancel.status).not.toBe(409);
+    expect(JSON.stringify(await cancel.json())).not.toContain('ALREADY_TERMINAL');
+    const after = await db.prisma.coreRequest.findFirstOrThrow({ where: { id: a.body.requestId } });
+    expect(after.status).toBe('completed');
+    expect(
+      await db.prisma.coreRequest.count({
+        where: { actorId: 'owner-2', workflowId: 'step6.readonly' },
+      }),
+    ).toBe(0);
+
+    vi.mocked(requireOwnerSession).mockResolvedValue(owner);
+    expect((await state(get(path))).status).toBe(200);
+  });
+
   it('reads the conversation newest first, paginated, and only for the owner', async () => {
     const a = await ask('ask-conv-a1', 'First question');
     await answer(a.body.requestId, 'First answer', '2026-12-15T20:00:00.000Z');
