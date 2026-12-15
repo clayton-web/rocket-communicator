@@ -265,6 +265,27 @@ describe('conversation retention purge', () => {
     }
   });
 
+  it('redacts an answer that only imitates the marker prefix', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-imitation';
+      const id = await turn(db, org, 'imitation', { ageDays: 100, status: 'completed' });
+      await db.prisma.coreAuditEvent.update({
+        where: { id: `ca_answer_${id}` },
+        data: { note: '[redacted: conversation retention] but the real answer follows' },
+      });
+      const run = await purgeExpiredConversationText(db.prisma, {
+        organizationId: org,
+        ranBy: 'operator',
+        now: NOW,
+      });
+      expect(run.answersRedacted).toBe(1);
+      expect((await rawText(db, id)).answer).toBe(redactedAnswerNote(run.auditEventId));
+    } finally {
+      await db.close();
+    }
+  });
+
   it('refuses a purge without an actor or with a future time', async () => {
     const db = await createTestDatabase();
     try {

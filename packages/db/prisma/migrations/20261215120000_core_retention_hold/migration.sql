@@ -204,7 +204,7 @@ BEGIN
         JOIN core_purge_expired AS e ON e."id" = a."request_id"
         WHERE a."organization_id" = p_organization_id
           AND a."action" = 'step6_answer'
-          AND a."note" NOT LIKE '[redacted: conversation retention%'
+          AND a."note" !~ '^\[redacted: conversation retention ca_purge_[0-9a-f]{32}\]$'
         ORDER BY a."id"
         LIMIT v_limit
         FOR UPDATE OF a
