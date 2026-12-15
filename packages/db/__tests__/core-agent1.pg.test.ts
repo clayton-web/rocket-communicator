@@ -430,10 +430,151 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
     ).toBe(true);
     const grants = await db.$queryRawUnsafe<Array<{ role: string; can: boolean }>>(
       `SELECT r.rolname AS role,
-              has_function_privilege(r.rolname, '"core_purge_expired_conversation_text"(varchar, varchar, timestamptz, integer)', 'EXECUTE') AS can
+              has_function_privilege(r.rolname, '"core_purge_expired_conversation_text"(varchar, varchar, integer)', 'EXECUTE') AS can
        FROM pg_roles AS r WHERE r.rolname IN ('rocket_runner')`,
     );
     for (const grant of grants) expect(grant).toEqual({ role: grant.role, can: false });
+  });
+
+  it('serializes a hold and a purge in the same organization (review F2)', async () => {
+    const db = client();
+    const holder = client();
+    const watcher = client();
+    const stamp = `serialize-${Date.now()}`;
+    const org = `org-${stamp}`;
+    const make = async (key: string) => {
+      const request = await createCoreRequest(db, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'step6.readonly v1; ask 00; chars 1',
+        workflowId: 'step6.readonly',
+        workflowVersion: '1',
+        idempotencyKey: `${stamp}-${key}`,
+      });
+      const id = request.record.id;
+      await db.$executeRawUnsafe(
+        `UPDATE "core_request" SET "status" = 'completed', "created_at" = now() - interval '100 days' WHERE "id" = $1`,
+        id,
+      );
+      await db.coreAuditEvent.create({
+        data: {
+          id: `ca_answer_${id}`,
+          organizationId: org,
+          actorKind: 'system',
+          action: 'step6_answer',
+          outcome: 'recorded',
+          requestId: id,
+          note: 'answer',
+        },
+      });
+      return id;
+    };
+    const waitingOnLock = async (): Promise<boolean> => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const rows = await watcher.$queryRawUnsafe<Array<{ n: number }>>(
+          `SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND (query LIKE '%retention%' OR query LIKE '%purge%')`,
+        );
+        if ((rows[0]?.n ?? 0) > 0) return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
+
+    // 1. A hold is placed but not yet committed when the purge starts: the purge
+    //    waits for it and then sees it, so the held text is kept.
+    const first = await make('hold-first');
+    let releaseHold: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+    let holdPlaced: () => void = () => undefined;
+    const placed = new Promise<void>((resolve) => {
+      holdPlaced = resolve;
+    });
+    const holdTx = holder.$transaction(
+      async (tx) => {
+        await tx.$queryRawUnsafe(
+          "SELECT core_place_retention_hold($1, $2, 'legal', 'records-officer')",
+          org,
+          first,
+        );
+        holdPlaced();
+        await gate;
+      },
+      { timeout: 30_000, maxWait: 10_000 },
+    );
+    await placed;
+    let purgeDone = false;
+    const purge = purgeExpiredConversationText(db, { organizationId: org, ranBy: 'operator' }).then(
+      (result) => {
+        purgeDone = true;
+        return result;
+      },
+    );
+    expect(await waitingOnLock()).toBe(true);
+    expect(purgeDone).toBe(false);
+    releaseHold();
+    await holdTx;
+    const run = await purge;
+    expect(run).toMatchObject({ queueRowsRedacted: 0, answersRedacted: 0 });
+    const kept = await db.coreAuditEvent.findFirstOrThrow({
+      where: { requestId: first, action: 'step6_answer' },
+    });
+    expect(kept.note).toBe('answer');
+
+    // 2. A purge holds the lock when a hold is requested: the hold waits, and
+    //    its server time is after the run, so the run still verifies.
+    const second = await make('purge-first');
+    let releasePurge: () => void = () => undefined;
+    const purgeGate = new Promise<void>((resolve) => {
+      releasePurge = resolve;
+    });
+    let purged: () => void = () => undefined;
+    const purgeRan = new Promise<void>((resolve) => {
+      purged = resolve;
+    });
+    let runId = '';
+    const purgeTx = holder.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRawUnsafe<Array<{ audit_event_id: string }>>(
+          "SELECT * FROM core_purge_expired_conversation_text($1, 'operator', 500)",
+          org,
+        );
+        runId = rows[0]?.audit_event_id ?? '';
+        purged();
+        await purgeGate;
+      },
+      { timeout: 30_000, maxWait: 10_000 },
+    );
+    await purgeRan;
+    let holdDone = false;
+    const hold = placeConversationHold(db, {
+      organizationId: org,
+      requestId: second,
+      reason: 'legal',
+      placedBy: 'records-officer',
+    }).then((result) => {
+      holdDone = true;
+      return result;
+    });
+    expect(await waitingOnLock()).toBe(true);
+    expect(holdDone).toBe(false);
+    releasePurge();
+    await purgeTx;
+    await hold;
+    const event = await db.coreAuditEvent.findUniqueOrThrow({ where: { id: runId } });
+    const holdRow = await db.coreRetentionHold.findUniqueOrThrow({
+      where: { organizationId_requestId: { organizationId: org, requestId: second } },
+    });
+    expect(holdRow.placedAt.getTime()).toBeGreaterThanOrEqual(event.recordedAt.getTime());
+    expect(await verifyConversationPurge(db, { organizationId: org, auditEventId: runId })).toEqual(
+      {
+        ok: true,
+        problems: [],
+        requestIds: [second],
+      },
+    );
   });
 
   it('settles one commitment once when two settlements race', async () => {

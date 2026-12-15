@@ -102,12 +102,17 @@ export interface ConversationPurgeResult {
   queueRowsRedacted: number;
   answersRedacted: number;
   requestIdsSha256: string;
+  /** Server time of the run; also the event's recorded_at. */
+  ranAt: Date;
   cutoff: Date;
 }
 
 /**
  * Redact raw conversation text of one organization's finished, unheld requests
- * created before the 90-day cutoff. Only execution_task_queue.turns and the
+ * created before the 90-day cutoff. The run time and cutoff come from the
+ * database server clock; no caller time is accepted, so a run cannot be
+ * backdated (PR #77 review F3). The run takes the organization's retention lock,
+ * so it is serialized with hold placement and release (F2). Only execution_task_queue.turns and the
  * step6_answer note change; no row is deleted. Rows a worker still owns are
  * skipped. Each run, including one that redacts nothing, writes one
  * 'conversation_text_purged' audit event with the actor, cutoff, counts and a
@@ -116,22 +121,22 @@ export interface ConversationPurgeResult {
  */
 export async function purgeExpiredConversationText(
   db: DbClient,
-  input: { organizationId: string; ranBy: string; now?: Date; limit?: number },
+  input: { organizationId: string; ranBy: string; limit?: number },
 ): Promise<ConversationPurgeResult> {
   checkActor(input.ranBy);
-  const now = input.now ?? new Date();
   const rows = await db.$queryRawUnsafe<
     Array<{
       audit_event_id: string;
       queue_rows_redacted: number;
       answers_redacted: number;
       request_ids_sha256: string;
+      run_at: Date;
+      cutoff: string;
     }>
   >(
-    'SELECT * FROM "core_purge_expired_conversation_text"($1, $2, $3::timestamptz, $4::integer)',
+    'SELECT * FROM "core_purge_expired_conversation_text"($1, $2, $3::integer)',
     input.organizationId,
     input.ranBy,
-    now.toISOString(),
     input.limit ?? 500,
   );
   const row = rows[0];
@@ -141,7 +146,8 @@ export async function purgeExpiredConversationText(
     queueRowsRedacted: Number(row.queue_rows_redacted),
     answersRedacted: Number(row.answers_redacted),
     requestIdsSha256: row.request_ids_sha256,
-    cutoff: conversationRetentionCutoff(now),
+    ranAt: new Date(row.run_at),
+    cutoff: new Date(row.cutoff),
   };
 }
 
@@ -154,7 +160,8 @@ export function requestIdsSha256(requestIds: Iterable<string>): string {
  * Re-derive a purge run from the rows it marked and compare with its audit
  * event: counts, request-id hash, and for every affected request that it still
  * exists, was finished, was older than the cutoff, and had no hold active at
- * the time of the run.
+ * the server-recorded time of the run. The cutoff must equal the run time minus
+ * the retention period.
  */
 export async function verifyConversationPurge(
   db: DbClient,
@@ -185,7 +192,8 @@ export async function verifyConversationPurge(
   });
   const queue = await db.$queryRawUnsafe<Array<{ task_id: string }>>(
     `SELECT "task_id" FROM "execution_task_queue"
-     WHERE "organization_id" = $1 AND "turns" -> 0 ->> 'retentionPurge' = $2`,
+     WHERE "organization_id" = $1
+       AND "turns" = jsonb_build_array(jsonb_build_object('retentionPurge', $2::text))`,
     input.organizationId,
     event.id,
   );
@@ -199,6 +207,10 @@ export async function verifyConversationPurge(
   if (note.requestIdsSha256 !== requestIdsSha256(ids)) problems.push('request id hash differs');
   const cutoff = new Date(String(note.cutoff));
   if (Number.isNaN(cutoff.getTime())) problems.push('cutoff is not a time');
+  // The cutoff is derived from the server run time, which is the event's recorded_at.
+  else if (cutoff.getTime() !== conversationRetentionCutoff(event.recordedAt).getTime()) {
+    problems.push('cutoff does not match the run time');
+  }
   const requests = await db.coreRequest.findMany({
     where: { organizationId: input.organizationId, id: { in: ids } },
     select: { id: true, status: true, createdAt: true },
@@ -214,7 +226,9 @@ export async function verifyConversationPurge(
     where: {
       organizationId: input.organizationId,
       requestId: { in: ids },
-      placedAt: { lte: event.recordedAt },
+      // Server times, taken under the same lock as the run: a hold placed
+      // after the run (even within the same millisecond) does not count.
+      placedAt: { lt: event.recordedAt },
       OR: [{ releasedAt: null }, { releasedAt: { gt: event.recordedAt } }],
     },
     select: { requestId: true },
