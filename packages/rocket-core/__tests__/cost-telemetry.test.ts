@@ -89,7 +89,7 @@ describe('cost report telemetry', () => {
     expect(JSON.stringify(report)).not.toMatch(/charged|billed/i);
   });
 
-  it('keeps settled reservations out of spend and counts them against the ceiling', () => {
+  it('keeps settled reservations out of spend and counts the settled actual against the ceiling', () => {
     const report = buildCoreReport({
       ...window,
       requests: 2,
@@ -144,8 +144,9 @@ describe('cost report telemetry', () => {
     expect(report.spend.settledReservationUsd).toBeCloseTo(0.042702, 9);
     expect(report.spend.uncertainUsd).toBeCloseTo(0.023828, 9);
     expect(report.spend.outstandingUsd).toBe(0);
-    // Reservation row plus the unlinked uncertain commitment; released and NaN rows stay out.
-    expect(report.spend.countedAgainstCeilingUsd).toBeCloseTo(0.06653, 9);
+    // Settled actual plus the unlinked uncertain commitment; the settled reservation,
+    // released and NaN rows stay out.
+    expect(report.spend.countedAgainstCeilingUsd).toBeCloseTo(0.025294, 9);
     expect(report.spend.actualUsd).toBeLessThan(report.spend.countedAgainstCeilingUsd);
   });
 

@@ -274,6 +274,89 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
     expect(refused).toMatchObject({ outcome: 'refused', reason: 'organization_month' });
   });
 
+  it('counts a settled actual, not its reservation, when two calls race near the month ceiling', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `settled-${Date.now()}`;
+    const org = `org-${stamp}`;
+    const limits = { taskLimitUsd: null, monthLimitUsd: 1 };
+    const make = async (key: string) => {
+      const request = await createCoreRequest(db, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'step6.readonly v1; objective settled',
+        workflowId: 'step6.readonly',
+        workflowVersion: '1',
+        idempotencyKey: `${stamp}-${key}`,
+      });
+      const execution = await createCoreExecution(db, {
+        requestId: request.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'execution-host',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      return { requestId: request.record.id, executionId: execution.id };
+    };
+    const seed = await make('seed');
+    const seeded = await reserveCoreSpend(db, {
+      organizationId: org,
+      requestId: seed.requestId,
+      executionId: seed.executionId,
+      callSequence: 1,
+      callClass: 'planning',
+      reservationUsd: 0.9,
+      pricingVersion: 's1-mock',
+      limits,
+    });
+    expect(seeded.outcome).toBe('reserved');
+    await settleCoreSpend(db, {
+      organizationId: org,
+      executionId: seed.executionId,
+      callSequence: 1,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 1,
+        calculatedUsd: 0.6,
+        pricingVersion: 's1-mock',
+        source: 'provider',
+      },
+    });
+    // 0.6 actual leaves 0.4: one 0.3 call fits, two do not. The 0.9 reservation left none.
+    const a = await make('a');
+    const b = await make('b');
+    const other = client();
+    const [first, second] = await Promise.all([
+      reserveCoreSpend(db, {
+        organizationId: org,
+        requestId: a.requestId,
+        executionId: a.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+        limits,
+      }),
+      reserveCoreSpend(other, {
+        organizationId: org,
+        requestId: b.requestId,
+        executionId: b.executionId,
+        callSequence: 1,
+        callClass: 'planning',
+        reservationUsd: 0.3,
+        pricingVersion: 's1-mock',
+        limits,
+      }),
+    ]);
+    expect([first.outcome, second.outcome].sort()).toEqual(['refused', 'reserved']);
+    const refused = first.outcome === 'refused' ? first : second;
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'organization_month' });
+  });
+
   it('settles one commitment once when two settlements race', async () => {
     await clearCommitments();
     const db = client();

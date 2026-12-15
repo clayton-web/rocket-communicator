@@ -69,7 +69,10 @@ export interface CoreReportSpend {
   uncertainUsd: number;
   /** Worst-case holds whose call has settled to an actual. Not spend. */
   settledReservationUsd: number;
-  /** What the spend ceilings count: reservation rows plus commitments without one. */
+  /**
+   * What the spend ceilings count (durableSpendSql): settled calls at their actual
+   * cost, outstanding and uncertain calls at their reservation, each call once.
+   */
   countedAgainstCeilingUsd: number;
 }
 
@@ -171,17 +174,19 @@ export function buildCoreReport(input: {
     }
     const amount = row.costAmount;
     const ceiling = ceilingAmount(amount);
+    const reservedCall =
+      row.kind === 'ai_cost_commitment' &&
+      typeof row.callSequence === 'number' &&
+      reservedCalls.has(reservationKey(row.executionId, row.callSequence));
     if (row.kind === 'reservation' && ceiling !== null) {
-      countedAgainstCeiling += ceiling;
       if (row.commitmentState === 'settled') settledReservation += ceiling;
+      else countedAgainstCeiling += ceiling;
     } else if (
       row.kind === 'ai_cost_commitment' &&
       ceiling !== null &&
-      CEILING_COUNTED_STATES.has(row.commitmentState ?? '') &&
-      !(
-        typeof row.callSequence === 'number' &&
-        reservedCalls.has(reservationKey(row.executionId, row.callSequence))
-      )
+      (reservedCall
+        ? row.commitmentState === 'settled'
+        : CEILING_COUNTED_STATES.has(row.commitmentState ?? ''))
     ) {
       countedAgainstCeiling += ceiling;
     }

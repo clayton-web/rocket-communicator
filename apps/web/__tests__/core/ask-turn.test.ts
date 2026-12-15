@@ -413,7 +413,7 @@ describe('ask turn and conversation routes', () => {
     const read = await state(get(`/api/v1/core/state?requestId=${a.body.requestId}`));
     const body = await read.json();
     expect(body.spend.calculated).toBeCloseTo(0.001466, 9);
-    expect(body.spend.countedAgainstCeiling).toBeCloseTo(0.042702, 9);
+    expect(body.spend.countedAgainstCeiling).toBeCloseTo(0.001466, 9);
     expect(body.spend.committed).toBeCloseTo(0.042702, 9);
 
     const now = Date.now();
@@ -428,7 +428,7 @@ describe('ask turn and conversation routes', () => {
     const spend = (await report.json()).result.spend;
     expect(spend.actualUsd).toBeCloseTo(0.001466, 9);
     expect(spend.settledReservationUsd).toBeCloseTo(0.042702, 9);
-    expect(spend.countedAgainstCeilingUsd).toBeCloseTo(0.042702, 9);
+    expect(spend.countedAgainstCeilingUsd).toBeCloseTo(0.001466, 9);
     const month = new Date(now);
     const start = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1));
     const end = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1));

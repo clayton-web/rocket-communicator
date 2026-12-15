@@ -175,13 +175,13 @@ components:
       properties:
         committed:
           type: number
-          description: Amount the spend ceilings count, including settled worst-case reservations.
+          description: Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count.
         calculated:
           type: number
           description: Settled actual usage cost.
         countedAgainstCeiling:
           type: number
-          description: Same as committed. Never add it to calculated.
+          description: What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated.
         measurementClass:
           type: string
     CoreConversationItem:
