@@ -231,6 +231,49 @@ describe('spend enforcement counts settled actuals', () => {
     }
   });
 
+  it('keeps provider-reported cost apart from calculated cost and enforces only the calculated actual', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-provider-reported';
+      const a = await opened(db, org, 'provider-a');
+      await reserve(db, org, a, 1, 0.042702);
+      await settleCoreSpend(db.prisma, {
+        organizationId: org,
+        executionId: a.executionId,
+        callSequence: 1,
+        usage: { ...usage(0.001466), providerReportedUsd: 0.0031 },
+      });
+      const counted = await totals(db, org, [a.executionId]);
+      expect(counted.taskUsd).toBeCloseTo(0.001466, 12);
+      const rows = await db.prisma.coreUsageRecord.findMany({ where: { organizationId: org } });
+      expect(rows.find((row) => row.kind === 'provider_reported_cost')).toMatchObject({
+        costAmount: 0.0031,
+        measurementClass: 'provider_reported',
+      });
+      const now = Date.now();
+      const report = buildCoreReport({
+        from: new Date(now - 3_600_000).toISOString(),
+        to: new Date(now + 3_600_000).toISOString(),
+        requests: 1,
+        executions: [],
+        usage: rows.map((row) => ({
+          kind: row.kind,
+          quantity: row.quantity,
+          costAmount: row.costAmount,
+          measurementClass: row.measurementClass as ReportUsageClass,
+          commitmentState: row.commitmentState,
+          callSequence: row.callSequence,
+          executionId: row.executionId,
+        })),
+      });
+      expect(report.providerReportedUsd).toBeCloseTo(0.0031, 12);
+      expect(report.spend.actualUsd).toBeCloseTo(0.001466, 12);
+      expect(report.spend.countedAgainstCeilingUsd).toBeCloseTo(0.001466, 12);
+    } finally {
+      await db.close();
+    }
+  });
+
   it('admits reservations near the month ceiling only while they fit, without changing the ceiling', async () => {
     const db = await createTestDatabase();
     try {
