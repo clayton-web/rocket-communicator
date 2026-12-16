@@ -95,6 +95,8 @@ export interface TurnCommand {
   to?: string;
   /** Owner's free-form message. Required for kind ask. */
   message?: string;
+  /** Attachments named by this ask; associated before a relay job is sent so it can list them. */
+  attachmentIds?: readonly string[];
 }
 
 export interface TurnPresentation {
@@ -961,6 +963,15 @@ async function performAsk(
         ownerAuthenticated: true,
       });
       if (plan.kind === 'relay') {
+        if (command.attachmentIds && command.attachmentIds.length > 0) {
+          const { associateAttachments } = await import('./attachments/service');
+          await associateAttachments(
+            db,
+            { organizationId: command.organizationId, actorId: command.actorId },
+            record.id,
+            command.attachmentIds,
+          );
+        }
         try {
           await startRelayTurn(db, runtime, {
             organizationId: command.organizationId,
@@ -970,6 +981,10 @@ async function performAsk(
             message,
             recent,
             plan,
+            capabilities: (() => {
+              const d = g1?.decision ?? routeTurn(message);
+              return d.route === 'assistant' ? d.capabilities : [];
+            })(),
           });
         } catch (error) {
           if (!isUniqueViolation(error)) throw error;

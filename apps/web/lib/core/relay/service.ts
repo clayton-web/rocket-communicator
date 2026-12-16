@@ -24,7 +24,17 @@ import {
   type RelayJobState,
 } from './callback';
 import { submitRelayJob, type RelayEndpoint, type RelayTransport } from './client';
-import { buildJobPayload, type RelayContextTurn } from './context';
+import { buildJobPayload, type RelayContextTurn, type RelayReturnRef } from './context';
+import { isAttachmentsEnabled } from '../attachments/http';
+import { getAttachmentStorage } from '../attachments/storage';
+import {
+  completeRelayReturn,
+  expireRelayReturns,
+  recordInlineRelayReturn,
+  relayOutboundFiles,
+  reserveRelayReturn,
+} from '../attachments/relay';
+import type { RelayInputRef } from './context';
 import { checkRelayGate, relayLimitsFromEnv } from './guard';
 
 /**
@@ -237,10 +247,51 @@ export async function startRelayTurn(
     message: string;
     recent: readonly ContextTurn[];
     plan: Extract<RelayPlan, { kind: 'relay' }>;
+    /** Capabilities of the route decision, used to decide whether return slots are reserved. */
+    capabilities?: readonly string[];
   },
   nowMs: number = Date.now(),
 ): Promise<boolean> {
   const { plan } = input;
+  const actor = { organizationId: input.organizationId, actorId: input.actorId };
+  // Attachments (ATTACHMENTS_ENABLED, default off): the turn's files go out as signed links,
+  // and photo-edit turns get one upload slot per owner photo for the edited file.
+  let inputs: RelayInputRef[] = [];
+  const returns: RelayReturnRef[] = [];
+  const storage = isAttachmentsEnabled() ? getAttachmentStorage() : null;
+  if (storage) {
+    try {
+      const files = await relayOutboundFiles(db, storage, actor, input.requestId, new Date(nowMs));
+      inputs = files.map((f) => ({
+        attachmentId: f.attachmentId,
+        mime: f.contentType,
+        bytes: f.byteSize,
+        url: f.url,
+      }));
+      if ((input.capabilities ?? []).includes('photo-edit')) {
+        for (const f of files.filter((x) => x.contentType.startsWith('image/'))) {
+          const slot = await reserveRelayReturn(db, storage, actor, {
+            requestId: input.requestId,
+            producer: 'photo-edit:' + plan.bot.id,
+            derivedFromId: f.attachmentId,
+            fileName: 'edited-' + f.fileName.replace(/\.[^.]+$/, '') + '.jpg',
+            now: new Date(nowMs),
+          });
+          returns.push({
+            attachment_id: slot.attachmentId,
+            upload_url: slot.uploadUrl,
+            upload_token: slot.uploadToken,
+            expires_at: slot.expiresAt,
+            derived_from: f.attachmentId,
+          });
+        }
+      }
+    } catch {
+      // Files are best effort: the text job still goes out.
+      inputs = [];
+      returns.length = 0;
+    }
+  }
   const { payload, includedContext } = buildJobPayload({
     jobId: input.requestId,
     attempt: 1,
@@ -248,6 +299,8 @@ export async function startRelayTurn(
     turns: relayTurns(input.recent),
     callbackUrl: plan.callbackUrl,
     instructions: plan.instructions.block,
+    inputs,
+    returns,
   });
   const digest = sha256Hex(JSON.stringify(payload));
   const job = newJob(input.requestId);
@@ -283,6 +336,7 @@ export async function startRelayTurn(
       contextRefs: {
         ...baseRefs,
         relay: { ...store(job, { botId: plan.bot.id, runUuid: null, submit: 'pending' }) },
+        ...(returns.length > 0 ? { relayReturns: returns.map((r) => r.attachment_id) } : {}),
       },
     });
     executionId = execution.id;
@@ -480,6 +534,11 @@ export async function sweepOrganization(
       await finalize(tx, runtime, organizationId, execution.requestId, execution.id, job, nowMs);
     });
   }
+  if (isAttachmentsEnabled()) {
+    const storage = getAttachmentStorage();
+    if (storage)
+      await expireRelayReturns(db, storage, organizationId, new Date(nowMs)).catch(() => 0);
+  }
   return swept;
 }
 
@@ -517,6 +576,11 @@ export async function handleRelayCallback(
   if (!found || !storedJobOf(refsOf(found.contextRefs)))
     return { status: 404, body: { outcome: 'unknown_job' } };
   let outcome = 'unknown_job';
+  let pending: { job: RelayJob; stored: StoredJob; organizationId: string } | null = null;
+  const deferFiles =
+    isAttachmentsEnabled() &&
+    ev.event === 'final' &&
+    (ev.artifacts.length > 0 || ev.slotArtifacts.length > 0);
   await db.$transaction(async (tx) => {
     // Serialize callbacks for one job.
     await tx.$queryRawUnsafe(
@@ -549,6 +613,11 @@ export async function handleRelayCallback(
       note: ev.event + ' seq ' + ev.seq + ': ' + outcome + '.',
     });
     if (outcome === 'applied' && !wasTerminal && isTerminal(job.state)) {
+      if (deferFiles && job.state === 'completed') {
+        // Record returned files before the turn is presented as completed.
+        pending = { job, stored, organizationId: execution.organizationId };
+        return;
+      }
       await finalize(
         tx,
         runtime,
@@ -560,8 +629,94 @@ export async function handleRelayCallback(
       );
     }
   });
+  if (pending) {
+    const p = pending as { job: RelayJob; stored: StoredJob; organizationId: string };
+    const rejected = await recordReturnedFiles(
+      db,
+      p.organizationId,
+      found.requestId,
+      p.stored.botId,
+      ev,
+      refsOf(found.contextRefs),
+    );
+    if (rejected > 0) {
+      p.job.limitations = [
+        ...p.job.limitations,
+        rejected + ' returned file(s) were not accepted.',
+      ].slice(0, 10);
+    }
+    await db.$transaction(async (tx) => {
+      if (rejected > 0) {
+        const execution = await tx.coreExecution.findFirst({ where: { id: found.id } });
+        const refs = refsOf(execution?.contextRefs);
+        await tx.coreExecution.update({
+          where: { id: found.id },
+          data: { contextRefs: { ...refs, relay: { ...store(p.job, p.stored) } } as never },
+        });
+      }
+      await finalize(tx, runtime, p.organizationId, found.requestId, found.id, p.job, nowMs);
+    });
+  }
   return {
     status: outcome === 'unknown_job' || outcome === 'wrong_attempt' ? 404 : 200,
     body: { outcome },
   };
+}
+
+/**
+ * Store the files a bot returned on the delegating turn. The actor is the request's own actor,
+ * never a value from the callback. Slot returns must name a slot reserved for this job.
+ * Returns how many files were rejected.
+ */
+async function recordReturnedFiles(
+  db: DbClient,
+  organizationId: string,
+  requestId: string,
+  botId: string,
+  ev: {
+    artifacts: readonly { name: string; contentBase64: string; sha256: string }[];
+    slotArtifacts: readonly { attachmentId: string; sha256: string | null }[];
+  },
+  refs: Record<string, unknown>,
+): Promise<number> {
+  const storage = getAttachmentStorage();
+  if (!storage) return ev.artifacts.length + ev.slotArtifacts.length;
+  const request = await db.coreRequest.findFirst({
+    where: { id: requestId, organizationId },
+    select: { actorId: true },
+  });
+  if (!request) return ev.artifacts.length + ev.slotArtifacts.length;
+  const actor = { organizationId, actorId: request.actorId };
+  const reserved = Array.isArray(refs.relayReturns)
+    ? (refs.relayReturns as unknown[]).filter((x): x is string => typeof x === 'string')
+    : [];
+  let rejected = 0;
+  for (const a of ev.artifacts) {
+    try {
+      await recordInlineRelayReturn(db, storage, actor, {
+        requestId,
+        producer: 'relay-return:' + botId,
+        bytes: new Uint8Array(Buffer.from(a.contentBase64, 'base64')),
+        fileName: a.name,
+        sha256: a.sha256,
+      });
+    } catch {
+      rejected += 1;
+    }
+  }
+  for (const a of ev.slotArtifacts) {
+    if (!reserved.includes(a.attachmentId)) {
+      rejected += 1;
+      continue;
+    }
+    try {
+      await completeRelayReturn(db, storage, actor, {
+        attachmentId: a.attachmentId,
+        sha256: a.sha256,
+      });
+    } catch {
+      rejected += 1;
+    }
+  }
+  return rejected;
 }

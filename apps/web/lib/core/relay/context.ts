@@ -30,6 +30,17 @@ export interface RelayJobPayload {
   readonly inputs: readonly { attachment_id: string; mime: string; bytes: number; url: string }[];
   readonly callback_url: string;
   readonly limits: { readonly read_draft_only: true; readonly denied_sources: readonly string[] };
+  /** Optional upload slots for files the bot returns (attachments). Omitted when there are none. */
+  readonly returns?: readonly RelayReturnRef[];
+}
+
+export interface RelayReturnRef {
+  readonly attachment_id: string;
+  readonly upload_url: string;
+  readonly upload_token: string;
+  readonly expires_at: string;
+  /** The owner file this return is an edit of, when known. */
+  readonly derived_from?: string;
 }
 
 export const RELAY_CONTEXT_MAX_CHARS = 6_000;
@@ -75,6 +86,7 @@ export function buildJobPayload(input: {
   inputs?: readonly RelayInputRef[];
   callbackUrl: string;
   instructions?: string;
+  returns?: readonly RelayReturnRef[];
 }): { payload: RelayJobPayload; includedContext: string[] } {
   const carried = buildCarriedContext(input.turns);
   return {
@@ -98,6 +110,7 @@ export function buildJobPayload(input: {
         read_draft_only: true,
         denied_sources: ['craigslist', 'paragon', 'mls', 'facebook'],
       },
+      ...(input.returns && input.returns.length > 0 ? { returns: input.returns } : {}),
     },
   };
 }

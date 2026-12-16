@@ -18,6 +18,14 @@ export interface RelayArtifact {
   readonly sha256: string;
   readonly bytes: number;
   readonly contentBase64: string;
+  /** Set when the bot uploaded the file to a reserved return slot instead of sending it inline. */
+  readonly attachmentId?: string;
+}
+
+/** A slot-form artifact: {attachment_id, name?, mime?, sha256?, bytes?} with no content_base64. */
+export interface RelaySlotArtifact {
+  readonly attachmentId: string;
+  readonly sha256: string | null;
 }
 
 export interface RelayCallbackEvent {
@@ -28,6 +36,7 @@ export interface RelayCallbackEvent {
   readonly answer: string | null;
   readonly draft: unknown;
   readonly artifacts: readonly RelayArtifact[];
+  readonly slotArtifacts: readonly RelaySlotArtifact[];
   readonly limitations: readonly string[];
 }
 
@@ -79,10 +88,25 @@ export function parseCallback(raw: string): ParseResult {
     unknown
   >;
   const artifacts: RelayArtifact[] = [];
+  const slotArtifacts: RelaySlotArtifact[] = [];
   const rawArtifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
   for (const a of rawArtifacts) {
     if (!a || typeof a !== 'object') return { ok: false, reason: 'bad_artifact' };
     const art = a as Record<string, unknown>;
+    if (art.content_base64 === undefined && typeof art.attachment_id === 'string') {
+      if (!/^att_[0-9a-f]{32}$/.test(art.attachment_id))
+        return { ok: false, reason: 'bad_artifact' };
+      if (
+        art.sha256 !== undefined &&
+        (typeof art.sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(art.sha256))
+      )
+        return { ok: false, reason: 'bad_artifact' };
+      slotArtifacts.push({
+        attachmentId: art.attachment_id,
+        sha256: typeof art.sha256 === 'string' ? art.sha256.toLowerCase() : null,
+      });
+      continue;
+    }
     if (
       typeof art.name !== 'string' ||
       typeof art.mime !== 'string' ||
@@ -123,6 +147,7 @@ export function parseCallback(raw: string): ParseResult {
       answer: typeof result.answer === 'string' ? result.answer : null,
       draft: result.draft ?? null,
       artifacts,
+      slotArtifacts,
       limitations,
     },
   };
