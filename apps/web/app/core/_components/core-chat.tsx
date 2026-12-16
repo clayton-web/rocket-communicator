@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -104,6 +105,26 @@ function newKey(prefix: string): string {
   return `${prefix}-${id}`;
 }
 
+const themeListeners = new Set<() => void>();
+
+function subscribeTheme(listener: () => void) {
+  themeListeners.add(listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    themeListeners.delete(listener);
+    window.removeEventListener('storage', listener);
+  };
+}
+
+function readTheme(): Theme {
+  const saved = readStored(KEY_THEME);
+  return saved === 'light' || saved === 'dark' ? saved : 'system';
+}
+
+function serverTheme(): Theme {
+  return 'system';
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function CoreChat({
@@ -121,11 +142,9 @@ export function CoreChat({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [banner, setBanner] = useState<ConversationBanner | null>(null);
   const [correctingKey, setCorrectingKey] = useState<string | null>(null);
-  const [theme, setTheme] = useState<Theme>(() => {
-    if (typeof window === 'undefined') return 'system';
-    const saved = readStored(KEY_THEME);
-    return saved === 'light' || saved === 'dark' ? saved : 'system';
-  });
+  // The saved theme lives in localStorage, which the server cannot see. Render "system" on
+  // the server and during hydration, then the saved choice, so hydration never mismatches.
+  const theme = useSyncExternalStore(subscribeTheme, readTheme, serverTheme);
 
   const turnsRef = useRef(turns);
   useEffect(() => {
@@ -593,8 +612,8 @@ export function CoreChat({
 
   const cycleTheme = () => {
     const next: Theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
-    setTheme(next);
     writeStored(KEY_THEME, next === 'system' ? null : next);
+    themeListeners.forEach((l) => l());
   };
 
   const onComposerKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
