@@ -39,62 +39,99 @@ class ConversationViewModel(
     private val follows = mutableMapOf<String, Job>()
     private var localCounter = 0
     private var started = false
+    private var loading = false
+
+    /** True when the last history load failed for a reason other than a missing thread. */
+    private var historyLoadFailed = false
 
     /** Loads the remembered thread once, after sign-in. Later calls do nothing. */
     fun start() {
         if (started) return
         started = true
+        threadStore.draft()?.let { saved ->
+            _state.update { if (it.draft.isEmpty()) it.copy(draft = saved) else it }
+        }
         load()
     }
 
     fun load() {
+        if (loading) return
         val head = threadStore.latestRequestId()
         if (head == null) {
             _state.update {
                 it.copy(
                     turns = emptyList(),
                     olderCursor = null,
-                    loadingHistory = false
+                    loadingHistory = false,
+                    historyFailed = false
                 )
             }
             return
         }
+        loading = true
+        historyLoadFailed = false
         _state.update { it.copy(loadingHistory = true, banner = null) }
         viewModelScope.launch {
-            when (val page = backend.conversation(head, null)) {
-                is OwnerApiResult.Success -> {
-                    pagingHeadId = head
-                    val turns = page.value.items.orEmpty().mapNotNull { it.toTurn() }.reversed()
+            try {
+                loadThread(head)
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    private suspend fun loadThread(head: String) {
+        when (val page = backend.conversation(head, null)) {
+            is OwnerApiResult.Success -> {
+                pagingHeadId = head
+                val turns = page.value.items.orEmpty().mapNotNull { it.toTurn() }.reversed()
+                _state.update {
+                    it.copy(
+                        turns = turns,
+                        olderCursor = page.value.nextCursor,
+                        loadingHistory = false,
+                        historyFailed = false
+                    )
+                }
+                // A send interrupted by process death: if the server recorded it, the kept
+                // text is not offered again as a draft.
+                val kept = threadStore.draft()
+                val newest = turns.lastOrNull { it.kind == TurnKind.Ask && it.message != null }
+                if (kept != null && newest?.message?.trim() == kept.trim() &&
+                    _state.value.draft == kept
+                ) {
+                    threadStore.setDraft(null)
+                    _state.update { it.copy(draft = "") }
+                }
+                turns.filter { it.phase.active || it.phase == TurnPhase.NeedsApproval }
+                    .mapNotNull { it.requestId }
+                    .forEach { refresh(it) }
+                if (turns.none { it.phase.active || it.phase == TurnPhase.NeedsApproval }) {
+                    refreshRecent(head)
+                }
+            }
+            is OwnerApiResult.HttpError -> {
+                historyLoadFailed = page.httpStatus != 404
+                if (page.httpStatus == 404) {
+                    // The thread is gone (retention or another account). Start fresh.
+                    threadStore.setLatestRequestId(null)
+                    _state.update {
+                        it.copy(turns = emptyList(), loadingHistory = false, historyFailed = false)
+                    }
+                } else {
                     _state.update {
                         it.copy(
-                            turns = turns,
-                            olderCursor = page.value.nextCursor,
-                            loadingHistory = false
+                            loadingHistory = false,
+                            banner = ConversationBanner.HistoryUnavailable,
+                            historyFailed = true
                         )
                     }
-                    turns.filter { it.phase.active || it.phase == TurnPhase.NeedsApproval }
-                        .mapNotNull { it.requestId }
-                        .forEach { refresh(it) }
-                    if (turns.none { it.phase.active || it.phase == TurnPhase.NeedsApproval }) {
-                        refreshRecent(head)
-                    }
                 }
-                is OwnerApiResult.HttpError -> {
-                    if (page.httpStatus == 404) {
-                        // The thread is gone (retention or another account). Start fresh.
-                        threadStore.setLatestRequestId(null)
-                        _state.update { it.copy(turns = emptyList(), loadingHistory = false) }
-                    } else {
-                        _state.update {
-                            it.copy(
-                                loadingHistory = false,
-                                banner = ConversationBanner.HistoryUnavailable
-                            )
-                        }
-                    }
-                }
-                else -> _state.update {
-                    it.copy(loadingHistory = false, banner = bannerFor(page))
+            }
+            else -> {
+                historyLoadFailed = true
+                _state.update {
+                    it.copy(loadingHistory = false, banner = bannerFor(page), historyFailed = true)
                 }
             }
         }
@@ -125,6 +162,7 @@ class ConversationViewModel(
 
     fun onDraftChanged(text: String) {
         _state.update { it.copy(draft = text) }
+        threadStore.setDraft(text)
     }
 
     /** Puts an earlier owner message back in the composer as a correction. */
@@ -136,6 +174,7 @@ class ConversationViewModel(
 
     fun cancelCorrection() {
         _state.update { it.copy(correctingKey = null, draft = "") }
+        threadStore.setDraft(null)
     }
 
     fun newConversation() {
@@ -150,9 +189,11 @@ class ConversationViewModel(
                 correctingKey = null,
                 draft = "",
                 banner = null,
+                historyFailed = false,
                 busy = false
             )
         }
+        threadStore.setDraft(null)
     }
 
     /** Opens the thread that ends at [requestId] (from the Activity view). */
@@ -186,6 +227,8 @@ class ConversationViewModel(
         _state.update {
             it.copy(turns = it.turns + turn, draft = "", correctingKey = null, busy = true)
         }
+        // Kept until the server records it, so process death mid-send does not lose it.
+        threadStore.setDraft(text)
         viewModelScope.launch {
             val replacedId = replaced?.requestId
             if (replacedId != null) {
@@ -203,6 +246,7 @@ class ConversationViewModel(
         if (turn.phase != TurnPhase.NotSent || _state.value.busy) return
         val text = turn.message ?: return
         val key = turn.idempotencyKey ?: newKey()
+        threadStore.setDraft(text)
         replaceTurn(turnKey) { it.copy(phase = TurnPhase.Sending, notice = null) }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch { submit(turnKey, key, text, turn.parentRequestId) }
@@ -215,6 +259,7 @@ class ConversationViewModel(
         _state.update { s ->
             s.copy(turns = s.turns.filterNot { it.key == turnKey }, draft = turn.message.orEmpty())
         }
+        threadStore.setDraft(turn.message)
     }
 
     private suspend fun submit(localKey: String, key: String, text: String, parent: String?) {
@@ -229,12 +274,16 @@ class ConversationViewModel(
                 if (pagingHeadId == null) pagingHeadId = id
                 applyRecent(payload)
                 _state.update { it.copy(busy = false, banner = null) }
+                threadStore.setDraft(_state.value.draft)
                 if (id != null && !CoreTurnPolling.shouldStop(payload.status)) follow(id)
             }
             else -> {
+                // A request error that may still have been recorded is retried with the same
+                // key, so it cannot create a duplicate. Keep the text for that retry.
                 replaceTurn(localKey) {
                     it.copy(phase = TurnPhase.NotSent, notice = noticeFor(sent))
                 }
+                threadStore.setDraft(text)
                 _state.update { it.copy(busy = false, banner = bannerFor(sent)) }
                 if (sent == OwnerApiResult.Unauthorized) onSessionInvalidated()
             }
@@ -277,6 +326,10 @@ class ConversationViewModel(
     /** Called when the app comes back to the foreground. */
     fun onResume() {
         val s = _state.value
+        if (historyLoadFailed && !loading) {
+            load()
+            return
+        }
         if (s.turns.isEmpty() && !s.loadingHistory && threadStore.latestRequestId() != null) {
             load()
             return
@@ -345,6 +398,27 @@ class ConversationViewModel(
 
     fun removeAttachment(uri: String) {
         _state.update { s -> s.copy(attachments = s.attachments.filterNot { it.uri == uri }) }
+    }
+
+    /**
+     * The phone regained a validated network. Clears the offline banner, reloads history
+     * that failed, and checks running turns again. Unsent messages are never resent on
+     * their own: Retry stays the owner's choice, with the same idempotency key.
+     */
+    fun onNetworkAvailable() {
+        if (!started) return
+        _state.update {
+            if (it.banner == ConversationBanner.Offline) it.copy(banner = null) else it
+        }
+        if (historyLoadFailed) {
+            load()
+            return
+        }
+        _state.value.turns
+            .filter { it.stillChecking || it.phase.active || it.phase == TurnPhase.NeedsApproval }
+            .mapNotNull { it.requestId }
+            .filter { follows[it]?.isActive != true }
+            .forEach { refresh(it) }
     }
 
     fun dismissBanner() {

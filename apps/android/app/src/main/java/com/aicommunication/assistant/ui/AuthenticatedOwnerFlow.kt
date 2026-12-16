@@ -2,7 +2,12 @@ package com.aicommunication.assistant.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -168,6 +173,27 @@ fun AuthenticatedOwnerFlow(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Network changes: when a validated network returns, reload or recheck (never resend).
+    DisposableEffect(context, conversationViewModel) {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities
+            ) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    mainHandler.post { conversationViewModel?.onNetworkAvailable() }
+                }
+            }
+        }
+        val registered = manager != null && runCatching {
+            manager.registerDefaultNetworkCallback(callback)
+        }.isSuccess
+        onDispose {
+            if (registered) runCatching { manager?.unregisterNetworkCallback(callback) }
+        }
     }
 
     BackHandler(
@@ -437,3 +463,5 @@ private fun conversationActions(viewModel: ConversationViewModel, onOpenActivity
         onRemoveAttachment = viewModel::removeAttachment,
         onDismissBanner = viewModel::dismissBanner
     )
+
+private val mainHandler = Handler(Looper.getMainLooper())

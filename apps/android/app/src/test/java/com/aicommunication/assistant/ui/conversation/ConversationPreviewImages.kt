@@ -4,9 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
 import com.aicommunication.assistant.core.CorePendingApproval
+import com.aicommunication.assistant.core.conversation.ConversationBanner
 import com.aicommunication.assistant.core.conversation.ConversationTurn
 import com.aicommunication.assistant.core.conversation.ConversationUiState
 import com.aicommunication.assistant.core.conversation.TurnKind
@@ -106,5 +110,52 @@ class ConversationPreviewImages {
                 }
             }
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h700dp-xhdpi")
+    fun writeNarrowLargeFontAndFailedHistoryImages() {
+        val dir = System.getenv("RC4_SCREENSHOTS_DIR")
+        assumeTrue(dir != null)
+        val outDir = File(dir!!).apply { mkdirs() }
+        val wide = turn(
+            "r1",
+            "Show the synthetic comparable table.",
+            "Comparables:\n\n| Address | Beds | Baths | Sq ft | Rent | Available |\n" +
+                "|---|---|---|---|---|---|\n" +
+                "| 100 Example St | 2 | 1 | 820 | 2,350 | Jan 1 |\n" +
+                "| 200 Sample Ave | 2 | 2 | 910 | 2,480 | Now |\n\n" +
+                List(10) { "Paragraph ${it + 1}. " + "A longer synthetic explanation. ".repeat(6) }
+                    .joinToString("\n\n"),
+            TurnPhase.Answered
+        )
+        val fontScale = mutableStateOf(1f)
+        val scene = mutableStateOf<ConversationUiState>(ConversationUiState(turns = listOf(wide)))
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density.density, fontScale.value)
+            ) {
+                AicaaFoundationTheme(darkTheme = false) {
+                    ConversationScreen(state = scene.value, actions = ConversationActions())
+                }
+            }
+        }
+        fun snap(name: String) {
+            composeRule.mainClock.advanceTimeBy(500)
+            composeRule.waitForIdle()
+            val view = composeRule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            File(outDir, "rc4-$name.png").outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        snap("narrow-table-long-answer-100")
+        fontScale.value = 2f
+        snap("narrow-table-long-answer-200")
+        fontScale.value = 1f
+        scene.value = ConversationUiState(historyFailed = true, banner = ConversationBanner.Offline)
+        snap("history-failed")
     }
 }

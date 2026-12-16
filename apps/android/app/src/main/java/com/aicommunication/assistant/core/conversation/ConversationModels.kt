@@ -80,6 +80,8 @@ data class ConversationUiState(
     val olderCursor: String? = null,
     val loadingOlder: Boolean = false,
     val banner: ConversationBanner? = null,
+    /** The last history load failed, so the thread could not be shown. */
+    val historyFailed: Boolean = false,
     val draft: String = "",
     /** Key of the owner turn being corrected, if any. */
     val correctingKey: String? = null,

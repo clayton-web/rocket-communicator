@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -59,11 +61,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -75,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aicommunication.assistant.R
 import com.aicommunication.assistant.core.boundActionOf
@@ -142,6 +148,7 @@ fun ConversationScreen(
                         Text(
                             text = stringResource(R.string.conversation_title),
                             style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
                             modifier = Modifier.semantics { heading() }
                         )
                         val subtitle = topBarSubtitle(state)
@@ -150,7 +157,10 @@ fun ConversationScreen(
                                 text = subtitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("conversation_subtitle")
+                                maxLines = 2,
+                                modifier = Modifier
+                                    .testTag("conversation_subtitle")
+                                    .semantics { liveRegion = LiveRegionMode.Polite }
                             )
                         }
                     }
@@ -190,7 +200,9 @@ fun ConversationScreen(
         ) {
             state.banner?.let { BannerRow(it, actions) }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (state.turns.isEmpty()) {
+                if (state.turns.isEmpty() && !state.loadingHistory && state.historyFailed) {
+                    HistoryFailed(actions)
+                } else if (state.turns.isEmpty()) {
                     EmptyConversation(loading = state.loadingHistory)
                 } else {
                     TurnList(state, actions, signer)
@@ -239,7 +251,7 @@ private fun BannerRow(banner: ConversationBanner, actions: ConversationActions) 
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }
             )
             if (banner == ConversationBanner.HistoryUnavailable) {
                 AicaaTextButton(onClick = actions.onReload) {
@@ -259,12 +271,20 @@ private fun BannerRow(banner: ConversationBanner, actions: ConversationActions) 
 @Composable
 private fun EmptyConversation(loading: Boolean) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp).testTag("conversation_empty"),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(32.dp)
+            .testTag("conversation_empty"),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+            val loadingLabel = stringResource(R.string.conversation_loading)
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp).semantics { contentDescription = loadingLabel },
+                strokeWidth = 2.dp
+            )
         } else {
             Text(
                 text = stringResource(R.string.conversation_empty_title),
@@ -278,6 +298,39 @@ private fun EmptyConversation(loading: Boolean) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+        }
+    }
+}
+
+@Composable
+private fun HistoryFailed(actions: ConversationActions) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(32.dp)
+            .testTag("conversation_history_failed"),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = stringResource(R.string.conversation_history_failed_title),
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = stringResource(R.string.conversation_history_failed_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.size(8.dp))
+        AicaaTextButton(
+            onClick = actions.onReload,
+            modifier = Modifier.testTag("conversation_history_retry")
+        ) {
+            Text(stringResource(R.string.conversation_try_again))
         }
     }
 }
@@ -378,13 +431,19 @@ private fun OwnerBubble(
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             shape = MaterialTheme.shapes.large,
-            modifier = Modifier.widthIn(max = 320.dp).testTag("owner_bubble")
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .testTag("owner_bubble")
+                .semantics(mergeDescendants = true) {}
         ) {
+            val youSaid = stringResource(R.string.conversation_you_said, text)
             SelectionContainer {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .semantics { contentDescription = youSaid }
                 )
             }
         }
@@ -397,7 +456,9 @@ private fun OwnerBubble(
                         ?: stringResource(R.string.conversation_not_sent),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("turn_not_sent")
+                    modifier = Modifier
+                        .testTag("turn_not_sent")
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 AicaaTextButton(
                     onClick = { actions.onRetry(turn.key) },
@@ -470,13 +531,6 @@ private fun AssistantPart(
             }
             TurnPhase.Failed -> {
                 StatusLine(stringResource(R.string.conversation_failed), progress = false)
-                turn.errorClass?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 if (turn.message != null) {
                     AicaaTextButton(
                         onClick = { actions.onCorrect(turn.key) },
@@ -510,13 +564,15 @@ private fun AssistantPart(
 @Composable
 private fun StatusLine(text: String, progress: Boolean, modifier: Modifier = Modifier) {
     Row(
-        modifier = modifier.testTag("turn_status"),
+        modifier = modifier
+            .testTag("turn_status")
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (progress) {
             CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(progressSize()),
                 strokeWidth = 2.dp,
                 color = MaterialTheme.colorScheme.secondary
             )
@@ -616,14 +672,21 @@ private fun ApprovalCard(
     }
 }
 
-/** Renders an answer as paragraphs, headings, lists, tables, code, images and documents. */
+/**
+ * Renders an answer as paragraphs, headings, lists, tables, code, images and documents.
+ * A long answer first shows whole blocks up to about [LONG_ANSWER_CHARS] characters, with
+ * Show more. Tables scroll sideways and their columns scale with the font size.
+ */
 @Composable
 fun RichAnswer(text: String, modifier: Modifier = Modifier) {
     val blocks = remember(text) { RichText.parse(text) }
+    var expanded by remember(text) { mutableStateOf(false) }
+    val long = text.length > LONG_ANSWER_CHARS
+    val shown = if (long && !expanded) leadingBlocks(blocks, LONG_ANSWER_CHARS) else blocks
     val uriHandler = LocalUriHandler.current
     SelectionContainer(modifier = modifier.testTag("rich_answer")) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            blocks.forEach { block ->
+            shown.forEach { block ->
                 when (block) {
                     is RichBlock.Paragraph -> Text(
                         text = inlineText(block.text),
@@ -646,7 +709,7 @@ fun RichAnswer(text: String, modifier: Modifier = Modifier) {
                                 Text(
                                     text = if (block.ordered) "${index + 1}." else "•",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.width(24.dp)
+                                    modifier = Modifier.width(scaled(24.dp))
                                 )
                                 Text(
                                     text = inlineText(item),
@@ -683,8 +746,50 @@ fun RichAnswer(text: String, modifier: Modifier = Modifier) {
                     )
                 }
             }
+            if (long) {
+                AicaaTextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.testTag("rich_answer_toggle")
+                ) {
+                    Text(
+                        stringResource(
+                            if (expanded) {
+                                R.string.conversation_show_less
+                            } else {
+                                R.string.conversation_show_more
+                            }
+                        )
+                    )
+                }
+            }
         }
     }
+}
+
+internal const val LONG_ANSWER_CHARS = 1_500
+
+/** The first blocks whose text adds up to about [limit] characters, always at least one. */
+internal fun leadingBlocks(blocks: List<RichBlock>, limit: Int): List<RichBlock> {
+    val out = mutableListOf<RichBlock>()
+    var used = 0
+    for (block in blocks) {
+        val size = blockLength(block)
+        if (out.isNotEmpty() && used + size > limit) break
+        out += block
+        used += size
+        if (used >= limit) break
+    }
+    return out
+}
+
+private fun blockLength(block: RichBlock): Int = when (block) {
+    is RichBlock.Paragraph -> block.text.length
+    is RichBlock.Heading -> block.text.length
+    is RichBlock.ListBlock -> block.items.sumOf { it.length }
+    is RichBlock.Table -> (block.header + block.rows.flatten()).sumOf { it.length }
+    is RichBlock.Code -> block.text.length
+    is RichBlock.Image -> block.alt.length
+    is RichBlock.Document -> block.name.length
 }
 
 @Composable
@@ -720,28 +825,63 @@ private fun inlineText(text: String): AnnotatedString {
 @Composable
 private fun TableBlock(table: RichBlock.Table) {
     val divider = MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth().testTag("rich_table")
-    ) {
-        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            TableRow(table.header, header = true)
-            table.rows.forEach { row ->
-                HorizontalDivider(
-                    color = divider,
-                    modifier = Modifier.width((table.header.size * CELL_WIDTH).dp)
-                )
-                TableRow(row, header = false)
+    val columns = maxOf(table.header.size, 1)
+    val scroll = rememberScrollState()
+    val tableLabel = stringResource(
+        R.string.conversation_table_description,
+        columns,
+        table.rows.size
+    )
+    Column(modifier = Modifier.fillMaxWidth().testTag("rich_table")) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                // Few columns share the width; many keep a readable width and scroll sideways.
+                val fitted = maxWidth / columns
+                val cellWidth = maxOf(fitted, scaled(MIN_CELL_WIDTH.dp))
+                    .coerceAtMost(scaled((CELL_WIDTH * 2).dp))
+                Column(
+                    modifier = Modifier
+                        .horizontalScroll(scroll)
+                        .semantics { contentDescription = tableLabel }
+                ) {
+                    TableRow(table.header, cellWidth, header = true)
+                    table.rows.forEach { row ->
+                        HorizontalDivider(
+                            color = divider,
+                            modifier = Modifier.width(cellWidth * columns)
+                        )
+                        TableRow(row, cellWidth, header = false)
+                    }
+                }
             }
+        }
+        if (scroll.maxValue > 0 && scroll.maxValue != Int.MAX_VALUE) {
+            Text(
+                text = stringResource(R.string.conversation_table_scroll_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp).testTag("rich_table_scroll_hint")
+            )
         }
     }
 }
 
 private const val CELL_WIDTH = 132
+private const val MIN_CELL_WIDTH = 96
+
+/** Scales a fixed dp size with the system font scale, so large text is not clipped. */
+@Composable
+private fun scaled(size: Dp): Dp = size * LocalDensity.current.fontScale.coerceAtLeast(1f)
 
 @Composable
-private fun TableRow(cells: List<String>, header: Boolean) {
+private fun progressSize(): Dp = scaled(14.dp)
+
+@Composable
+private fun TableRow(cells: List<String>, cellWidth: Dp, header: Boolean) {
     Row(
         modifier = if (header) {
             Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -757,9 +897,7 @@ private fun TableRow(cells: List<String>, header: Boolean) {
                 } else {
                     MaterialTheme.typography.bodyMedium
                 },
-                modifier = Modifier.width(
-                    CELL_WIDTH.dp
-                ).padding(horizontal = 10.dp, vertical = 8.dp)
+                modifier = Modifier.width(cellWidth).padding(horizontal = 10.dp, vertical = 8.dp)
             )
         }
     }
@@ -776,7 +914,9 @@ private fun AttachmentCard(label: String, name: String, tag: String, onOpen: () 
             modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}
+            ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
@@ -784,7 +924,11 @@ private fun AttachmentCard(label: String, name: String, tag: String, onOpen: () 
                 )
                 Text(text = name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
             }
-            AicaaTextButton(onClick = onOpen) { Text(stringResource(R.string.conversation_open)) }
+            val openLabel = stringResource(R.string.conversation_open_named, name)
+            AicaaTextButton(
+                onClick = onOpen,
+                modifier = Modifier.semantics { contentDescription = openLabel }
+            ) { Text(stringResource(R.string.conversation_open)) }
         }
     }
 }
@@ -918,10 +1062,11 @@ private fun Composer(state: ConversationUiState, actions: ConversationActions) {
                         }
                     }
                 }
+                val composerLabel = stringResource(R.string.conversation_placeholder)
                 OutlinedTextField(
                     value = state.draft,
                     onValueChange = actions.onDraftChanged,
-                    placeholder = { Text(stringResource(R.string.conversation_placeholder)) },
+                    placeholder = { Text(composerLabel) },
                     shape = MaterialTheme.shapes.extraLarge,
                     maxLines = 6,
                     isError = state.draftTooLong,
@@ -939,7 +1084,10 @@ private fun Composer(state: ConversationUiState, actions: ConversationActions) {
                     } else {
                         null
                     },
-                    modifier = Modifier.weight(1f).testTag("composer_input")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("composer_input")
+                        .semantics { contentDescription = composerLabel }
                 )
                 Spacer(Modifier.size(8.dp))
                 val sendLabel = stringResource(R.string.conversation_send)

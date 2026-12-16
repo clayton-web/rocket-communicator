@@ -329,4 +329,13 @@
     <string name="activity_status_cancelled">Cancelled</string>
     <string name="activity_status_uncertain">Uncertain</string>
     <string name="shell_back_to_conversation">Back to conversation</string>
+    <string name="conversation_loading">Loading conversation</string>
+    <string name="conversation_history_failed_title">Couldn’t load this conversation</string>
+    <string name="conversation_history_failed_body">Your messages are safe on the server. Check your connection and try again.</string>
+    <string name="conversation_you_said">You said: %1$s</string>
+    <string name="conversation_show_more">Show more</string>
+    <string name="conversation_show_less">Show less</string>
+    <string name="conversation_table_description">Table, %1$d columns, %2$d rows</string>
+    <string name="conversation_table_scroll_hint">Swipe sideways to see more columns.</string>
+    <string name="conversation_open_named">Open %1$s</string>
 </resources>
