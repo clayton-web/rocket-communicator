@@ -98,13 +98,18 @@ try {
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const distDir = path.join(here, '..', 'dist');
-let pageText;
-try {
-  pageText = await import(pathToFileURL(path.join(distDir, 'page-text.js')).href);
-} catch {
-  fail(
-    'build the worker first: pnpm --filter @aicaa/execution-host build (dist/page-text.js missing)',
-  );
+// Loaded on the first page read only, so runs without page reads need no build.
+let pageText = null;
+async function loadPageText() {
+  if (pageText) return pageText;
+  try {
+    pageText = await import(pathToFileURL(path.join(distDir, 'page-text.js')).href);
+  } catch {
+    fail(
+      'build the worker first: pnpm --filter @aicaa/execution-host build (dist/page-text.js missing)',
+    );
+  }
+  return pageText;
 }
 
 const INPUT = 2 / 1e6;
@@ -117,7 +122,6 @@ const PERMITTED = [
   'coquitlam.ca',
   'theweathernetwork.com',
 ];
-const PAGE_HTML_MAX_CHARS = pageText.PAGE_HTML_MAX_CHARS ?? 2_000_000;
 
 const ledgerFile = path.join(resultsDir, 'ledger.json');
 const resultsFile = path.join(resultsDir, 'results.json');
@@ -313,12 +317,13 @@ async function readPermitted(url, question) {
   try {
     const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(15_000) });
     if (!response.ok) return { ok: false, reason: `status-${response.status}` };
-    const raw = (await response.text()).slice(0, PAGE_HTML_MAX_CHARS);
-    const readable = pageText.pageReadableText(raw);
-    if (readable.trim().length < (pageText.PAGE_TEXT_MIN_CHARS ?? 40)) {
+    const extractor = await loadPageText();
+    const raw = (await response.text()).slice(0, extractor.PAGE_HTML_MAX_CHARS ?? 2_000_000);
+    const readable = extractor.pageReadableText(raw);
+    if (readable.trim().length < (extractor.PAGE_TEXT_MIN_CHARS ?? 40)) {
       return { ok: false, reason: 'no-readable-content' };
     }
-    const selected = pageText.selectRelevantText(readable, question);
+    const selected = extractor.selectRelevantText(readable, question);
     return {
       ok: true,
       status: response.status,
