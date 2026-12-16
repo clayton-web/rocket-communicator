@@ -41,6 +41,16 @@ components:
             Owner's free-form message. Required for kind ask. Queued once for the read-only
             worker; Core rows keep only a digest. parentRequestId is the conversation reference:
             a cancelled turn or a cancel turn is passed over to its own parent.
+        attachmentIds:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: >-
+            Ask turns only. Unsent attachments of the same actor to send with this turn. A replay
+            with the same idempotencyKey may repeat ids already sent with that request.
+          items:
+            type: string
+            maxLength: 64
     CoreTurnResponse:
       type: object
       required: [requestId, status, workflowId, created]
@@ -213,6 +223,20 @@ components:
           type: [string, 'null']
         errorClass:
           type: [string, 'null']
+        attachments:
+          type: array
+          maxItems: 10
+          description: Attachments sent with this turn. Omitted when there are none.
+          items:
+            $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
+        resultAttachments:
+          type: array
+          maxItems: 10
+          description: >-
+            Files the shared assistant produced for this turn (edited photos, drafts), also
+            listed in attachments with origin assistant_result. Omitted when there are none.
+          items:
+            $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
     CoreConversationPage:
       type: object
       required: [items, nextCursor]

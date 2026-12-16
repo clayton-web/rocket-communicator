@@ -49,6 +49,35 @@ object CoreTurnBodies {
         append("}")
     }
 
+    /** Longest owner message the ask contract accepts. */
+    const val ASK_MESSAGE_MAX = 1_800
+
+    const val CONVERSATION_PAGE_SIZE = 20
+
+    fun ask(idempotencyKey: String, message: String, parentRequestId: String?): String =
+        buildString {
+            append("{\"idempotencyKey\":")
+            append(json(idempotencyKey))
+            append(",\"kind\":\"ask\",\"message\":")
+            append(json(message))
+            if (parentRequestId != null) {
+                append(",\"parentRequestId\":")
+                append(json(parentRequestId))
+            }
+            append("}")
+        }
+
+    fun conversationPath(requestId: String, cursor: String?, limit: Int): String = buildString {
+        append("/api/v1/core/conversation?requestId=")
+        append(requestId.encodeForQuery())
+        if (cursor != null) {
+            append("&cursor=")
+            append(cursor.encodeForQuery())
+        }
+        append("&limit=")
+        append(limit.coerceIn(1, 50))
+    }
+
     fun cancel(idempotencyKey: String, parentRequestId: String): String = buildString {
         append("{\"idempotencyKey\":")
         append(json(idempotencyKey))
@@ -99,7 +128,13 @@ object CoreTurnBodies {
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")
-                else -> append(ch)
+                else ->
+                    if (ch < ' ') {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
             }
         }
         append('"')

@@ -1,0 +1,130 @@
+paths:
+  /api/v1/core/attachments:
+    post:
+      operationId: uploadCoreAttachment
+      tags: [Core]
+      summary: Upload one photo or document for a later Core turn
+      description: >-
+        multipart/form-data with one part named file. JPEG, PNG, WebP, HEIC or PDF, detected
+        from the leading bytes; at most 4 MB per file. The attachment stays unsent until a
+        Core ask turn names it in attachmentIds.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Stored privately
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreAttachment'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '413':
+          description: The file is larger than the limit
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '415':
+          description: The file type is not supported
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '429':
+          description: Too many unsent attachments, or the storage allowance is used up
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+    get:
+      operationId: listCoreAttachments
+      tags: [Core]
+      summary: List the signed-in owner's attachments for one request, or the unsent ones
+      parameters:
+        - name: requestId
+          in: query
+          required: false
+          description: Omit to list attachments not yet sent with any request.
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreAttachmentList'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+  /api/v1/core/attachments/{attachmentId}:
+    parameters:
+      - name: attachmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      operationId: getCoreAttachment
+      tags: [Core]
+      summary: Read one attachment's metadata, with a short-lived signed link when available
+      responses:
+        '200':
+          description: The attachment, with downloadUrl and downloadUrlExpiresAt
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreAttachment'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/responses.yaml#/components/responses/NotFound'
+    delete:
+      operationId: deleteCoreAttachment
+      tags: [Core]
+      summary: Delete one attachment's stored bytes
+      description: >-
+        Removes the stored file and keeps a metadata row marked unavailable. Repeating it
+        succeeds. Refused with DOMAIN_CONFLICT while the request it belongs to is on a legal
+        or professional hold. Owner uploads not yet sent are not on any request and can be
+        deleted.
+      responses:
+        '200':
+          description: Deleted, or already deleted
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreAttachment'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/responses.yaml#/components/responses/NotFound'
+        '409':
+          description: The attachment's request is on hold
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'

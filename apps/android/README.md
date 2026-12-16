@@ -2,6 +2,31 @@
 
 Private sideload Owner application (`com.aicommunication.assistant`, `minSdk` 31).
 
+## rc4 conversation-first (0.9.5-rc4)
+
+After sign-in the app opens straight into the Core conversation (`ui/conversation`,
+`core/conversation`). It uses the existing Core routes only: `POST /api/v1/core/turns`
+with `kind: "ask"` (follow-ups send the thread's newest request id as `parentRequestId`),
+`GET /api/v1/core/conversation` for history, `GET /api/v1/core/state` polling
+(`CoreTurnPolling`), cancel (409 `ALREADY_TERMINAL` reads as "already finished") and the
+existing signed approval flow, shown inline. One request runs at a time (pt246u); an edit
+of the latest message cancels a running request before the correction is sent.
+
+- The phone keeps only the newest request id (SharedPreferences `core_conversation`) so it
+  can reopen the thread. Message text stays on the server under the 90-day retention rule.
+- Activity (top bar) lists recent requests from the state response's history page and
+  links to the earlier menu (Tasks, Gmail, Messages, owner key, sign out) and to the
+  fixture-based Core diagnostics screen.
+- The app follows the system light or dark setting. Dark keeps the D175 palette; the light
+  palette is pinned next to it in `AicaaThemeGuardTest`.
+- Answers render paragraphs, headings, lists, tables, code, links, and image and document
+  links as preview cards. Images are not fetched inline yet.
+- Attachment picking (Photo Picker and document picker) is scaffolding behind
+  `aicaa.conversationAttachments` / `AICAA_CONVERSATION_ATTACHMENTS` (default `false`).
+  There is no upload API, so picked files are never sent and block Send while attached.
+- Local preview images: set `RC4_SCREENSHOTS_DIR` and run the
+  `ConversationPreviewImages` unit test. It is skipped when the variable is unset (CI).
+
 ## A9.3 Owner workflow & assignment
 
 Organize, assign, and follow through on captured work (**D150**) without slowing capture:

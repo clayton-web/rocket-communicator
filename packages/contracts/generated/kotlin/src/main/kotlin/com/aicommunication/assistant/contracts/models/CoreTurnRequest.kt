@@ -33,6 +33,7 @@ import java.io.Serializable
  * @param capabilityId Optional registered capability id. Deterministic selection uses this before any model call.
  * @param objective Derived objective text. Not stored raw; the server keeps a digest.
  * @param message Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent.
+ * @param attachmentIds Ask turns only. Unsent attachments of the same actor to send with this turn. A replay with the same idempotencyKey may repeat ids already sent with that request.
  */
 
 
@@ -69,7 +70,11 @@ data class CoreTurnRequest (
 
     /* Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent. */
     @Json(name = "message")
-    val message: kotlin.String? = null
+    val message: kotlin.String? = null,
+
+    /* Ask turns only. Unsent attachments of the same actor to send with this turn. A replay with the same idempotencyKey may repeat ids already sent with that request. */
+    @Json(name = "attachmentIds")
+    val attachmentIds: kotlin.collections.Set<kotlin.String>? = null
 
 ) : Serializable {
     companion object {
