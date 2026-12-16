@@ -3,6 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreChat } from '@/app/core/_components/core-chat';
 
+const refresh = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
+
 /**
  * Component tests for the /core chat against a mocked Core API. All data is synthetic.
  */
@@ -63,6 +66,8 @@ const TABLE_ANSWER = [
 beforeEach(() => {
   calls.length = 0;
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  refresh.mockClear();
   handler = () => json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
   vi.stubGlobal(
     'fetch',
@@ -283,5 +288,94 @@ describe('/core chat', () => {
         'Half-written message',
       ),
     );
+  });
+});
+
+describe('/core chat and the owner latest thread from the server', () => {
+  function threads(map: Record<string, string>) {
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        const id = new URL(call.url, 'http://127.0.0.1').searchParams.get('requestId') ?? '';
+        if (!(id in map)) return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+        return json({
+          items: [item({ requestId: id, message: map[id], answer: `Answer to ${map[id]}` })],
+          nextCursor: null,
+        });
+      }
+      if (call.method === 'POST' && call.url === '/api/v1/core/turns') {
+        return json({ requestId: 'req_sent', status: 'completed', created: true }, 201);
+      }
+      return json({ requestId: 'x', status: 'completed' });
+    };
+  }
+  const conversationReads = () =>
+    calls
+      .filter((c) => c.url.startsWith('/api/v1/core/conversation'))
+      .map((c) => new URL(c.url, 'http://127.0.0.1').searchParams.get('requestId'));
+
+  it('opens the server latest thread on a browser that remembers nothing', async () => {
+    threads({ req_server: 'From the phone' });
+    render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    expect(await screen.findByText('From the phone')).toBeTruthy();
+    expect(window.localStorage.getItem('rocket.core.latestRequestId')).toBe('req_server');
+  });
+
+  it('opens the server latest thread when the remembered one differs, and keeps the draft', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_old');
+    window.localStorage.setItem('rocket.core.draft', 'Unsent draft');
+    threads({ req_old: 'Older thread', req_new: 'Newer thread from another device' });
+    render(<CoreChat serverLatest={{ known: true, requestId: 'req_new' }} />);
+    expect(await screen.findByText('Newer thread from another device')).toBeTruthy();
+    expect(screen.queryByText('Older thread')).toBeNull();
+    expect(conversationReads()).not.toContain('req_old');
+    expect((screen.getByLabelText('Message Rocket') as HTMLTextAreaElement).value).toBe(
+      'Unsent draft',
+    );
+    expect(window.localStorage.getItem('rocket.core.latestRequestId')).toBe('req_new');
+  });
+
+  it('keeps the remembered thread when the server could not read the latest', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_local');
+    threads({ req_local: 'Remembered thread' });
+    render(<CoreChat serverLatest={{ known: false, requestId: null }} />);
+    expect(await screen.findByText('Remembered thread')).toBeTruthy();
+  });
+
+  it('stays empty after New conversation, even when reopened, until a message is sent', async () => {
+    threads({ req_server: 'Earlier thread' });
+    const first = render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    await screen.findByText('Earlier thread');
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    expect(await screen.findByRole('heading', { name: 'What can I help with?' })).toBeTruthy();
+    first.unmount();
+
+    render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    expect(await screen.findByRole('heading', { name: 'What can I help with?' })).toBeTruthy();
+    expect(screen.queryByText('Earlier thread')).toBeNull();
+
+    await type('Start something new');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() =>
+      expect(window.localStorage.getItem('rocket.core.latestRequestId')).toBe('req_sent'),
+    );
+    expect(posts()[0].body).not.toHaveProperty('parentRequestId');
+    expect(window.sessionStorage.getItem('rocket.core.newConversation')).toBeNull();
+  });
+
+  it('checks the server latest thread again when the tab comes back', async () => {
+    threads({ req_server: 'Earlier thread' });
+    render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    await screen.findByText('Earlier thread');
+    fireEvent(document, new Event('visibilitychange'));
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('switches to a newer latest thread when the server reports one on return', async () => {
+    threads({ req_server: 'Earlier thread', req_elsewhere: 'Continued elsewhere' });
+    const view = render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    await screen.findByText('Earlier thread');
+    view.rerender(<CoreChat serverLatest={{ known: true, requestId: 'req_elsewhere' }} />);
+    expect(await screen.findByText('Continued elsewhere')).toBeTruthy();
+    expect(screen.queryByText('Earlier thread')).toBeNull();
   });
 });

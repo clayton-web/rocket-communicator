@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import {
   useCallback,
   useEffect,
@@ -35,18 +36,29 @@ import {
   type ConversationBanner,
   type ConversationTurn,
 } from '@/lib/core-chat/model';
+import {
+  SERVER_LATEST_UNKNOWN,
+  chooseThreadOnOpen,
+  threadOnReturn,
+  type ServerLatestThread,
+} from '@/lib/core-chat/latest-thread';
 import { RichAnswer } from './rich-answer';
 import styles from '../core-chat.module.css';
 
 /**
  * The browser remembers which thread to open, as the Android app remembers it on the phone.
  * Only the newest request id and the unsent draft are kept; message text stays on the server.
- * Per browser: opening the same thread on another device needs a server read of the owner's
- * latest thread, which does not exist yet.
+ * The /core page also reads the owner's latest thread on the server, so another browser or
+ * device opens the same thread (see lib/core-chat/latest-thread.ts for the choice rules).
  */
 const KEY_LATEST = 'rocket.core.latestRequestId';
 const KEY_DRAFT = 'rocket.core.draft';
 const KEY_THEME = 'rocket.core.theme';
+/**
+ * Set for this tab while the owner chose "New conversation" and has not sent anything yet,
+ * so reopening /core in the same tab stays empty instead of reopening the latest thread.
+ */
+const KEY_NEW = 'rocket.core.newConversation';
 
 type Theme = 'system' | 'light' | 'dark';
 
@@ -67,6 +79,23 @@ function writeStored(key: string, value: string | null) {
   }
 }
 
+function readSession(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key: string, value: string | null) {
+  try {
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable; the choice lasts for this page only.
+  }
+}
+
 function newKey(prefix: string): string {
   const id =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -77,7 +106,12 @@ function newKey(prefix: string): string {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export function CoreChat() {
+export function CoreChat({
+  serverLatest = SERVER_LATEST_UNKNOWN,
+}: {
+  /** The owner's latest thread, read on the server for this page load. */
+  serverLatest?: ServerLatestThread;
+} = {}) {
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [draft, setDraftState] = useState('');
   const [busy, setBusy] = useState(false);
@@ -101,7 +135,10 @@ export function CoreChat() {
   const follows = useRef(new Map<string, { cancelled: boolean }>());
   const localCounter = useRef(0);
   const checkAgainRef = useRef<(requestId: string) => Promise<void>>(async () => {});
-  const loadThreadRef = useRef<() => Promise<void>>(async () => {});
+  const loadThreadRef = useRef<(head?: string | null) => Promise<void>>(async () => {});
+  const router = useRouter();
+  const serverLatestRef = useRef(serverLatest);
+  const openedOnce = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
@@ -180,8 +217,22 @@ export function CoreChat() {
     [updateTurn],
   );
 
-  const loadThread = useCallback(async () => {
-    const head = readStored(KEY_LATEST);
+  const loadThread = useCallback(async (requestedHead?: string | null) => {
+    let head: string | null;
+    if (requestedHead !== undefined) {
+      head = requestedHead;
+    } else if (!openedOnce.current) {
+      head = chooseThreadOnOpen({
+        localId: readStored(KEY_LATEST),
+        server: serverLatestRef.current,
+        newConversationPending: readSession(KEY_NEW) === '1',
+      });
+    } else {
+      head = readStored(KEY_LATEST);
+    }
+    openedOnce.current = true;
+    if (head) writeStored(KEY_LATEST, head);
+    else if (requestedHead === null || serverLatestRef.current.known) writeStored(KEY_LATEST, null);
     const savedDraft = readStored(KEY_DRAFT);
     if (savedDraft) setDraftState((d) => (d === '' ? savedDraft : d));
     if (!head) {
@@ -216,6 +267,7 @@ export function CoreChat() {
     } else if (page.reason === 'not_found') {
       // The thread is gone (retention or another account). Start fresh.
       writeStored(KEY_LATEST, null);
+      pagingHead.current = null;
       setTurns([]);
       setOlderCursor(null);
       setHistoryFailed(false);
@@ -284,9 +336,37 @@ export function CoreChat() {
     };
   }, [loadThread]);
 
+  // The server re-read the owner's latest thread (router.refresh). If the owner used
+  // another thread last on another device, open that one instead.
+  useEffect(() => {
+    const previous = serverLatestRef.current;
+    if (!openedOnce.current || previous === serverLatest) {
+      serverLatestRef.current = serverLatest;
+      return;
+    }
+    // A send in progress finishes first; this runs again when busy clears.
+    if (busy) return;
+    serverLatestRef.current = serverLatest;
+    const openId = pagingHead.current ?? readStored(KEY_LATEST);
+    const next = threadOnReturn({
+      openId,
+      server: serverLatest,
+      newConversationPending: readSession(KEY_NEW) === '1',
+    });
+    if (next && next !== openId) {
+      follows.current.forEach((t) => {
+        t.cancelled = true;
+      });
+      follows.current.clear();
+      stickToBottom.current = true;
+      void loadThreadRef.current(next);
+    }
+  }, [serverLatest, busy]);
+
   // Coming back to the tab, or back online: reload failed history and re-check running turns.
   useEffect(() => {
     const resume = () => {
+      if (serverLatestRef.current.known) router.refresh();
       if (historyFailed) {
         void loadThreadRef.current();
         return;
@@ -311,7 +391,7 @@ export function CoreChat() {
       window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [historyFailed]);
+  }, [historyFailed, router]);
 
   const loadOlder = async () => {
     const head = pagingHead.current;
@@ -345,7 +425,10 @@ export function CoreChat() {
         (t) => t.key === localKey,
         (t) => ({ ...applyPayload(t, sent.value), key: id ?? t.key, idempotencyKey: null }),
       );
-      if (id) writeStored(KEY_LATEST, id);
+      if (id) {
+        writeStored(KEY_LATEST, id);
+        writeSession(KEY_NEW, null);
+      }
       if (!pagingHead.current) pagingHead.current = id ?? null;
       setBusy(false);
       setBanner(null);
@@ -473,6 +556,7 @@ export function CoreChat() {
     pagingHead.current = null;
     writeStored(KEY_LATEST, null);
     writeStored(KEY_DRAFT, null);
+    writeSession(KEY_NEW, '1');
     setTurns([]);
     setOlderCursor(null);
     setCorrectingKey(null);
