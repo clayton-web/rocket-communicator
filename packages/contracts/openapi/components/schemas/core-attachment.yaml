@@ -1,0 +1,82 @@
+components:
+  schemas:
+    CoreAttachmentKind:
+      type: string
+      enum: [image, document]
+    CoreAttachmentOrigin:
+      type: string
+      enum: [owner_upload, assistant_result]
+      description: >-
+        owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot
+        produced it (for example an edited photo returned through a relay).
+    CoreAttachment:
+      type: object
+      description: >-
+        One photo or document in a Core conversation. General purpose: the same shape serves
+        owner uploads and files an assistant or delegated bot returns. Visible only to the actor
+        who owns it. No storage path, bucket name, or byte content is ever returned.
+      required:
+        - attachmentId
+        - kind
+        - contentType
+        - byteSize
+        - sha256
+        - fileName
+        - createdAt
+        - requestId
+        - origin
+        - available
+      properties:
+        attachmentId:
+          type: string
+          maxLength: 64
+        kind:
+          $ref: '#/components/schemas/CoreAttachmentKind'
+        contentType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp, image/heic, application/pdf]
+          description: Detected from the file's leading bytes, never trusted from the client.
+        byteSize:
+          type: integer
+          minimum: 1
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+        fileName:
+          type: string
+          maxLength: 200
+          description: Sanitized display name. Not used in any storage path.
+        createdAt:
+          type: string
+        requestId:
+          type: [string, 'null']
+          maxLength: 64
+          description: >-
+            The Core request this attachment belongs to: the turn it was sent with, or the turn
+            whose result produced it. Null until an owner upload is sent.
+        origin:
+          $ref: '#/components/schemas/CoreAttachmentOrigin'
+        derivedFromAttachmentId:
+          type: [string, 'null']
+          maxLength: 64
+          description: For an edited or corrected file, the attachment it was made from.
+        producer:
+          type: [string, 'null']
+          maxLength: 128
+          description: >-
+            assistant_result only. Opaque id of what produced it, such as a relay delegation
+            reference. Never a credential.
+        available:
+          type: boolean
+          description: False once the attachment was deleted or its retention period ended.
+    CoreAttachmentList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/CoreAttachment'

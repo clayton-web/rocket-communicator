@@ -106,6 +106,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/core/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the signed-in owner's attachments for one request, or the unsent ones */
+        get: operations["listCoreAttachments"];
+        put?: never;
+        /**
+         * Upload one photo or document for a later Core turn
+         * @description multipart/form-data with one part named file. JPEG, PNG, WebP, HEIC or PDF, detected from the leading bytes; at most 4 MB per file. The attachment stays unsent until a Core ask turn names it in attachmentIds.
+         */
+        post: operations["uploadCoreAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/core/attachments/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        /** Read one attachment's metadata */
+        get: operations["getCoreAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/task-suggestions": {
         parameters: {
             query?: never;
@@ -1506,6 +1546,8 @@ export interface components {
             objective?: string;
             /** @description Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent. */
             message?: string;
+            /** @description Ask turns only. Unsent attachments of the same actor to send with this turn. A replay with the same idempotencyKey may repeat ids already sent with that request. */
+            attachmentIds?: string[];
         };
         CoreTurnResponse: {
             requestId: string;
@@ -1546,6 +1588,34 @@ export interface components {
             items: components["schemas"]["CoreConversationItem"][];
             /** @description Pass back as cursor for older turns. Null at the start of the thread. */
             nextCursor: string | null;
+        };
+        /** @description One photo or document in a Core conversation. General purpose: the same shape serves owner uploads and files an assistant or delegated bot returns. Visible only to the actor who owns it. No storage path, bucket name, or byte content is ever returned. */
+        CoreAttachment: {
+            attachmentId: string;
+            kind: components["schemas"]["CoreAttachmentKind"];
+            /**
+             * @description Detected from the file's leading bytes, never trusted from the client.
+             * @enum {string}
+             */
+            contentType: "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "application/pdf";
+            byteSize: number;
+            sha256: string;
+            /** @description Sanitized display name. Not used in any storage path. */
+            fileName: string;
+            createdAt: string;
+            /** @description The Core request this attachment belongs to: the turn it was sent with, or the turn whose result produced it. Null until an owner upload is sent. */
+            requestId: string | null;
+            origin: components["schemas"]["CoreAttachmentOrigin"];
+            /** @description For an edited or corrected file, the attachment it was made from. */
+            derivedFromAttachmentId?: string | null;
+            /** @description assistant_result only. Opaque id of what produced it, such as a relay delegation reference. Never a credential. */
+            producer?: string | null;
+            /** @description False once the attachment was deleted or its retention period ended. */
+            available: boolean;
+        };
+        CoreAttachmentList: {
+            /** @description Newest first. */
+            items: components["schemas"]["CoreAttachment"][];
         };
         /**
          * @description The only authenticated application role in version one (D048).
@@ -2797,6 +2867,13 @@ export interface components {
             externalAction: "unknown" | "none_recorded" | "recorded";
             detail?: string | null;
         };
+        /** @enum {string} */
+        CoreAttachmentKind: "image" | "document";
+        /**
+         * @description owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot produced it (for example an edited photo returned through a relay).
+         * @enum {string}
+         */
+        CoreAttachmentOrigin: "owner_upload" | "assistant_result";
         CoreConversationItem: {
             requestId: string;
             parentRequestId?: string | null;
@@ -2812,6 +2889,8 @@ export interface components {
             textRetained: boolean;
             outcomeKind?: string | null;
             errorClass?: string | null;
+            /** @description Attachments sent with this turn. Omitted when there are none. */
+            attachments?: components["schemas"]["CoreAttachment"][];
         };
         /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
@@ -3320,6 +3399,114 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    listCoreAttachments: {
+        parameters: {
+            query?: {
+                /** @description Omit to list attachments not yet sent with any request. */
+                requestId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreAttachmentList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    uploadCoreAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Stored privately */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreAttachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The file is larger than the limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file type is not supported */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too many unsent attachments, or the storage allowance is used up */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getCoreAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The attachment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreAttachment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     listTaskSuggestions: {

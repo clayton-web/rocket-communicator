@@ -15,6 +15,7 @@
 
 package com.aicommunication.assistant.contracts.models
 
+import com.aicommunication.assistant.contracts.models.CoreAttachment
 
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -34,6 +35,7 @@ import java.io.Serializable
  * @param answer 
  * @param outcomeKind 
  * @param errorClass 
+ * @param attachments Attachments sent with this turn. Omitted when there are none.
  */
 
 
@@ -72,7 +74,11 @@ data class CoreConversationItem (
     val outcomeKind: kotlin.String? = null,
 
     @Json(name = "errorClass")
-    val errorClass: kotlin.String? = null
+    val errorClass: kotlin.String? = null,
+
+    /* Attachments sent with this turn. Omitted when there are none. */
+    @Json(name = "attachments")
+    val attachments: kotlin.collections.List<CoreAttachment>? = null
 
 ) : Serializable {
     companion object {

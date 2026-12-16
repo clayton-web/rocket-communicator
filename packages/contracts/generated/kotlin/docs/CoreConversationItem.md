@@ -15,6 +15,7 @@
 | **answer** | **kotlin.String** |  |  [optional] |
 | **outcomeKind** | **kotlin.String** |  |  [optional] |
 | **errorClass** | **kotlin.String** |  |  [optional] |
+| **attachments** | [**kotlin.collections.List&lt;CoreAttachment&gt;**](CoreAttachment.md) | Attachments sent with this turn. Omitted when there are none. |  [optional] |
 
 
 <a id="Kind"></a>
