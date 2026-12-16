@@ -53,7 +53,7 @@ interface AttachmentRow {
   producer: string | null;
   createdAt: Date;
   attachedAt: Date | null;
-  deletedAt: Date | null;
+  removedAt: Date | null;
   purgedAt: Date | null;
 }
 
@@ -88,7 +88,7 @@ export function toAttachmentDto(row: AttachmentRow): AttachmentDto {
     createdAt: row.createdAt.toISOString(),
     requestId: row.requestId,
     origin: row.origin as AttachmentOrigin,
-    available: row.deletedAt === null && row.purgedAt === null,
+    available: row.removedAt === null && row.purgedAt === null,
   };
   if (row.derivedFromId !== null) dto.derivedFromAttachmentId = row.derivedFromId;
   if (row.producer !== null) dto.producer = row.producer;
@@ -99,7 +99,7 @@ function liveWhere(actor: AttachmentActor) {
   return {
     organizationId: actor.organizationId,
     actorId: actor.actorId,
-    deletedAt: null,
+    removedAt: null,
     purgedAt: null,
   };
 }
@@ -143,7 +143,7 @@ export async function createAttachment(
     }
   }
   const stored = await db.coreAttachment.aggregate({
-    where: { organizationId: actor.organizationId, deletedAt: null, purgedAt: null },
+    where: { organizationId: actor.organizationId, removedAt: null, purgedAt: null },
     _sum: { byteSize: true },
   });
   if ((stored._sum.byteSize ?? 0) + input.bytes.length > ORGANIZATION_STORAGE_MAX_BYTES) {
@@ -269,7 +269,7 @@ export async function checkAttachmentsForTurn(
   }
   let replayRequestId: string | null | undefined;
   for (const row of rows) {
-    if (row.deletedAt !== null || row.purgedAt !== null) {
+    if (row.removedAt !== null || row.purgedAt !== null) {
       throw new AttachmentError('NOT_AVAILABLE', 'An attachment is no longer available.');
     }
     if (row.requestId === null) continue;

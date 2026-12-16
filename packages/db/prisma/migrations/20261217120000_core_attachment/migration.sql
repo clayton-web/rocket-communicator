@@ -26,7 +26,7 @@ CREATE TABLE "core_attachment" (
     "producer" VARCHAR(128),
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "attached_at" TIMESTAMPTZ(3),
-    "deleted_at" TIMESTAMPTZ(3),
+    "removed_at" TIMESTAMPTZ(3),
     "purged_at" TIMESTAMPTZ(3),
 
     CONSTRAINT "core_attachment_pkey" PRIMARY KEY ("id"),
