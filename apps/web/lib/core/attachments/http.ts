@@ -35,6 +35,7 @@ export function attachmentErrorResponse(error: AttachmentError): Response {
     case 'UNSUPPORTED_TYPE':
       return jsonErrorResponse('VALIDATION_ERROR', error.message, 415);
     case 'EMPTY':
+    case 'PRODUCER':
     case 'TOO_MANY':
       return jsonErrorResponse('VALIDATION_ERROR', error.message, 400);
     case 'QUOTA':
@@ -42,6 +43,7 @@ export function attachmentErrorResponse(error: AttachmentError): Response {
     case 'NOT_FOUND':
       return jsonErrorResponse('NOT_FOUND', error.message, 404);
     case 'NOT_AVAILABLE':
+    case 'ON_HOLD':
     case 'ALREADY_SENT':
       return jsonErrorResponse('DOMAIN_CONFLICT', error.message, 409);
   }

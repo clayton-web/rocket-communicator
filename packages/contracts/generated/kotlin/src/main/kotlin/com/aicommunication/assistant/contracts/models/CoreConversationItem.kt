@@ -36,6 +36,7 @@ import java.io.Serializable
  * @param outcomeKind 
  * @param errorClass 
  * @param attachments Attachments sent with this turn. Omitted when there are none.
+ * @param resultAttachments Files the shared assistant produced for this turn (edited photos, drafts), also listed in attachments with origin assistant_result. Omitted when there are none.
  */
 
 
@@ -78,7 +79,11 @@ data class CoreConversationItem (
 
     /* Attachments sent with this turn. Omitted when there are none. */
     @Json(name = "attachments")
-    val attachments: kotlin.collections.List<CoreAttachment>? = null
+    val attachments: kotlin.collections.List<CoreAttachment>? = null,
+
+    /* Files the shared assistant produced for this turn (edited photos, drafts), also listed in attachments with origin assistant_result. Omitted when there are none. */
+    @Json(name = "resultAttachments")
+    val resultAttachments: kotlin.collections.List<CoreAttachment>? = null
 
 ) : Serializable {
     companion object {

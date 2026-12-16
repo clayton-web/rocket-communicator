@@ -14,7 +14,7 @@ import {
   type AttachmentKind,
   type AttachmentOrigin,
 } from './limits';
-import { storageKeyFor, type AttachmentStorage } from './storage';
+import { SIGNED_URL_TTL_SECONDS, storageKeyFor, type AttachmentStorage } from './storage';
 
 export interface AttachmentActor {
   organizationId: string;
@@ -65,6 +65,8 @@ export type AttachmentErrorCode =
   | 'NOT_FOUND'
   | 'NOT_AVAILABLE'
   | 'ALREADY_SENT'
+  | 'ON_HOLD'
+  | 'PRODUCER'
   | 'TOO_MANY';
 
 export class AttachmentError extends Error {
@@ -88,7 +90,11 @@ export function toAttachmentDto(row: AttachmentRow): AttachmentDto {
     createdAt: row.createdAt.toISOString(),
     requestId: row.requestId,
     origin: row.origin as AttachmentOrigin,
-    available: row.removedAt === null && row.purgedAt === null,
+    // A relay return slot stays unavailable until its bytes are verified.
+    available:
+      row.removedAt === null &&
+      row.purgedAt === null &&
+      !row.storageKey.startsWith('core-pending/'),
   };
   if (row.derivedFromId !== null) dto.derivedFromAttachmentId = row.derivedFromId;
   if (row.producer !== null) dto.producer = row.producer;
@@ -149,6 +155,14 @@ export async function createAttachment(
   if ((stored._sum.byteSize ?? 0) + input.bytes.length > ORGANIZATION_STORAGE_MAX_BYTES) {
     throw new AttachmentError('QUOTA', 'The attachment storage allowance is used up.');
   }
+  if (
+    origin === 'assistant_result' &&
+    input.producer !== undefined &&
+    input.producer !== null &&
+    !isCapabilityName(input.producer)
+  ) {
+    throw new AttachmentError('PRODUCER', 'producer must be a Core capability name.');
+  }
   if (input.derivedFromId) {
     const source = await db.coreAttachment.findFirst({
       where: {
@@ -203,7 +217,12 @@ export async function listAttachments(
     where:
       requestId === null
         ? { ...liveWhere(actor), requestId: null }
-        : { organizationId: actor.organizationId, actorId: actor.actorId, requestId },
+        : {
+            organizationId: actor.organizationId,
+            actorId: actor.actorId,
+            requestId,
+            NOT: { storageKey: { startsWith: 'core-pending/' } },
+          },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: ATTACHMENT_LIST_MAX,
   });
@@ -235,6 +254,7 @@ export async function attachmentsByRequest(
       organizationId: actor.organizationId,
       actorId: actor.actorId,
       requestId: { in: [...requestIds] },
+      NOT: { storageKey: { startsWith: 'core-pending/' } },
     },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
@@ -269,7 +289,11 @@ export async function checkAttachmentsForTurn(
   }
   let replayRequestId: string | null | undefined;
   for (const row of rows) {
-    if (row.removedAt !== null || row.purgedAt !== null) {
+    if (
+      row.removedAt !== null ||
+      row.purgedAt !== null ||
+      row.storageKey.startsWith('core-pending/')
+    ) {
       throw new AttachmentError('NOT_AVAILABLE', 'An attachment is no longer available.');
     }
     if (row.requestId === null) continue;
@@ -312,4 +336,149 @@ export async function associateAttachments(
     throw new AttachmentError('ALREADY_SENT', 'An attachment was sent with another turn.');
   }
   return result.count;
+}
+
+/** A capability name, optionally with ':' and the id of the bot or run that produced the file. */
+const CAPABILITY_NAME = /^[a-z][a-z0-9-]{0,63}(:[A-Za-z0-9._-]{1,63})?$/;
+
+export function isCapabilityName(value: unknown): value is string {
+  return typeof value === 'string' && CAPABILITY_NAME.test(value);
+}
+
+/** True while the request, or a direct context source of it, is on an active hold. */
+export async function requestOnHold(
+  db: DbClient,
+  organizationId: string,
+  requestId: string,
+): Promise<boolean> {
+  const sources = new Set<string>([requestId]);
+  const executions = await db.coreExecution.findMany({
+    where: { organizationId, requestId },
+    select: { contextRefs: true },
+  });
+  for (const execution of executions) {
+    const refs = execution.contextRefs as { conversationRequestIds?: unknown } | null;
+    if (Array.isArray(refs?.conversationRequestIds)) {
+      for (const id of refs.conversationRequestIds) if (typeof id === 'string') sources.add(id);
+    }
+  }
+  const held = await db.coreRetentionHold.count({
+    where: { organizationId, requestId: { in: [...sources] }, releasedAt: null },
+  });
+  return held > 0;
+}
+
+export interface AttachmentDetailDto extends AttachmentDto {
+  downloadUrl: string | null;
+  downloadUrlExpiresAt: string | null;
+}
+
+/**
+ * A link the worker reads through: the server mints it on the worker's behalf.
+ * Same shape as the owner's preview link.
+ */
+/**
+ * Metadata plus a short-lived signed link, only while the attachment is available.
+ * The link is minted by the server after the actor check; the storage key never leaves
+ * the server except inside that signed link.
+ */
+export async function getAttachmentDetail(
+  db: DbClient,
+  storage: AttachmentStorage,
+  actor: AttachmentActor,
+  attachmentId: string,
+  now: Date = new Date(),
+): Promise<AttachmentDetailDto | null> {
+  const row = await db.coreAttachment.findFirst({
+    where: { id: attachmentId, organizationId: actor.organizationId, actorId: actor.actorId },
+  });
+  if (!row) return null;
+  const dto = toAttachmentDto(row);
+  if (!dto.available) return { ...dto, downloadUrl: null, downloadUrlExpiresAt: null };
+  const signed = await storage.signedDownloadUrl(row.storageKey, SIGNED_URL_TTL_SECONDS, now);
+  return {
+    ...dto,
+    downloadUrl: signed.url,
+    downloadUrlExpiresAt: signed.expiresAt.toISOString(),
+  };
+}
+
+/**
+ * Owner delete: marks the row removed (access ends), then removes the stored object.
+ * Idempotent. Refused while the attachment's request is on hold.
+ */
+export async function deleteAttachment(
+  db: DbClient,
+  storage: AttachmentStorage,
+  actor: AttachmentActor,
+  attachmentId: string,
+  now: Date = new Date(),
+): Promise<AttachmentDto | null> {
+  const row = await db.coreAttachment.findFirst({
+    where: { id: attachmentId, organizationId: actor.organizationId, actorId: actor.actorId },
+  });
+  if (!row) return null;
+  if (row.requestId !== null && (await requestOnHold(db, actor.organizationId, row.requestId))) {
+    throw new AttachmentError('ON_HOLD', 'This attachment is kept because its request is on hold.');
+  }
+  let current = row;
+  if (row.removedAt === null && row.purgedAt === null) {
+    current = await db.coreAttachment.update({
+      where: { id: row.id },
+      data: { removedAt: now },
+    });
+  }
+  if (current.objectRemovedAt === null) {
+    await storage.remove([current.storageKey]);
+    await db.$executeRaw`SELECT "core_mark_attachment_object_removed"(${actor.organizationId}::varchar, ${current.id}::varchar)`;
+    current = (await db.coreAttachment.findUnique({ where: { id: current.id } })) ?? current;
+  }
+  return toAttachmentDto(current);
+}
+
+/** Phase 1 of retention: mark expired attachments purged. Returns how many were marked. */
+export async function markExpiredAttachments(
+  db: DbClient,
+  organizationId: string,
+  actor: string,
+  limit = 500,
+): Promise<number> {
+  const rows = await db.$queryRaw<Array<{ attachments_purged: number }>>`
+    SELECT "attachments_purged" FROM "core_mark_expired_attachments"(
+      ${organizationId}::varchar, ${actor}::varchar, ${limit}::integer)`;
+  return Number(rows[0]?.attachments_purged ?? 0);
+}
+
+/**
+ * Phase 2 of retention: remove stored objects for purged or deleted rows whose object is
+ * still there. Safe to repeat; a failure leaves the row pending for the next run.
+ */
+export async function removeRetiredAttachmentObjects(
+  db: DbClient,
+  storage: AttachmentStorage,
+  organizationId: string,
+  limit = 100,
+): Promise<{ removed: number; failed: number }> {
+  const rows = await db.coreAttachment.findMany({
+    where: {
+      organizationId,
+      objectRemovedAt: null,
+      OR: [{ purgedAt: { not: null } }, { removedAt: { not: null } }],
+    },
+    select: { id: true, storageKey: true },
+    orderBy: { createdAt: 'asc' },
+    take: Math.min(Math.max(limit, 1), 500),
+  });
+  let removed = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      await storage.remove([row.storageKey]);
+      await db.$executeRaw`SELECT "core_mark_attachment_object_removed"(${organizationId}::varchar, ${row.id}::varchar)`;
+      removed += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { removed, failed };
 }

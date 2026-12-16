@@ -20,7 +20,7 @@ import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
 /**
- * owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot produced it (for example an edited photo returned through a relay).
+ * owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot produced it (for example an edited photo or a drafted document).
  *
  * Values: owner_upload,assistant_result
  */

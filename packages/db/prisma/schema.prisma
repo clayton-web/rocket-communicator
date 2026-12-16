@@ -1620,6 +1620,7 @@ model CoreAttachment {
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   attachedAt     DateTime? @map("attached_at") @db.Timestamptz(3)
   removedAt      DateTime? @map("removed_at") @db.Timestamptz(3)
+  objectRemovedAt DateTime? @map("object_removed_at") @db.Timestamptz(3)
   purgedAt       DateTime? @map("purged_at") @db.Timestamptz(3)
 
   @@index([organizationId, actorId, requestId, createdAt(sort: Desc)], map: "core_attachment_org_actor_request_idx")

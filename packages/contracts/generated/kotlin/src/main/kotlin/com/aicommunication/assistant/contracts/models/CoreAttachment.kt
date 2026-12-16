@@ -36,7 +36,9 @@ import java.io.Serializable
  * @param origin 
  * @param available False once the attachment was deleted or its retention period ended.
  * @param derivedFromAttachmentId For an edited or corrected file, the attachment it was made from.
- * @param producer assistant_result only. Opaque id of what produced it, such as a relay delegation reference. Never a credential.
+ * @param producer assistant_result only. What produced the file: a Core capability name (for example photo-edit or ad-draft), optionally followed by ':' and the id of the bot or run that produced it (for example photo-edit:run-7f3a). Never a credential.
+ * @param downloadUrl Present on the single-attachment read only, when available: a short-lived signed link to the bytes, for preview, download, or the worker. Null otherwise.
+ * @param downloadUrlExpiresAt When downloadUrl stops working.
  */
 
 
@@ -80,9 +82,17 @@ data class CoreAttachment (
     @Json(name = "derivedFromAttachmentId")
     val derivedFromAttachmentId: kotlin.String? = null,
 
-    /* assistant_result only. Opaque id of what produced it, such as a relay delegation reference. Never a credential. */
+    /* assistant_result only. What produced the file: a Core capability name (for example photo-edit or ad-draft), optionally followed by ':' and the id of the bot or run that produced it (for example photo-edit:run-7f3a). Never a credential. */
     @Json(name = "producer")
-    val producer: kotlin.String? = null
+    val producer: kotlin.String? = null,
+
+    /* Present on the single-attachment read only, when available: a short-lived signed link to the bytes, for preview, download, or the worker. Null otherwise. */
+    @Json(name = "downloadUrl")
+    val downloadUrl: kotlin.String? = null,
+
+    /* When downloadUrl stops working. */
+    @Json(name = "downloadUrlExpiresAt")
+    val downloadUrlExpiresAt: kotlin.String? = null
 
 ) : Serializable {
     companion object {

@@ -229,6 +229,14 @@ components:
           description: Attachments sent with this turn. Omitted when there are none.
           items:
             $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
+        resultAttachments:
+          type: array
+          maxItems: 10
+          description: >-
+            Files the shared assistant produced for this turn (edited photos, drafts), also
+            listed in attachments with origin assistant_result. Omitted when there are none.
+          items:
+            $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
     CoreConversationPage:
       type: object
       required: [items, nextCursor]

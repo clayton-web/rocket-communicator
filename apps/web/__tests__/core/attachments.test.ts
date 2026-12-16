@@ -227,7 +227,7 @@ describe('attachment routes', () => {
       params(mine.attachmentId),
     );
     expect(read.status).toBe(200);
-    expect(await read.json()).toEqual(mine);
+    expect(await read.json()).toMatchObject(mine);
 
     for (const someoneElse of [otherActor, otherOrg]) {
       vi.mocked(requireOwnerSession).mockResolvedValue(someoneElse);
@@ -380,14 +380,14 @@ describe('attachment routes', () => {
         origin: 'assistant_result',
         requestId,
         derivedFromId: original.attachmentId,
-        producer: 'relay:synthetic-delegation-1',
+        producer: 'photo-edit',
       },
     );
     expect(edited).toMatchObject({
       origin: 'assistant_result',
       requestId,
       derivedFromAttachmentId: original.attachmentId,
-      producer: 'relay:synthetic-delegation-1',
+      producer: 'photo-edit',
     });
     const page = await (
       await conversation(get(`/api/v1/core/conversation?requestId=${requestId}`))

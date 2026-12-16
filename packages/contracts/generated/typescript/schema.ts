@@ -136,11 +136,15 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Read one attachment's metadata */
+        /** Read one attachment's metadata, with a short-lived signed link when available */
         get: operations["getCoreAttachment"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete one attachment's stored bytes
+         * @description Removes the stored file and keeps a metadata row marked unavailable. Repeating it succeeds. Refused with DOMAIN_CONFLICT while the request it belongs to is on a legal or professional hold. Owner uploads not yet sent are not on any request and can be deleted.
+         */
+        delete: operations["deleteCoreAttachment"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1608,8 +1612,12 @@ export interface components {
             origin: components["schemas"]["CoreAttachmentOrigin"];
             /** @description For an edited or corrected file, the attachment it was made from. */
             derivedFromAttachmentId?: string | null;
-            /** @description assistant_result only. Opaque id of what produced it, such as a relay delegation reference. Never a credential. */
+            /** @description assistant_result only. What produced the file: a Core capability name (for example photo-edit or ad-draft), optionally followed by ':' and the id of the bot or run that produced it (for example photo-edit:run-7f3a). Never a credential. */
             producer?: string | null;
+            /** @description Present on the single-attachment read only, when available: a short-lived signed link to the bytes, for preview, download, or the worker. Null otherwise. */
+            downloadUrl?: string | null;
+            /** @description When downloadUrl stops working. */
+            downloadUrlExpiresAt?: string | null;
             /** @description False once the attachment was deleted or its retention period ended. */
             available: boolean;
         };
@@ -2870,7 +2878,7 @@ export interface components {
         /** @enum {string} */
         CoreAttachmentKind: "image" | "document";
         /**
-         * @description owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot produced it (for example an edited photo returned through a relay).
+         * @description owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot produced it (for example an edited photo or a drafted document).
          * @enum {string}
          */
         CoreAttachmentOrigin: "owner_upload" | "assistant_result";
@@ -2891,6 +2899,8 @@ export interface components {
             errorClass?: string | null;
             /** @description Attachments sent with this turn. Omitted when there are none. */
             attachments?: components["schemas"]["CoreAttachment"][];
+            /** @description Files the shared assistant produced for this turn (edited photos, drafts), also listed in attachments with origin assistant_result. Omitted when there are none. */
+            resultAttachments?: components["schemas"]["CoreAttachment"][];
         };
         /** @enum {string} */
         SummaryPointKind: "confirmed_fact" | "request" | "commitment" | "amount" | "deadline" | "risk" | "inference" | "missing_information" | "next_action";
@@ -3495,7 +3505,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The attachment */
+            /** @description The attachment, with downloadUrl and downloadUrlExpiresAt */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3507,6 +3517,40 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    deleteCoreAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted, or already deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreAttachment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description The attachment's request is on hold */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     listTaskSuggestions: {

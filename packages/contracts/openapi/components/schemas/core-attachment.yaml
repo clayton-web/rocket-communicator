@@ -8,7 +8,7 @@ components:
       enum: [owner_upload, assistant_result]
       description: >-
         owner_upload: the owner sent it. assistant_result: an assistant or a delegated bot
-        produced it (for example an edited photo returned through a relay).
+        produced it (for example an edited photo or a drafted document).
     CoreAttachment:
       type: object
       description: >-
@@ -64,9 +64,20 @@ components:
         producer:
           type: [string, 'null']
           maxLength: 128
+          pattern: '^[a-z][a-z0-9-]{0,63}(:[A-Za-z0-9._-]{1,63})?$'
           description: >-
-            assistant_result only. Opaque id of what produced it, such as a relay delegation
-            reference. Never a credential.
+            assistant_result only. What produced the file: a Core capability name (for example
+            photo-edit or ad-draft), optionally followed by ':' and the id of the bot or run
+            that produced it (for example photo-edit:run-7f3a). Never a credential.
+        downloadUrl:
+          type: [string, 'null']
+          maxLength: 4096
+          description: >-
+            Present on the single-attachment read only, when available: a short-lived signed
+            link to the bytes, for preview, download, or the worker. Null otherwise.
+        downloadUrlExpiresAt:
+          type: [string, 'null']
+          description: When downloadUrl stops working.
         available:
           type: boolean
           description: False once the attachment was deleted or its retention period ended.

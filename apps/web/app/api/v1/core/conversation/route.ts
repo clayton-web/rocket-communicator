@@ -50,7 +50,11 @@ export async function GET(request: Request) {
         ...page,
         items: page.items.map((item) => {
           const attachments = byRequest.get(item.requestId);
-          return attachments ? { ...item, attachments } : item;
+          if (!attachments) return item;
+          const results = attachments.filter((a) => a.origin === 'assistant_result');
+          return results.length > 0
+            ? { ...item, attachments, resultAttachments: results }
+            : { ...item, attachments };
         }),
       });
     } catch (error) {
