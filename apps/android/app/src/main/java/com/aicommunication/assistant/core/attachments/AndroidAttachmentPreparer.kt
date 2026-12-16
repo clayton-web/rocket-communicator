@@ -3,8 +3,10 @@ package com.aicommunication.assistant.core.attachments
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import com.aicommunication.assistant.core.conversation.PendingAttachment
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,17 +70,20 @@ class AndroidAttachmentPreparer(context: Context) : AttachmentPreparer {
             raw.size,
             BitmapFactory.Options().apply { inSampleSize = sample }
         ) ?: return null
-        val longEdge = maxOf(decoded.width, decoded.height)
+        // Re-encoding drops EXIF, including the orientation tag, so apply it to the pixels first;
+        // otherwise portrait phone photos are stored sideways.
+        val upright = applyOrientation(decoded, raw)
+        val longEdge = maxOf(upright.width, upright.height)
         val bitmap = if (longEdge > PHOTO_LONG_EDGE) {
             val scale = PHOTO_LONG_EDGE.toFloat() / longEdge
             Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).toInt().coerceAtLeast(1),
-                (decoded.height * scale).toInt().coerceAtLeast(1),
+                upright,
+                (upright.width * scale).toInt().coerceAtLeast(1),
+                (upright.height * scale).toInt().coerceAtLeast(1),
                 true
             )
         } else {
-            decoded
+            upright
         }
         for (quality in intArrayOf(90, 80, 70)) {
             val out = ByteArrayOutputStream()
@@ -88,6 +93,46 @@ class AndroidAttachmentPreparer(context: Context) : AttachmentPreparer {
         return null
     }
 
+    private fun applyOrientation(bitmap: Bitmap, raw: ByteArray): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(raw)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        if (orientation !in ORIENTATIONS_TO_FIX) return bitmap
+        // Pixel copy rather than a Matrix transform: same result, and it behaves the same under
+        // Robolectric's graphics shadows, which return blank bitmaps from Matrix transforms.
+        val w = bitmap.width
+        val h = bitmap.height
+        val src = IntArray(w * h)
+        bitmap.getPixels(src, 0, w, 0, 0, w, h)
+        val swap = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        val ow = if (swap) h else w
+        val oh = if (swap) w else h
+        val dst = IntArray(ow * oh)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val (nx, ny) = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> (h - 1 - y) to x
+                    ExifInterface.ORIENTATION_ROTATE_180 -> (w - 1 - x) to (h - 1 - y)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> y to (w - 1 - x)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> (w - 1 - x) to y
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> x to (h - 1 - y)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> y to x
+                    else -> (h - 1 - y) to (w - 1 - x) // TRANSVERSE
+                }
+                dst[ny * ow + nx] = src[y * w + x]
+            }
+        }
+        return runCatching {
+            Bitmap.createBitmap(dst, ow, oh, Bitmap.Config.ARGB_8888)
+        }.getOrDefault(bitmap)
+    }
+
     private fun jpegName(name: String): String {
         val base = name.substringBeforeLast('.', name).ifBlank { "photo" }
         return "$base.jpg"
@@ -95,6 +140,15 @@ class AndroidAttachmentPreparer(context: Context) : AttachmentPreparer {
 
     companion object {
         const val PHOTO_LONG_EDGE = 3000
+        private val ORIENTATIONS_TO_FIX = setOf(
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_ROTATE_180,
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL,
+            ExifInterface.ORIENTATION_FLIP_VERTICAL,
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_TRANSVERSE
+        )
         private const val MAX_READ_BYTES = 40 * 1024 * 1024
     }
 }
