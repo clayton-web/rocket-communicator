@@ -117,7 +117,8 @@ export interface ConversationPurgeResult {
  * skipped. Each run, including one that redacts nothing, writes one
  * 'conversation_text_purged' audit event with the actor, cutoff, counts and a
  * sha256 of the affected request ids. Idempotent and batch-limited (500).
- * Nothing schedules it.
+ * The daily pg_cron job (enabled only at activation) calls
+ * core_purge_all_expired_conversation_text; see packages/db/sql/activation.
  */
 export async function purgeExpiredConversationText(
   db: DbClient,
@@ -149,6 +150,70 @@ export async function purgeExpiredConversationText(
     ranAt: new Date(row.run_at),
     cutoff: new Date(row.cutoff),
   };
+}
+
+/**
+ * F4: the direct context sources of each request, the same rule the purge applies:
+ * conversationRequestIds in core_execution.context_refs, or the parent for older
+ * follow-ups whose executions carry no such list.
+ */
+async function contextSources(
+  db: DbClient,
+  organizationId: string,
+  requests: ReadonlyArray<{ id: string; parentId: string | null }>,
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  if (requests.length === 0) return result;
+  const executions = await db.coreExecution.findMany({
+    where: { organizationId, requestId: { in: requests.map((request) => request.id) } },
+    select: { requestId: true, contextRefs: true },
+  });
+  const listed = new Map<string, Set<string>>();
+  for (const execution of executions) {
+    const refs = execution.contextRefs as { conversationRequestIds?: unknown } | null;
+    if (!refs || !Array.isArray(refs.conversationRequestIds)) continue;
+    const set = listed.get(execution.requestId) ?? new Set<string>();
+    for (const id of refs.conversationRequestIds) if (typeof id === 'string') set.add(id);
+    listed.set(execution.requestId, set);
+  }
+  for (const request of requests) {
+    const own = listed.get(request.id);
+    if (own) result.set(request.id, [...own]);
+    else if (request.parentId) result.set(request.id, [request.parentId]);
+  }
+  return result;
+}
+
+/**
+ * F1: purge every organization, repeating each until nothing is left (at most 20
+ * runs per organization). This is the call the daily pg_cron job makes.
+ */
+export async function purgeAllExpiredConversationText(
+  db: DbClient,
+  input: { ranBy: string },
+): Promise<
+  Array<{
+    organizationId: string;
+    runs: number;
+    queueRowsRedacted: number;
+    answersRedacted: number;
+  }>
+> {
+  checkActor(input.ranBy);
+  const rows = await db.$queryRawUnsafe<
+    Array<{
+      organization_id: string;
+      runs: number;
+      queue_rows_redacted: number;
+      answers_redacted: number;
+    }>
+  >('SELECT * FROM "core_purge_all_expired_conversation_text"($1)', input.ranBy);
+  return rows.map((row) => ({
+    organizationId: row.organization_id,
+    runs: Number(row.runs),
+    queueRowsRedacted: Number(row.queue_rows_redacted),
+    answersRedacted: Number(row.answers_redacted),
+  }));
 }
 
 export function requestIdsSha256(requestIds: Iterable<string>): string {
@@ -213,11 +278,26 @@ export async function verifyConversationPurge(
   }
   const requests = await db.coreRequest.findMany({
     where: { organizationId: input.organizationId, id: { in: ids } },
-    select: { id: true, status: true, createdAt: true },
+    select: { id: true, status: true, createdAt: true, parentId: true },
   });
   if (requests.length !== ids.length) problems.push('an affected request is missing');
+  const sources = await contextSources(db, input.organizationId, requests);
+  const sourceIds = [...new Set([...sources.values()].flat())];
+  const sourceRows = sourceIds.length
+    ? await db.coreRequest.findMany({
+        where: { organizationId: input.organizationId, id: { in: sourceIds } },
+        select: { id: true, createdAt: true },
+      })
+    : [];
+  const sourceCreated = new Map(sourceRows.map((row) => [row.id, row.createdAt]));
   for (const request of requests) {
-    if (!(request.createdAt < cutoff)) problems.push(`${request.id} is newer than the cutoff`);
+    // F4: text that copies a source expires with its oldest direct source.
+    let effective = request.createdAt;
+    for (const id of sources.get(request.id) ?? []) {
+      const created = sourceCreated.get(id);
+      if (created && created < effective) effective = created;
+    }
+    if (!(effective < cutoff)) problems.push(`${request.id} is newer than the cutoff`);
     if (['pending', 'running', 'awaiting_approval'].includes(request.status)) {
       problems.push(`${request.id} is active`);
     }
@@ -225,7 +305,7 @@ export async function verifyConversationPurge(
   const holds = await db.coreRetentionHold.findMany({
     where: {
       organizationId: input.organizationId,
-      requestId: { in: ids },
+      requestId: { in: [...new Set([...ids, ...sourceIds])] },
       // Server times, taken under the same lock as the run: a hold placed
       // after the run (even within the same millisecond) does not count.
       placedAt: { lt: event.recordedAt },
@@ -233,6 +313,12 @@ export async function verifyConversationPurge(
     },
     select: { requestId: true },
   });
-  for (const hold of holds) problems.push(`${hold.requestId} was on hold`);
+  const heldAtRun = new Set(holds.map((hold) => hold.requestId));
+  for (const id of ids) {
+    if (heldAtRun.has(id)) problems.push(`${id} was on hold`);
+    else if ((sources.get(id) ?? []).some((source) => heldAtRun.has(source))) {
+      problems.push(`${id} copies text that was on hold`);
+    }
+  }
   return { ok: problems.length === 0, problems, requestIds: ids };
 }

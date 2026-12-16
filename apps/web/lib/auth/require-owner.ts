@@ -3,6 +3,7 @@ import { AuthConfigError } from '@/lib/auth/errors';
 import { getAuthConfig } from '@/lib/auth/config';
 import { isWorkspaceDomainPermitted, workspaceIdentityFromUser } from '@/lib/auth/domain-allowlist';
 import { extractOwnerCredential } from '@/lib/auth/owner-credential';
+import { isOwnerUserPermitted, ownerUserPinFromEnv } from '@/lib/auth/owner-user-pin';
 import { mapSupabaseUserToOwnerActor, mapSupabaseUserToSession } from '@/lib/auth/session';
 import { getRequestContext, type RequestDiagnosticContext } from '@/lib/observability';
 import { createClient } from '@/lib/supabase/server';
@@ -116,6 +117,11 @@ async function resolveAuthenticatedOwner(): Promise<AuthenticatedOwner | null> {
     config.ownerWorkspaceDomain,
   );
   if (!allowlist.permitted) {
+    return null;
+  }
+
+  // Single-user scope: exactly OWNER_USER_ID, and fail closed in Production when unset.
+  if (!isOwnerUserPermitted(user.id, ownerUserPinFromEnv(process.env)).permitted) {
     return null;
   }
 

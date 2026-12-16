@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createTestDatabase } from '@aicaa/db/testing';
 import { nanoToUsd, type SpendLedgerRow } from '@aicaa/rocket-core';
 import { createDurableUsage } from '../src/usage-durable.js';
+import { readOrgStop, recordSpendOverrun } from '../src/org-stop.js';
 
 function row(
   callSequence: number,
@@ -149,6 +150,92 @@ describe('durable usage per call', () => {
       await expect(
         usage.sync({ ...row(1, 'outstanding', 50_000_000), capability: 'step6.readonly' }),
       ).rejects.toThrow('usage_refused:task');
+    } finally {
+      await db.close();
+    }
+  });
+});
+
+describe('reservation overrun (review F8)', () => {
+  const actual = (costNano: number) =>
+    row(1, 'settled', costNano, { inputTokens: 10, outputTokens: 10, measurement: 'actual' });
+
+  it('reports a settled actual above its reservation, and only then', async () => {
+    const db = await createTestDatabase();
+    try {
+      const seen: Array<{ reservedUsd: number; actualUsd: number }> = [];
+      const usage = createDurableUsage(db.prisma, 'org-overrun', {
+        onOverrun: async ({ overrun }) => {
+          seen.push(overrun);
+        },
+      });
+      await usage.sync(row(1, 'outstanding', 1_000_000));
+      await usage.sync(actual(3_000_000));
+      expect(seen).toEqual([
+        { reservedUsd: nanoToUsd(1_000_000), actualUsd: nanoToUsd(3_000_000) },
+      ]);
+
+      const under: unknown[] = [];
+      const second = createDurableUsage(db.prisma, 'org-under', {
+        onOverrun: async (input) => {
+          under.push(input);
+        },
+      });
+      await second.sync(row(1, 'outstanding', 1_000_000));
+      await second.sync(actual(400_000));
+      expect(under).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('reports a reconciled actual above the reservation of an uncertain call', async () => {
+    const db = await createTestDatabase();
+    try {
+      const seen: unknown[] = [];
+      const usage = createDurableUsage(db.prisma, 'org-reconcile', {
+        onOverrun: async (input) => {
+          seen.push(input.overrun);
+        },
+      });
+      await usage.sync(row(1, 'outstanding', 1_000_000));
+      await usage.sync(row(1, 'uncertain', 1_000_000));
+      await usage.sync(actual(2_000_000));
+      expect(seen).toEqual([
+        { reservedUsd: nanoToUsd(1_000_000), actualUsd: nanoToUsd(2_000_000) },
+      ]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('latches the organization (the worker gate then refuses every call) and records an anomaly', async () => {
+    const db = await createTestDatabase();
+    try {
+      const org = 'org-latch';
+      const usage = createDurableUsage(db.prisma, org, {
+        onOverrun: (input) => recordSpendOverrun(db.prisma, org, input),
+      });
+      await usage.sync(row(1, 'outstanding', 1_000_000));
+      await usage.sync(actual(5_000_000));
+      expect((await readOrgStop(db.prisma, org))?.reason).toBe('stop_everything');
+      const anomaly = await db.prisma.coreAuditEvent.findFirstOrThrow({
+        where: { organizationId: org, action: 'spend_reservation_overrun' },
+      });
+      expect(JSON.parse(anomaly.note)).toEqual({
+        callSequence: 1,
+        reservedUsd: nanoToUsd(1_000_000),
+        actualUsd: nanoToUsd(5_000_000),
+        orgStop: 'stop_everything',
+      });
+      // A second overrun never replaces the first latch.
+      await recordSpendOverrun(db.prisma, org, {
+        requestId: anomaly.requestId ?? '',
+        executionId: anomaly.executionId ?? '',
+        callSequence: 2,
+        overrun: { reservedUsd: 0.001, actualUsd: 0.002 },
+      });
+      expect((await readOrgStop(db.prisma, org))?.reason).toBe('stop_everything');
     } finally {
       await db.close();
     }
