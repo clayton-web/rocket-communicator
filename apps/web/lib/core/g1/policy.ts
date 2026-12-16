@@ -123,8 +123,9 @@ const CAPABILITY_WORDS: readonly [ExecutionCapability, RegExp][] = [
 ];
 const DEEPER_WORDS =
   /\b(compare|recommend|should i|strategy|negotiate|why|analyse|analyze|detailed)\b/i;
+// Conservative: any send/post/sign-type verb keeps the turn out of the relay (Core answers read-only).
 const CONSEQUENTIAL_WORDS =
-  /\b(publish|post (it|the ad|this)|send (it|the email)|submit|pay|delete)\b/i;
+  /\b(publish|post|send|submit|pay|delete|e-?transfer|sign (it|the|this))\b/i;
 
 /** Folders whose instructions are relevant to this message. May be empty (general conversation). */
 export function selectFolders(message: string): InstructionFolder[] {

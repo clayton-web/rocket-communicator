@@ -2,6 +2,7 @@ import type { ConversationItem, ContextTurn } from '../ask';
 import { ASK_CONTEXT_INTRO, OWNER_PREFIX, assembleAskPrompt } from '../ask';
 import { STEP6_OBJECTIVE_CAP } from '../step6-queue';
 import { selectFolders } from './policy';
+import type { InstructionFolder } from './policy';
 
 /**
  * G1 operational learning, minimum mechanism. No separate subsystem: it reads the existing
@@ -110,6 +111,92 @@ export function reviewDue(tasksSinceLastReview: number, every = G1_REVIEW_EVERY_
   return tasksSinceLastReview >= every;
 }
 
+const REVIEW_REQUEST =
+  /\b(review (my|our|the) (recent |last )?(tasks|work|requests)|how am i using (you|rocket|grok)|what (could|should) (i|we) (do|improve) better)\b/i;
+
+/** The owner asked for a review in their own words. */
+export function isReviewRequest(message: string): boolean {
+  return REVIEW_REQUEST.test(message);
+}
+
+/** Review trigger: the owner asked, or every G1_REVIEW_EVERY_TASKS finished tasks. */
+export function reviewTrigger(
+  message: string,
+  tasksSinceLastReview: number,
+): 'owner_request' | 'task_count' | null {
+  if (isReviewRequest(message)) return 'owner_request';
+  return reviewDue(tasksSinceLastReview) ? 'task_count' : null;
+}
+
+export const G1_REVIEW_MAX_QUESTIONS = 3;
+export const G1_REVIEW_MAX_RECOMMENDATIONS = 3;
+
+export interface ReviewParts {
+  readonly questions: string[];
+  readonly recommendations: string[];
+}
+
+/**
+ * Read the review answer's numbered parts (2) and (3) and keep at most three items each,
+ * whatever the model wrote. Items are lines starting with '-', '*' or a number.
+ */
+export function parseReviewAnswer(answer: string): ReviewParts {
+  const parts: Record<'2' | '3', string[]> = { '2': [], '3': [] };
+  let current: '2' | '3' | null = null;
+  for (const raw of answer.split('\n')) {
+    const line = raw.trim();
+    const head = /^[#*\s]*\(([123])\)/.exec(line);
+    if (head) {
+      current = head[1] === '1' ? null : (head[1] as '2' | '3');
+      const rest = line.slice(head[0].length).trim();
+      if (current && /\?$/.test(rest)) parts[current].push(rest);
+      continue;
+    }
+    const item = /^(?:[-*•]|\d+[.)])\s+(.+)$/.exec(line);
+    if (current && item?.[1]) parts[current].push(item[1].trim());
+  }
+  return {
+    questions: parts['2'].slice(0, G1_REVIEW_MAX_QUESTIONS),
+    recommendations: parts['3'].slice(0, G1_REVIEW_MAX_RECOMMENDATIONS),
+  };
+}
+
+/** A proposed instruction-folder edit. Proposed only; nothing changes without the owner. */
+export interface FolderEditProposal {
+  readonly id: string;
+  readonly folder: InstructionFolder;
+  readonly section: string;
+  readonly current: string;
+  readonly proposed: string;
+  readonly reason: string;
+  readonly status: 'proposed';
+}
+
+export function proposeFolderEdit(input: Omit<FolderEditProposal, 'status'>): FolderEditProposal {
+  return { ...input, status: 'proposed' };
+}
+
+export type FolderEditResult =
+  | { readonly applied: true; readonly text: string }
+  | { readonly applied: false; readonly reason: 'not_approved' | 'wrong_proposal' | 'stale' };
+
+/**
+ * Apply an approved proposal to the folder text in memory. Requires the owner's explicit
+ * approval of this proposal id, and the current text must still match (no silent overwrite).
+ * Returns the new text; writing it back is the owner's normal reviewed change.
+ */
+export function applyApprovedFolderEdit(
+  folderText: string,
+  proposal: FolderEditProposal,
+  approval: { readonly proposalId: string; readonly decision: 'approved' | 'rejected' } | null,
+): FolderEditResult {
+  if (!approval || approval.decision !== 'approved')
+    return { applied: false, reason: 'not_approved' };
+  if (approval.proposalId !== proposal.id) return { applied: false, reason: 'wrong_proposal' };
+  if (!folderText.includes(proposal.current)) return { applied: false, reason: 'stale' };
+  return { applied: true, text: folderText.replace(proposal.current, () => proposal.proposed) };
+}
+
 export function summaryLine(s: ObservationSummary): string {
   return (
     [
@@ -134,7 +221,8 @@ export const G1_REVIEW_REQUEST =
   'Review the recent tasks below. Write three short parts: (1) what went well or needed correction; ' +
   '(2) up to three specific questions about my workflow, asked only where the answer would change how you work; ' +
   '(3) up to three recommendations for using Grok Bots or the instruction folders better, each with the evidence. ' +
-  'Suggest only; do not change any instruction or bot yourself.';
+  'Suggest only; do not change any instruction or bot yourself. If an instruction folder should change, ' +
+  'quote the current line and the proposed line so I can approve or reject it.';
 
 /**
  * One review prompt inside the fixed ask cap: the review request, the counts, then recent

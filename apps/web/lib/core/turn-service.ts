@@ -54,6 +54,16 @@ import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
+import { isRelayEnabled } from './relay/access';
+import {
+  handleRelayCallback,
+  planRelay,
+  RELAY_ENGINE,
+  startRelayTurn,
+  sweepOrganization,
+  type CallbackResult,
+} from './relay/service';
+import { routeTurn } from './g1/policy';
 import {
   AI_BROWSER_BUDGET,
   buildCoreReport,
@@ -184,8 +194,15 @@ async function present(
   result: TurnPresentation['result'],
 ): Promise<TurnPresentation> {
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
-  const request = await getCoreRequest(db, organizationId, requestId);
-  const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+  let request = await getCoreRequest(db, organizationId, requestId);
+  let execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+  if (execution?.engine === RELAY_ENGINE && execution.status === 'running') {
+    // Relay jobs without a callback in time are closed when the owner next looks.
+    if ((await sweepOrganization(db, await coreRuntime(), organizationId)) > 0) {
+      request = await getCoreRequest(db, organizationId, requestId);
+      execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+    }
+  }
   const approval =
     request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
       ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
@@ -890,6 +907,14 @@ async function refuseCancelOfFinishedRequest(
  * A request left pending by a crash before that transaction is finished by the
  * replay of the same idempotency key.
  */
+/** G1 relay callback (routine -> Rocket); see relay/service.ts. */
+export async function receiveRelayCallback(
+  db: DbClient,
+  input: { raw: string; secretHeader: string | null },
+): Promise<CallbackResult> {
+  return handleRelayCallback(db, await coreRuntime(), input);
+}
+
 async function performAsk(
   db: DbClient,
   runtime: Awaited<ReturnType<typeof coreRuntime>>,
@@ -925,6 +950,33 @@ async function performAsk(
       g1On ? G1_CONTEXT_CANDIDATES : undefined,
     );
     const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
+    // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
+    // webhook; anything not fully configured, allowed and within limits stays with Core.
+    if (isRelayEnabled()) {
+      const plan = await planRelay(db, runtime, {
+        organizationId: command.organizationId,
+        message,
+        decision: g1?.decision ?? routeTurn(message),
+        // performAsk is reached only through requireCoreOwner routes.
+        ownerAuthenticated: true,
+      });
+      if (plan.kind === 'relay') {
+        try {
+          await startRelayTurn(db, runtime, {
+            organizationId: command.organizationId,
+            actorId: command.actorId,
+            requestId: record.id,
+            correlationId,
+            message,
+            recent,
+            plan,
+          });
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+        }
+        return present(db, command.organizationId, record.id, created.created, null);
+      }
+    }
     const assembled = g1 ?? assembleAskPrompt(message, recent);
     const contextDigest = sha256Hex(assembled.prompt);
     try {

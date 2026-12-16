@@ -67,7 +67,10 @@ export function relayLimitsFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): RelayLimits {
   const read = (name: string, fallback: number) => {
-    const n = Number(env[name] ?? '');
+    const raw = env[name];
+    // Unset or blank keeps the default (Number('') is 0, which would silently disable the relay).
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const n = Number(raw);
     return Number.isInteger(n) && n >= 0 && n <= 500 ? n : fallback;
   };
   return {

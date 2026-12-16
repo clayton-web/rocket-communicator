@@ -79,7 +79,7 @@ describe('relay credential access (server-only)', () => {
       attempt: 1,
       task: 'Synthetic comps',
       turns: [],
-      callbackUrl: 'https://rocket.example.test/api/v1/core/relay/callback',
+      callbackUrl: 'https://rocket.example.test/api/v1/core/relay-callback',
     });
     expect(containsNoRelaySecret(JSON.stringify(payload), env)).toBe(true);
     const leaked = 'submit failed for ' + URL_ + ' with ' + KEY + ' / ' + CB;
@@ -133,6 +133,16 @@ describe('relay gate', () => {
     expect(limits).toEqual({ perDay: 10, inFlight: 3 });
     expect(checkRelayGate({ ...base, jobsTodayForOrganization: 10, limits })).toMatchObject({
       reason: 'daily_limit',
+    });
+  });
+});
+
+describe('relay limits defaults', () => {
+  it('unset or blank limits keep 40/day and 3 in flight', () => {
+    expect(relayLimitsFromEnv({})).toEqual({ perDay: 40, inFlight: 3 });
+    expect(relayLimitsFromEnv({ CORE_G1_RELAY_DAILY_LIMIT: ' ' })).toEqual({
+      perDay: 40,
+      inFlight: 3,
     });
   });
 });

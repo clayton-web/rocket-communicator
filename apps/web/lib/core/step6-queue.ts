@@ -38,7 +38,8 @@ export function step6ConversationPrompt(objective: string, priorAnswer: string |
   return `${head}${priorAnswer.trim().slice(0, room)}`;
 }
 
-function turn(domText: string) {
+/** One queue turn holding prompt text (also used by the G1 relay to retain the owner text). */
+export function step6Turn(domText: string) {
   return {
     action: null,
     signals: {
@@ -114,7 +115,7 @@ export async function insertStep6Prompt(
     STEP6_CONVERSATION_CAPABILITY,
     GPT_62_SOL_PRICING.provider,
     GPT_62_SOL_PRICING.model,
-    JSON.stringify([turn(input.prompt)]),
+    JSON.stringify([step6Turn(input.prompt)]),
     input.now.toISOString(),
   );
 }

@@ -41,7 +41,7 @@ describe('carried context', () => {
           url: 'https://storage.example.invalid/s/att1',
         },
       ],
-      callbackUrl: 'https://core.example.invalid/api/v1/core/relay/callback',
+      callbackUrl: 'https://core.example.invalid/api/v1/core/relay-callback',
     });
     expect(payload.correlation_id).toBe('job_1.2');
     expect(payload.inputs[0]?.url).toMatch(/^https:/);
