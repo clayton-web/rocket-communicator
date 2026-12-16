@@ -20,8 +20,11 @@ import { assembleAskPrompt, type ContextTurn } from '../../../apps/web/lib/core/
 import { assembleConversationV2 } from '../../../apps/web/lib/core/conversation-v2';
 import {
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+  CONVERSATION_RESPONSE_TOOLS,
   CONVERSATION_TOOLS,
+  conversationInput,
   conversationMessages,
+  conversationSystemPrompt,
   parseConversationPayload,
 } from '../src/conversation';
 import { step6SystemPrompt, STEP6_REASONING_EFFORT } from '../src/live-planner';
@@ -66,14 +69,17 @@ describe('conversation comparison (builders only, no network)', () => {
       const payload = parseConversationPayload(v2.json);
       expect(payload).not.toBeNull();
       const messages = conversationMessages(payload!, NOW);
+      // Conversation v2 calls the Responses API (corrections, Dec 16).
       const v2Body = {
         model: MODEL,
-        max_completion_tokens: CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
-        reasoning_effort: 'medium',
-        messages,
-        tools: CONVERSATION_TOOLS,
+        instructions: conversationSystemPrompt(NOW, payload!.instructions),
+        input: conversationInput(payload!),
+        tools: CONVERSATION_RESPONSE_TOOLS,
         tool_choice: 'auto',
         parallel_tool_calls: false,
+        reasoning: { effort: 'medium' },
+        max_output_tokens: CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+        store: false,
       };
       const fullHistoryChars = scenario.history.reduce(
         (sum, turn) => sum + turn.message.length + turn.answer.length,

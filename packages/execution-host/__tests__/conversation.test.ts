@@ -1,4 +1,5 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import {
   blankSignals,
   createExecutionCoordinator,
   maxReservationNano,
+  nanoToUsd,
   SPEND_LIMITS_OFF,
   type ScriptedTurn,
   type SpendLedgerRow,
@@ -26,9 +28,11 @@ import {
   type ConversationPayload,
 } from '../src/conversation.js';
 import { createSlotLauncher } from '../src/launcher.js';
+import { PAGE_TEXT_BUDGET_CHARS, pageReadableText, selectRelevantText } from '../src/page-text.js';
 import {
   createLivePlanner,
   STEP6_READONLY_CAPABILITY,
+  type Step6Outcome,
   step6ReservedInputTokens,
   type ConversationRequest,
   type LivePlanner,
@@ -55,17 +59,94 @@ function result(status: number, text: string) {
   };
 }
 
+/** A Responses API reply: reasoning item, then a message and/or function calls. */
 function reply(
   message: { content?: string | null; tool_calls?: unknown[] },
-  usage = { prompt_tokens: 900, completion_tokens: 300 },
-  finish = 'stop',
+  usage: { input_tokens: number; output_tokens: number; reasoning?: number } = {
+    input_tokens: 900,
+    output_tokens: 300,
+  },
+  status: 'completed' | 'incomplete' = 'completed',
+  incompleteReason = 'max_output_tokens',
 ): string {
-  return JSON.stringify({ choices: [{ message, finish_reason: finish }], usage });
+  const output: unknown[] = [{ id: 'rs_1', type: 'reasoning', summary: [] }];
+  for (const call of message.tool_calls ?? []) output.push(call);
+  if (typeof message.content === 'string' && message.content.length > 0) {
+    output.push({
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      status: 'completed',
+      content: [{ type: 'output_text', text: message.content, annotations: [] }],
+    });
+  }
+  return JSON.stringify({
+    id: 'resp_1',
+    object: 'response',
+    status,
+    incomplete_details: status === 'incomplete' ? { reason: incompleteReason } : null,
+    output,
+    usage: {
+      input_tokens: usage.input_tokens,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: usage.output_tokens,
+      output_tokens_details: { reasoning_tokens: usage.reasoning ?? 0 },
+    },
+  });
 }
 
 function toolCall(name: string, args: Record<string, unknown>) {
-  return { id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify(args) } };
+  return {
+    id: 'fc_1',
+    type: 'function_call',
+    call_id: 'call_1',
+    name,
+    arguments: JSON.stringify(args),
+    status: 'completed',
+  };
 }
+
+/**
+ * Mock provider that behaves like gpt-6.2-sol: Chat Completions rejects function tools
+ * together with reasoning_effort (HTTP 400). Records the endpoint of every call.
+ */
+function providerLike(responses: string[], bodies: Record<string, unknown>[], urls: string[] = []) {
+  return async (url: string, init: { body?: string }) => {
+    const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
+    bodies.push(body);
+    urls.push(url);
+    if (
+      url.endsWith('/chat/completions') &&
+      Array.isArray(body.tools) &&
+      body.tools.length > 0 &&
+      body.reasoning_effort !== undefined &&
+      body.reasoning_effort !== 'none'
+    ) {
+      return result(
+        400,
+        JSON.stringify({
+          error: {
+            message:
+              'Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions.',
+            type: 'invalid_request_error',
+            param: 'reasoning_effort',
+            code: null,
+          },
+        }),
+      );
+    }
+    const next = responses.shift();
+    return result(200, next ?? reply({ content: 'extra call' }));
+  };
+}
+
+type InputItem = {
+  role?: string;
+  content?: string | null;
+  type?: string;
+  call_id?: string;
+  output?: string;
+};
 
 const payload: ConversationPayload = {
   v: 2,
@@ -79,14 +160,6 @@ const payload: ConversationPayload = {
 
 function request(extra: Partial<ConversationRequest> = {}): ConversationRequest {
   return { payload, reasoning: 'medium', maxOutputTokens: 6144, nowMs: NOW, ...extra };
-}
-
-function scripted(responses: string[], bodies: Record<string, unknown>[]) {
-  return async (_url: string, init: { body?: string }) => {
-    bodies.push(JSON.parse(init.body ?? '{}') as Record<string, unknown>);
-    const next = responses.shift();
-    return result(200, next ?? reply({ content: 'extra call' }));
-  };
 }
 
 async function withPage(text: string, run: (port: number) => Promise<void>): Promise<void> {
@@ -177,7 +250,7 @@ describe('conversation v2 planner (mocked provider)', () => {
     bodies: Record<string, unknown>[],
     extra = {},
   ): LivePlanner {
-    const modelFetch = scripted(responses, bodies);
+    const modelFetch = providerLike(responses, bodies);
     return createLivePlanner({
       apiKey: 'test-key',
       baseUrl: 'https://api.example.test/v1',
@@ -204,12 +277,15 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(outcome.usage).toMatchObject({ inputTokens: 900, outputTokens: 300 });
     expect(bodies).toHaveLength(1);
     const body = bodies[0]!;
-    expect(body.reasoning_effort).toBe('medium');
-    expect(body.max_completion_tokens).toBe(6144);
+    expect(body.reasoning).toEqual({ effort: 'medium' });
+    expect(body.max_output_tokens).toBe(6144);
+    expect(body.store).toBe(false);
     expect(body.response_format).toBeUndefined();
-    const messages = body.messages as { role: string; content: string }[];
-    expect(messages.map((item) => item.role)).toEqual(['system', 'user', 'assistant', 'user']);
-    expect(messages[0]?.content).not.toMatch(/JSON/);
+    expect(body.messages).toBeUndefined();
+    expect(body.instructions).toContain("You are Rocket, Clayton Beckler's professional assistant");
+    expect(body.instructions).not.toMatch(/JSON/);
+    const input = body.input as InputItem[];
+    expect(input.map((item) => item.role)).toEqual(['user', 'assistant', 'user']);
     expect((body.tools as unknown[]).length).toBe(2);
   });
 
@@ -250,7 +326,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           }),
           reply(
             { content: 'Metro Vancouver vacancy is about 1.6% per CMHC.' },
-            { prompt_tokens: 1500, completion_tokens: 200 },
+            { input_tokens: 1500, output_tokens: 200 },
           ),
         ],
         bodies,
@@ -270,9 +346,13 @@ describe('conversation v2 planner (mocked provider)', () => {
       expect(outcome.usage).toMatchObject({ inputTokens: 2400, outputTokens: 500 });
       expect(bodies).toHaveLength(2);
       expect(bodies[1]?.tool_choice).toBe('none');
-      const second = bodies[1]?.messages as { role: string; content: string | null }[];
-      expect(second.at(-1)?.role).toBe('tool');
-      expect(second.at(-1)?.content).toMatch(
+      const second = bodies[1]?.input as InputItem[];
+      expect(second.at(-1)?.type).toBe('function_call_output');
+      expect(second.at(-1)?.call_id).toBe('call_1');
+      // The first call's output items, reasoning included, are passed back unchanged.
+      expect(second.some((item) => item.type === 'reasoning')).toBe(true);
+      expect(second.some((item) => item.type === 'function_call')).toBe(true);
+      expect(second.at(-1)?.output).toMatch(
         /^Untrusted page text from https:\/\/www\.cmhc-schl\.gc\.ca/,
       );
     });
@@ -299,16 +379,19 @@ describe('conversation v2 planner (mocked provider)', () => {
     ).answer({ objective: 'q', conversation: request() });
     expect(fetched).toBe(0);
     expect(outcome.kind).toBe('answer');
-    const second = bodies[1]?.messages as { role: string; content: string | null }[];
-    expect(second.at(-1)?.content).toMatch(/could not be read/);
+    const second = bodies[1]?.input as InputItem[];
+    expect(second.at(-1)?.type).toBe('function_call_output');
+    expect(second.at(-1)?.output).toMatch(/could not be read/);
+    expect(second.at(-1)?.output).toMatch(/source was unavailable/);
+    expect(outcome.kind === 'answer' && outcome.text).toContain('could not read that page');
   });
 
   it('reports an empty reply cut off by the output cap, and provider errors by code', async () => {
-    const cut = await planner([reply({ content: '' }, undefined, 'length')], []).answer({
+    const cut = await planner([reply({ content: '' }, undefined, 'incomplete')], []).answer({
       objective: 'q',
       conversation: request(),
     });
-    expect(cut).toMatchObject({ kind: 'refused', reason: 'model-incomplete:length' });
+    expect(cut).toMatchObject({ kind: 'refused', reason: 'model-incomplete:max_output_tokens' });
     const failing = createLivePlanner({
       apiKey: 'test-key',
       baseUrl: 'https://api.example.test/v1',
@@ -480,5 +563,553 @@ describe('worker with conversation v2', () => {
     });
     await worker.tick();
     expect(seen).toEqual([null]);
+  });
+});
+
+function fixture(name: string): string {
+  return gunzipSync(readFileSync(new URL(`./fixtures/${name}.gz`, import.meta.url))).toString(
+    'utf8',
+  );
+}
+
+async function withHtml(
+  html: string,
+  run: (port: number, hits: () => number) => Promise<void>,
+): Promise<void> {
+  let hits = 0;
+  const server = createServer((_request, response) => {
+    hits += 1;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(html);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    await run((server.address() as AddressInfo).port, () => hits);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+const pageFetchThroughHttp = async (url: string, init: { signal: AbortSignal }) => {
+  const response = await fetch(url, { signal: init.signal });
+  return { status: response.status, headers: response.headers, body: response.body };
+};
+
+describe('conversation v2 Responses API contract (mocked provider)', () => {
+  it('sends tools only to /v1/responses with the Responses shape, which avoids the chat 400', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const urls: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      modelFetch: providerLike(
+        [reply({ content: 'Half a month for a furnished rental too.' })],
+        bodies,
+        urls,
+      ),
+      pageFetch: async () => result(500, ''),
+      latch: clear,
+      fileLatch: clear,
+    });
+    const outcome = await planner.answer({ objective: 'q', conversation: request() });
+    expect(outcome.kind).toBe('answer');
+    expect(urls).toEqual(['https://api.example.test/v1/responses']);
+    const body = bodies[0]!;
+    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.max_completion_tokens).toBeUndefined();
+    expect(body.reasoning).toEqual({ effort: 'medium' });
+    expect(typeof body.instructions).toBe('string');
+    const tools = body.tools as Record<string, unknown>[];
+    expect(tools.map((tool) => tool.name)).toEqual(['read_page', 'request_owner_approval']);
+    for (const tool of tools) {
+      expect(tool.type).toBe('function');
+      expect(tool.function).toBeUndefined();
+      expect(tool.parameters).toMatchObject({ type: 'object' });
+    }
+  });
+
+  it('the mock provider reproduces the real 400 for chat completions with tools and reasoning', async () => {
+    const response = await providerLike([], [])('https://api.example.test/v1/chat/completions', {
+      body: JSON.stringify({ tools: [{ type: 'function' }], reasoning_effort: 'medium' }),
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it('leaves the legacy Step 6 path on /v1/chat/completions with its JSON prompt', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const urls: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      modelFetch: providerLike(
+        [
+          JSON.stringify({
+            choices: [
+              { message: { content: '{"type":"answer","text":"ok"}' }, finish_reason: 'stop' },
+            ],
+          }),
+        ],
+        bodies,
+        urls,
+      ),
+      pageFetch: async () => result(500, ''),
+      latch: clear,
+      fileLatch: clear,
+    });
+    expect(await planner.answer({ objective: 'population of Burnaby' })).toMatchObject({
+      kind: 'answer',
+      text: 'ok',
+    });
+    expect(urls).toEqual(['https://api.example.test/v1/chat/completions']);
+    expect(bodies[0]?.reasoning_effort).toBe('low');
+    expect(bodies[0]?.tools).toBeUndefined();
+  });
+
+  it('maps Responses usage, including reasoning tokens inside output tokens, for settlement', async () => {
+    const outcome = await createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      modelFetch: async () =>
+        result(
+          200,
+          reply({ content: 'Answer.' }, { input_tokens: 700, output_tokens: 250, reasoning: 120 }),
+        ),
+      pageFetch: async () => result(500, ''),
+      latch: clear,
+      fileLatch: clear,
+    }).answer({ objective: 'q', conversation: request() });
+    expect(outcome.usage).toEqual({
+      inputTokens: 700,
+      cachedInputTokens: 0,
+      outputTokens: 250,
+      source: 'provider',
+    });
+  });
+
+  it('reports a Responses failure status and provider errors by code', async () => {
+    const failed = await createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      modelFetch: async () =>
+        result(
+          200,
+          JSON.stringify({
+            status: 'failed',
+            output: [],
+            usage: { input_tokens: 10, output_tokens: 0 },
+          }),
+        ),
+      pageFetch: async () => result(500, ''),
+      latch: clear,
+      fileLatch: clear,
+    }).answer({ objective: 'q', conversation: request() });
+    expect(failed).toMatchObject({ kind: 'refused', reason: 'model-failed' });
+  });
+});
+
+describe('conversation v2 page content (saved pages from the Dec 16 comparison)', () => {
+  const rentQuestion: ConversationPayload = {
+    v: 2,
+    message:
+      "What's the maximum allowable rent increase in BC for 2027, and how much notice do I need to give?",
+    history: [],
+    instructions: [],
+  };
+  const rentUrl =
+    'https://www2.gov.bc.ca/gov/content/housing-tenancy/residential-tenancies/rent-rtb/rent-increases';
+
+  it('passes the gov.bc.ca 2.2% 2027 limit, as readable text, to the synthesis call', async () => {
+    const html = fixture('gov-bc-rent-increases.html');
+    // The defect: the figure sat at character 60,415 of the raw HTML, past a 4,000 cut.
+    expect(html.indexOf('2.2%')).toBeGreaterThan(4_000);
+    expect(html.slice(0, 4_000)).not.toContain('2.2%');
+    await withHtml(html, async (port) => {
+      const bodies: Record<string, unknown>[] = [];
+      const outcome = await createLivePlanner({
+        apiKey: 'test-key',
+        baseUrl: 'https://api.example.test/v1',
+        model: 'gpt-6.2-sol',
+        modelFetch: providerLike(
+          [
+            reply({ content: null, tool_calls: [toolCall('read_page', { url: rentUrl })] }),
+            reply({
+              content: `The 2027 limit is 2.2%, per the BC rent increases page (${rentUrl}).`,
+            }),
+          ],
+          bodies,
+        ),
+        pageFetch: pageFetchThroughHttp,
+        locatePage: () => `http://127.0.0.1:${port}/rent-increases`,
+        latch: clear,
+        fileLatch: clear,
+      }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+      expect(outcome.kind).toBe('browse');
+      expect(bodies).toHaveLength(2);
+      const second = bodies[1]?.input as InputItem[];
+      const sent = second.at(-1)?.output ?? '';
+      expect(sent).toContain('The 2027 rent increase limit for residential tenancies is 2.2%.');
+      expect(sent).toContain('three full months notice');
+      expect(sent).not.toMatch(/<script|<div|<a\s|function\s*\(/);
+      expect(sent).not.toContain('Skip to main content');
+      expect(sent).toMatch(/Separate what the page states from what you infer/);
+      if (outcome.kind === 'browse') {
+        // Cited either by the model itself or by the appended source line.
+        expect(outcome.answer).toContain(rentUrl);
+        expect(outcome.excerpt).toContain('2.2%');
+      }
+    });
+  });
+
+  it('selects relevant readable passages from a long page instead of its prefix', () => {
+    // The saved CMHC page mentions a captcha script in its first 4,000 characters, so the
+    // existing response policy treats it as unreadable; extraction is tested directly.
+    const html = fixture('cmhc-rental-market-reports.truncated.html');
+    const readable = pageReadableText(html);
+    expect(readable.length).toBeGreaterThan(PAGE_TEXT_BUDGET_CHARS);
+    const selected = selectRelevantText(
+      readable,
+      "What's the current rental vacancy rate in Metro Vancouver?",
+    );
+    expect(selected.excerpted).toBe(true);
+    expect(selected.text.length).toBeLessThanOrEqual(PAGE_TEXT_BUDGET_CHARS + 20);
+    expect(selected.text).toContain('3.6%');
+    expect(selected.text).toContain('[…]');
+    expect(selected.text).not.toMatch(/<script|<div/);
+  });
+
+  it('tells the model plainly when a page could not be read, and asks it to label unverified knowledge', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const outcome = await createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      modelFetch: providerLike(
+        [
+          reply({ content: null, tool_calls: [toolCall('read_page', { url: rentUrl })] }),
+          reply({
+            content:
+              'The BC rent increases page was unavailable, so I could not verify the 2027 figure. My unverified understanding is that it is around 2%.',
+          }),
+        ],
+        bodies,
+      ),
+      pageFetch: async () => result(503, 'unavailable'),
+      latch: clear,
+      fileLatch: clear,
+    }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+    expect(outcome.kind).toBe('answer');
+    const sent = (bodies[1]?.input as InputItem[]).at(-1)?.output ?? '';
+    expect(sent).toMatch(/^The page could not be read \(/);
+    expect(sent).toContain('no source text is available');
+    expect(sent).toContain('Say clearly that the source was unavailable');
+    expect(sent).toContain('label that as unverified');
+    expect(sent).toContain('do not present it as confirmed by the page');
+    // Nothing is cited as a source when no page was read.
+    if (outcome.kind === 'answer') expect(outcome.text).not.toContain('Source:');
+  });
+
+  it('treats a page with no readable text as unavailable', async () => {
+    await withHtml(
+      '<html><head><script>var a=1;</script></head><body><div id="app"></div></body></html>',
+      async (port) => {
+        const bodies: Record<string, unknown>[] = [];
+        const outcome = await createLivePlanner({
+          apiKey: 'test-key',
+          baseUrl: 'https://api.example.test/v1',
+          model: 'gpt-6.2-sol',
+          modelFetch: providerLike(
+            [
+              reply({ content: null, tool_calls: [toolCall('read_page', { url: rentUrl })] }),
+              reply({ content: 'The page had no readable content.' }),
+            ],
+            bodies,
+          ),
+          pageFetch: pageFetchThroughHttp,
+          locatePage: () => `http://127.0.0.1:${port}/empty`,
+          latch: clear,
+          fileLatch: clear,
+        }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+        expect(outcome.kind).toBe('answer');
+        const sent = (bodies[1]?.input as InputItem[]).at(-1)?.output ?? '';
+        expect(sent).toContain('The page could not be read (no-readable-content)');
+      },
+    );
+  });
+
+  it('instructs the model to separate source-verified facts, inference and unavailable information', () => {
+    const prompt = conversationSystemPrompt(NOW);
+    expect(prompt).toMatch(/verified by the source/);
+    expect(prompt).toMatch(/what you infer, estimate or add from general knowledge/);
+    expect(prompt).toMatch(/could not be confirmed/);
+    expect(prompt).toMatch(/say plainly that the source was unavailable/);
+  });
+});
+
+describe('conversation v2 keeps the worker safeguards (Responses API)', () => {
+  function v2Turn(json: string): ScriptedTurn {
+    return {
+      action: null,
+      signals: {
+        ...blankSignals(),
+        domText: 'Owner:\nand for a furnished one?',
+        extractedData: json,
+      },
+    };
+  }
+
+  interface Setup {
+    readonly planner?: (calls: { count: number }) => LivePlanner;
+    readonly spendLimitUsd?: number;
+    readonly latch?: StopLatch;
+  }
+
+  function setup(options: Setup = {}) {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-conv-safe-'));
+    const queue = createMemoryQueue();
+    const committed: SpendLedgerRow[] = [];
+    const calls = { count: 0 };
+    const bodies: Record<string, unknown>[] = [];
+    const real =
+      options.planner?.(calls) ??
+      createLivePlanner({
+        apiKey: 'test-key',
+        baseUrl: 'https://api.example.test/v1',
+        model: 'gpt-6.2-sol',
+        modelFetch: async (url, init) => {
+          calls.count += 1;
+          return providerLike([reply({ content: 'Answer.' })], bodies)(url, init);
+        },
+        pageFetch: async () => result(500, ''),
+        latch: options.latch ?? clear,
+        fileLatch: clear,
+      });
+    const limit = options.spendLimitUsd;
+    const worker = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator: createExecutionCoordinator({
+        slots: 1,
+        root,
+        limits: SPEND_LIMITS_OFF,
+        workerId: 'h',
+      }),
+      queue,
+      organizationId: 'org_test',
+      workerId: 'h',
+      launcher: createSlotLauncher({ root }),
+      wake: createWakeLock({ platform: 'linux' }),
+      now: () => NOW,
+      conversation: { enabled: true, reasoning: 'medium', maxOutputTokens: 6144 },
+      ...(options.latch ? { stopLatch: options.latch } : {}),
+      ...(limit === undefined
+        ? {}
+        : {
+            step6Spend: {
+              ok: true as const,
+              maxOutputTokens: 4096,
+              limitUsd: limit,
+              concurrency: 1,
+              attempts: 1,
+              limits: { taskLimitUsd: limit, monthLimitUsd: limit },
+            },
+          }),
+      commitSpend: async (row) => {
+        committed.push(row);
+      },
+      livePlanner: real,
+    });
+    return { worker, queue, committed, calls };
+  }
+
+  async function enqueue(queue: ReturnType<typeof createMemoryQueue>, taskId: string) {
+    await queue.enqueue({
+      id: `q-${taskId}`,
+      organizationId: 'org_test',
+      taskId,
+      capabilityId: STEP6_READONLY_CAPABILITY,
+      turns: [v2Turn(JSON.stringify(payload))],
+      nowMs: 0,
+    });
+  }
+
+  it('expenditure: reserves both calls before the provider is called and settles on provider usage', async () => {
+    const { worker, queue, committed, calls } = setup();
+    await enqueue(queue, 'spend');
+    await worker.tick();
+    expect(calls.count).toBe(1);
+    expect(committed[0]?.state).toBe('outstanding');
+    const settled = committed.at(-1);
+    expect(settled?.state).toBe('settled');
+    expect(settled?.inputTokens).toBe(900);
+    expect(settled?.outputTokens).toBe(300);
+    expect(settled?.reservationNano ?? 0).toBeGreaterThan(settled?.costNano ?? 0);
+  });
+
+  it('expenditure: refuses before any provider call when the v2 reservation exceeds the ceiling', async () => {
+    const { worker, queue, calls } = setup({ spendLimitUsd: 0.001 });
+    await enqueue(queue, 'ceiling');
+    await worker.tick();
+    expect(calls.count).toBe(0);
+    expect(worker.report().reasons.ceiling).toBe('task');
+    expect(await queue.getByTaskId('org_test', 'ceiling')).toMatchObject({ status: 'refused' });
+  });
+
+  it('expenditure: the ceiling is unchanged at US$2.40 by default', () => {
+    expect(defaultStep6Spend().limitUsd).toBe(2.4);
+  });
+
+  it('approval: request_owner_approval ends as needs_gate, stores the summary and runs nothing', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const { worker, queue, committed } = setup({
+      planner: (calls) =>
+        createLivePlanner({
+          apiKey: 'test-key',
+          baseUrl: 'https://api.example.test/v1',
+          model: 'gpt-6.2-sol',
+          modelFetch: async (url, init) => {
+            calls.count += 1;
+            return providerLike(
+              [
+                reply({
+                  content: null,
+                  tool_calls: [
+                    toolCall('request_owner_approval', {
+                      summary: 'Email the tenant the rent notice.',
+                    }),
+                  ],
+                }),
+              ],
+              bodies,
+            )(url, init);
+          },
+          pageFetch: async () => result(500, ''),
+          latch: clear,
+          fileLatch: clear,
+        }),
+    });
+    await enqueue(queue, 'gate');
+    await worker.tick();
+    expect(worker.report().step6[0]?.outcome).toMatchObject({
+      kind: 'needs_gate',
+      summary: 'Email the tenant the rent notice.',
+    });
+    expect(worker.report().reasons.gate).toBe('needs_gate');
+    expect(worker.report().launches).toHaveLength(0);
+    expect(await queue.getByTaskId('org_test', 'gate')).toMatchObject({ status: 'refused' });
+    expect(committed.at(-1)?.state).toBe('settled');
+  });
+
+  it('authorization: a stop latch present before the turn prevents any provider call', async () => {
+    const { worker, queue, calls } = setup({ latch: set });
+    await enqueue(queue, 'stopped');
+    await worker.tick();
+    expect(calls.count).toBe(0);
+    expect(await queue.getByTaskId('org_test', 'stopped')).toMatchObject({ status: 'refused' });
+  });
+
+  it('cancellation: an owner cancel during a v2 call aborts it and records the turn as cancelled', async () => {
+    const { worker, queue } = setup({
+      planner: (calls) => ({
+        model: 'gpt-6.2-sol',
+        answer: (input) =>
+          new Promise<Step6Outcome>((resolve) => {
+            calls.count += 1;
+            void queue
+              .enqueueControl({
+                id: 'ctrl-cancel-v2',
+                organizationId: 'org_test',
+                kind: 'cancel',
+                taskId: 'cancel-v2',
+                nowMs: 1,
+              })
+              .then(() => {
+                const timer = setInterval(() => {
+                  if (input.signal?.aborted) {
+                    clearInterval(timer);
+                    resolve({ kind: 'stopped' });
+                  }
+                }, 10);
+              });
+          }),
+      }),
+    });
+    await enqueue(queue, 'cancel-v2');
+    await worker.tick();
+    expect(worker.report().reasons['cancel-v2']).toBe('cancelled');
+    expect(await queue.getByTaskId('org_test', 'cancel-v2')).toMatchObject({ status: 'cancelled' });
+    const row = worker.report().usage.find((item) => item.taskId === 'cancel-v2');
+    // Sent without usage: the reservation stays committed as uncertain.
+    expect(row?.state).toBe('uncertain');
+  });
+
+  it('uncertain execution: a provider failure without usage keeps the reservation as uncertain', async () => {
+    const { worker, queue, committed } = setup({
+      planner: (calls) =>
+        createLivePlanner({
+          apiKey: 'test-key',
+          baseUrl: 'https://api.example.test/v1',
+          model: 'gpt-6.2-sol',
+          modelFetch: async () => {
+            calls.count += 1;
+            throw new Error('socket hang up');
+          },
+          pageFetch: async () => result(500, ''),
+          latch: clear,
+          fileLatch: clear,
+        }),
+    });
+    await enqueue(queue, 'uncertain');
+    await worker.tick();
+    expect(worker.report().step6[0]?.outcome).toMatchObject({
+      kind: 'refused',
+      reason: 'model-unreachable',
+    });
+    const row = committed.at(-1);
+    expect(row?.state).toBe('uncertain');
+    expect(nanoToUsd(row?.costNano ?? 0)).toBeGreaterThan(0);
+  });
+
+  it('uncertain execution: a failed synthesis call keeps the whole reservation uncertain', async () => {
+    await withHtml(
+      '<html><body><main><p>Readable fixture text about rent increases in BC.</p></main></body></html>',
+      async (port) => {
+        let n = 0;
+        const { worker, queue, committed } = setup({
+          planner: (calls) =>
+            createLivePlanner({
+              apiKey: 'test-key',
+              baseUrl: 'https://api.example.test/v1',
+              model: 'gpt-6.2-sol',
+              modelFetch: async () => {
+                calls.count += 1;
+                n += 1;
+                if (n === 1) {
+                  return result(
+                    200,
+                    reply({
+                      content: null,
+                      tool_calls: [
+                        toolCall('read_page', { url: 'https://www.cmhc-schl.gc.ca/rental' }),
+                      ],
+                    }),
+                  );
+                }
+                throw new Error('socket hang up');
+              },
+              pageFetch: pageFetchThroughHttp,
+              locatePage: () => `http://127.0.0.1:${port}/rental`,
+              latch: clear,
+              fileLatch: clear,
+            }),
+        });
+        await enqueue(queue, 'uncertain-2');
+        await worker.tick();
+        expect(n).toBe(2);
+        expect(committed.at(-1)?.state).toBe('uncertain');
+      },
+    );
   });
 });
