@@ -55,17 +55,30 @@ object CoreTurnBodies {
     const val CONVERSATION_PAGE_SIZE = 20
 
     fun ask(idempotencyKey: String, message: String, parentRequestId: String?): String =
-        buildString {
-            append("{\"idempotencyKey\":")
-            append(json(idempotencyKey))
-            append(",\"kind\":\"ask\",\"message\":")
-            append(json(message))
-            if (parentRequestId != null) {
-                append(",\"parentRequestId\":")
-                append(json(parentRequestId))
-            }
-            append("}")
+        askWithAttachments(idempotencyKey, message, parentRequestId, emptyList())
+
+    /** An ask that sends uploaded attachments with it (attachmentIds, at most 10). */
+    fun askWithAttachments(
+        idempotencyKey: String,
+        message: String,
+        parentRequestId: String?,
+        attachmentIds: List<String>
+    ): String = buildString {
+        append("{\"idempotencyKey\":")
+        append(json(idempotencyKey))
+        append(",\"kind\":\"ask\",\"message\":")
+        append(json(message))
+        if (parentRequestId != null) {
+            append(",\"parentRequestId\":")
+            append(json(parentRequestId))
         }
+        if (attachmentIds.isNotEmpty()) {
+            append(",\"attachmentIds\":[")
+            append(attachmentIds.joinToString(",") { json(it) })
+            append("]")
+        }
+        append("}")
+    }
 
     fun conversationPath(requestId: String, cursor: String?, limit: Int): String = buildString {
         append("/api/v1/core/conversation?requestId=")

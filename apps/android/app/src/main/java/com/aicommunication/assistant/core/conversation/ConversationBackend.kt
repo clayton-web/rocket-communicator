@@ -14,6 +14,14 @@ interface ConversationBackend {
         parentRequestId: String?
     ): OwnerApiResult<CoreTurnPayload>
 
+    /** An ask with uploaded attachments. Defaults to a plain ask for older fakes. */
+    suspend fun askWithAttachments(
+        idempotencyKey: String,
+        message: String,
+        parentRequestId: String?,
+        attachmentIds: List<String>
+    ): OwnerApiResult<CoreTurnPayload> = ask(idempotencyKey, message, parentRequestId)
+
     suspend fun state(requestId: String): OwnerApiResult<CoreTurnPayload>
 
     suspend fun conversation(
@@ -37,6 +45,17 @@ interface ConversationBackend {
 class CoreConversationBackend(private val repository: CoreOwnerRepository) : ConversationBackend {
     override suspend fun ask(idempotencyKey: String, message: String, parentRequestId: String?) =
         repository.sendAsk(idempotencyKey, message, parentRequestId)
+
+    override suspend fun askWithAttachments(
+        idempotencyKey: String,
+        message: String,
+        parentRequestId: String?,
+        attachmentIds: List<String>
+    ) = if (attachmentIds.isEmpty()) {
+        repository.sendAsk(idempotencyKey, message, parentRequestId)
+    } else {
+        repository.sendAskWithAttachments(idempotencyKey, message, parentRequestId, attachmentIds)
+    }
 
     override suspend fun state(requestId: String) = repository.readState(requestId)
 

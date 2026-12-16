@@ -6,12 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.aicommunication.assistant.contracts.models.ErrorCode
 import com.aicommunication.assistant.core.CoreTurnPayload
 import com.aicommunication.assistant.core.CoreTurnPolling
+import com.aicommunication.assistant.core.attachments.AttachmentPreparer
+import com.aicommunication.assistant.core.attachments.AttachmentTransport
 import com.aicommunication.assistant.network.OwnerApiResult
 import com.aicommunication.assistant.owner.BoundActionFields
 import java.util.UUID
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,10 +33,32 @@ class ConversationViewModel(
     private val threadStore: ConversationThreadStore,
     private val onSessionInvalidated: () -> Unit = {},
     attachmentsEnabled: Boolean = false,
+    private val attachmentTransport: AttachmentTransport? = null,
+    private val attachmentPreparer: AttachmentPreparer? = null,
     private val newKey: () -> String = { "android-ask-${UUID.randomUUID()}" }
 ) : ViewModel() {
     private val _state =
         MutableStateFlow(ConversationUiState(attachmentsEnabled = attachmentsEnabled))
+
+    /** Short-lived signed links to open, one per Open tap. */
+    private val _openAttachmentUrls = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val openAttachmentUrls: SharedFlow<String> = _openAttachmentUrls.asSharedFlow()
+
+    /** Fetches a fresh signed link for one attachment and asks the screen to open it. */
+    fun openAttachment(attachmentId: String) {
+        val transport = attachmentTransport ?: return
+        viewModelScope.launch {
+            val detail = transport.detail(attachmentId)
+            val url = (detail as? OwnerApiResult.Success)?.value
+                ?.takeIf { it.available != false }
+                ?.downloadUrl
+            if (url != null && url.startsWith("https://")) {
+                _openAttachmentUrls.emit(url)
+            } else if (detail !is OwnerApiResult.Success) {
+                _state.update { it.copy(banner = bannerFor(detail) ?: it.banner) }
+            }
+        }
+    }
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
 
     /** The request the loaded history pages are anchored to. */
@@ -215,6 +242,7 @@ class ConversationViewModel(
         val key = newKey()
         val localKey = "local-${++localCounter}"
         val parent = current.turns.lastOrNull { it.requestId != null }?.requestId
+        val picked = if (current.attachmentsEnabled) current.attachments else emptyList()
         val turn = ConversationTurn(
             key = localKey,
             requestId = null,
@@ -223,10 +251,18 @@ class ConversationViewModel(
             message = text,
             answer = null,
             phase = TurnPhase.Sending,
-            idempotencyKey = key
+            idempotencyKey = key,
+            pendingAttachments = picked
         )
         _state.update {
-            it.copy(turns = it.turns + turn, draft = "", correctingKey = null, busy = true)
+            it.copy(
+                turns = it.turns + turn,
+                draft = "",
+                correctingKey = null,
+                busy = true,
+                attachments = if (picked.isEmpty()) it.attachments else emptyList(),
+                attachmentError = null
+            )
         }
         // Kept until the server records it, so process death mid-send does not lose it.
         threadStore.setDraft(text)
@@ -237,7 +273,7 @@ class ConversationViewModel(
                 backend.cancel("android-cancel-$replacedId", replacedId)
                 refreshOnce(replacedId)
             }
-            submit(localKey, key, text, parent)
+            submit(localKey, key, text, parent, picked)
         }
     }
 
@@ -250,7 +286,9 @@ class ConversationViewModel(
         threadStore.setDraft(text)
         replaceTurn(turnKey) { it.copy(phase = TurnPhase.Sending, notice = null) }
         _state.update { it.copy(busy = true) }
-        viewModelScope.launch { submit(turnKey, key, text, turn.parentRequestId) }
+        viewModelScope.launch {
+            submit(turnKey, key, text, turn.parentRequestId, turn.pendingAttachments)
+        }
     }
 
     /** Removes an unsent turn and puts its text back in the composer. */
@@ -258,19 +296,131 @@ class ConversationViewModel(
         val turn = _state.value.turns.firstOrNull { it.key == turnKey } ?: return
         if (turn.phase != TurnPhase.NotSent) return
         _state.update { s ->
-            s.copy(turns = s.turns.filterNot { it.key == turnKey }, draft = turn.message.orEmpty())
+            s.copy(
+                turns = s.turns.filterNot { it.key == turnKey },
+                draft = turn.message.orEmpty(),
+                attachments = if (turn.pendingAttachments.isEmpty()) {
+                    s.attachments
+                } else {
+                    turn.pendingAttachments
+                }
+            )
         }
         threadStore.setDraft(turn.message)
     }
 
-    private suspend fun submit(localKey: String, key: String, text: String, parent: String?) {
-        when (val sent = backend.ask(key, text, parent)) {
+    /** Uploaded ids per picked uri, so a retry does not upload the same file twice. */
+    private val uploadedIds = mutableMapOf<String, String>()
+
+    /**
+     * Uploads picked files, then sends the ask with their ids. Returns the failed result, or
+     * null with the ids. Nothing is sent if any upload fails.
+     */
+    private suspend fun uploadPicked(
+        picked: List<PendingAttachment>
+    ): Pair<List<String>, OwnerApiResult<*>?> {
+        if (picked.isEmpty()) return emptyList<String>() to null
+        val transport = attachmentTransport
+        val preparer = attachmentPreparer
+        if (transport == null || preparer == null) {
+            return emptyList<String>() to OwnerApiResult.NotConfigured
+        }
+        val ids = mutableListOf<String>()
+        for (item in picked) {
+            val already = uploadedIds[item.uri]
+            if (already != null) {
+                ids += already
+            } else {
+                when (val step = uploadOne(transport, preparer, item)) {
+                    is UploadStep.Done -> ids += step.id
+                    is UploadStep.Failed -> return ids to step.result
+                }
+            }
+        }
+        return ids to null
+    }
+
+    private sealed class UploadStep {
+        data class Done(val id: String) : UploadStep()
+        data class Failed(val result: OwnerApiResult<*>) : UploadStep()
+    }
+
+    private suspend fun uploadOne(
+        transport: AttachmentTransport,
+        preparer: AttachmentPreparer,
+        item: PendingAttachment
+    ): UploadStep {
+        val prepared = preparer.prepare(item)
+            ?: run {
+                _state.update { it.copy(attachmentError = item.displayName.ifBlank { "file" }) }
+                return UploadStep.Failed(OwnerApiResult.Unexpected("attachment not prepared"))
+            }
+        return when (val up = transport.upload(prepared)) {
+            is OwnerApiResult.Success -> {
+                val id = up.value.attachmentId
+                    ?: return UploadStep.Failed(OwnerApiResult.Unexpected("upload returned no id"))
+                uploadedIds[item.uri] = id
+                UploadStep.Done(id)
+            }
+            else -> UploadStep.Failed(up)
+        }
+    }
+
+    private suspend fun submit(
+        localKey: String,
+        key: String,
+        text: String,
+        parent: String?,
+        picked: List<PendingAttachment> = emptyList()
+    ) {
+        val (attachmentIds, uploadFailure) = uploadPicked(picked)
+        if (uploadFailure != null) {
+            replaceTurn(localKey) {
+                it.copy(phase = TurnPhase.NotSent, notice = noticeFor(uploadFailure))
+            }
+            threadStore.setDraft(text)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    banner = bannerFor(uploadFailure),
+                    draft = if (it.draft.isEmpty()) text else it.draft,
+                    attachments = if (picked.isEmpty()) it.attachments else picked
+                )
+            }
+            _state.update { it.copy(turns = it.turns.filterNot { t -> t.key == localKey }) }
+            if (uploadFailure == OwnerApiResult.Unauthorized) onSessionInvalidated()
+            return
+        }
+        val sentResult = if (attachmentIds.isEmpty()) {
+            backend.ask(key, text, parent)
+        } else {
+            backend.askWithAttachments(key, text, parent, attachmentIds)
+        }
+        when (val sent = sentResult) {
             is OwnerApiResult.Success -> {
                 val payload = sent.value
                 val id = payload.requestId
                 replaceTurn(localKey) { t ->
-                    t.updatedBy(payload).copy(key = id ?: t.key, idempotencyKey = null)
+                    t.updatedBy(payload).copy(
+                        key = id ?: t.key,
+                        idempotencyKey = null,
+                        pendingAttachments = emptyList(),
+                        attachments = if (attachmentIds.isEmpty()) {
+                            t.attachments
+                        } else {
+                            picked.mapIndexed { index, item ->
+                                TurnAttachment(
+                                    attachmentId = attachmentIds.getOrNull(index) ?: item.uri,
+                                    fileName = item.displayName,
+                                    isImage = item.isImage,
+                                    fromAssistant = false,
+                                    available = true
+                                )
+                            }
+                        }
+                    )
                 }
+                picked.forEach { uploadedIds.remove(it.uri) }
                 if (id != null) threadStore.setLatestRequestId(id)
                 if (pagingHeadId == null) pagingHeadId = id
                 applyRecent(payload)
@@ -496,14 +646,18 @@ class ConversationViewModel(
         private val backend: ConversationBackend,
         private val threadStore: ConversationThreadStore,
         private val onSessionInvalidated: () -> Unit,
-        private val attachmentsEnabled: Boolean
+        private val attachmentsEnabled: Boolean,
+        private val attachmentTransport: AttachmentTransport? = null,
+        private val attachmentPreparer: AttachmentPreparer? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = ConversationViewModel(
             backend,
             threadStore,
             onSessionInvalidated,
-            attachmentsEnabled
+            attachmentsEnabled,
+            attachmentTransport,
+            attachmentPreparer
         ) as T
     }
 

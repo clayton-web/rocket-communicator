@@ -54,6 +54,18 @@ data class CoreHistoryPage(
 )
 
 /** One turn of GET /api/v1/core/conversation (actor-scoped, newest first). */
+/** One attachment on a conversation turn (contracts CoreAttachment). */
+data class CoreAttachmentSummary(
+    val attachmentId: String? = null,
+    val kind: String? = null,
+    val contentType: String? = null,
+    val byteSize: Long? = null,
+    val fileName: String? = null,
+    val origin: String? = null,
+    val producer: String? = null,
+    val available: Boolean? = null
+)
+
 data class CoreConversationItem(
     val requestId: String? = null,
     val parentRequestId: String? = null,
@@ -65,7 +77,8 @@ data class CoreConversationItem(
     val answer: String? = null,
     val textRetained: Boolean? = null,
     val outcomeKind: String? = null,
-    val errorClass: String? = null
+    val errorClass: String? = null,
+    val attachments: List<CoreAttachmentSummary>? = null
 )
 
 data class CoreConversationPage(
@@ -184,6 +197,19 @@ class CoreOwnerRepository(
     )
 
     /** The thread ending at [requestId], newest first, scoped to the signed-in owner. */
+    /** An ask that sends uploaded attachments with it. */
+    suspend fun sendAskWithAttachments(
+        idempotencyKey: String,
+        message: String,
+        parentRequestId: String?,
+        attachmentIds: List<String>
+    ): OwnerApiResult<CoreTurnPayload> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/turns",
+        CoreTurnPayload::class.java,
+        CoreTurnBodies.askWithAttachments(idempotencyKey, message, parentRequestId, attachmentIds)
+    )
+
     suspend fun readConversation(
         requestId: String,
         cursor: String? = null,

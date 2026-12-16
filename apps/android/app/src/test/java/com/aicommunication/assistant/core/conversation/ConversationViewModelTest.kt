@@ -335,14 +335,15 @@ class ConversationViewModelTest {
     }
 
     @Test
-    fun attachmentsAreIgnoredWhenTheFlagIsOffAndBlockSendingWhenOn() = runTest(dispatcher) {
+    fun attachmentsAreIgnoredWhenTheFlagIsOffAndCanBeSentWhenOn() = runTest(dispatcher) {
         val off = viewModel(attachments = false)
         off.addAttachments(listOf(PendingAttachment("content://x/1", "a.jpg", "image/jpeg", true)))
         assertTrue(off.state.value.attachments.isEmpty())
         val on = viewModel(attachments = true)
         on.addAttachments(listOf(PendingAttachment("content://x/1", "a.jpg", "image/jpeg", true)))
         on.onDraftChanged("With photo")
-        assertFalse(on.state.value.canSend)
+        // Attachments can now be sent with the message (upload wiring).
+        assertTrue(on.state.value.canSend)
         on.removeAttachment("content://x/1")
         assertTrue(on.state.value.canSend)
     }

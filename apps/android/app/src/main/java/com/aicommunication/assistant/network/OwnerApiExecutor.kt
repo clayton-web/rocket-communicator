@@ -128,7 +128,11 @@ class OwnerApiExecutor(
             OwnerApiRequest.Method.GET -> builder.get()
             OwnerApiRequest.Method.DELETE -> builder.delete()
             OwnerApiRequest.Method.POST ->
-                builder.post((request.jsonBody ?: "").toRequestBody(jsonMedia))
+                builder.post(
+                    request.rawBody?.toRequestBody(
+                        (request.rawContentType ?: "application/octet-stream").toMediaType()
+                    ) ?: (request.jsonBody ?: "").toRequestBody(jsonMedia)
+                )
             OwnerApiRequest.Method.PUT ->
                 builder.put((request.jsonBody ?: "").toRequestBody(jsonMedia))
             OwnerApiRequest.Method.PATCH ->

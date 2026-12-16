@@ -11,6 +11,8 @@ import androidx.activity.viewModels
 import com.aicommunication.assistant.auth.OwnerAuthViewModel
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
 import com.aicommunication.assistant.core.CoreOwnerRepository
+import com.aicommunication.assistant.core.attachments.AndroidAttachmentPreparer
+import com.aicommunication.assistant.core.attachments.CoreAttachmentTransport
 import com.aicommunication.assistant.core.conversation.ConversationViewModel
 import com.aicommunication.assistant.core.conversation.CoreConversationBackend
 import com.aicommunication.assistant.core.conversation.PreferencesConversationThreadStore
@@ -36,7 +38,18 @@ class MainActivity : ComponentActivity() {
                 )
             ),
             onSessionInvalidated = authViewModel::notifySessionInvalidated,
-            attachmentsEnabled = BuildConfig.CONVERSATION_ATTACHMENTS
+            attachmentsEnabled = BuildConfig.CONVERSATION_ATTACHMENTS,
+            // Upload and preview are wired only when the flag is on.
+            attachmentTransport = if (BuildConfig.CONVERSATION_ATTACHMENTS) {
+                CoreAttachmentTransport(app.ownerApiExecutor)
+            } else {
+                null
+            },
+            attachmentPreparer = if (BuildConfig.CONVERSATION_ATTACHMENTS) {
+                AndroidAttachmentPreparer(app)
+            } else {
+                null
+            }
         )
     }
 
