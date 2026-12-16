@@ -1167,7 +1167,7 @@ export function readTaskRouteNftFiles(webRoot) {
 
 /** Core routes load packages/db/dist/index.js through loadCoreIndex (apps/web/lib/core/core-db.ts). */
 export const CORE_INDEX_RELATIVE = 'packages/db/dist/index.js';
-export const CORE_ROUTE_NAMES = ['confirm', 'reject', 'state', 'turns'];
+export const CORE_ROUTE_NAMES = ['confirm', 'conversation', 'reject', 'state', 'turns'];
 export const CORE_INDEX_REQUIRED_EXPORTS = [
   'findLatestCoreApproval',
   'findPendingApproval',

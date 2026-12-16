@@ -26,8 +26,21 @@ async function coreRuntime() {
 
 import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import {
+  ASK_MODEL,
+  askDescription,
+  assembleAskPrompt,
+  isAskDescription,
+  readConversation,
+  recentConversationTurns,
+  requestTextRetained,
+  resolveFollowUpParent,
+  type ChainPorts,
+  type ConversationPage,
+} from './ask';
+import {
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
+  insertStep6Prompt,
   insertStep6Task,
   latestStep6Answer,
 } from './step6-queue';
@@ -51,7 +64,7 @@ import {
 import { verifySyntheticPage } from './verifier';
 import { CORE_CAPABILITY_REGISTRY, selectCapability, SYNTHETIC_PAGE_READ } from './workflows';
 
-export type TurnKind = 'run' | 'report' | 'cancel';
+export type TurnKind = 'run' | 'report' | 'cancel' | 'ask';
 
 export interface TurnCommand {
   organizationId: string;
@@ -64,6 +77,8 @@ export interface TurnCommand {
   parentRequestId?: string | null;
   from?: string;
   to?: string;
+  /** Owner's free-form message. Required for kind ask. */
+  message?: string;
 }
 
 export interface TurnPresentation {
@@ -84,7 +99,17 @@ export interface TurnPresentation {
     expiresAt: string;
     actionHash: string;
   } | null;
-  spend?: { committed: number; calculated: number; measurementClass: string } | null;
+  spend?: {
+    /** Amount the spend ceilings count, including settled worst-case reservations. */
+    committed: number;
+    /** Settled actual usage cost. */
+    calculated: number;
+    /** Same as committed, named for what it is. Never add it to calculated. */
+    countedAgainstCeiling?: number;
+    measurementClass: string;
+  } | null;
+  /** Ask turns: the parent this turn was linked to after cancelled turns were passed over. */
+  parentRequestId?: string | null;
   visibility: {
     waitingForApproval: boolean;
     unresolved: boolean;
@@ -101,6 +126,7 @@ export interface TurnPresentation {
 
 function capabilityIdFor(kind: TurnKind): string {
   if (kind === 'run') return SYNTHETIC_PAGE_READ.id;
+  if (kind === 'ask') return STEP6_CONVERSATION_CAPABILITY;
   return kind;
 }
 
@@ -169,8 +195,10 @@ async function present(
       : null,
     consequentialExecuted: approval?.decision === 'approved',
   });
+  // Past the 90-day retention period (and not on hold) the answer is not shown.
   const answer =
-    request.workflowId === STEP6_CONVERSATION_CAPABILITY
+    request.workflowId === STEP6_CONVERSATION_CAPABILITY &&
+    (await requestTextRetained(db, organizationId, request))
       ? await latestStep6Answer(db, organizationId, requestId)
       : null;
   const base = {
@@ -189,6 +217,16 @@ async function present(
     history: await historyFor(db, organizationId),
     ...(answer ? { answer } : {}),
   };
+  if (isAskDescription(request.derivedDescription)) {
+    const askSpend = execution
+      ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
+      : null;
+    return {
+      ...base,
+      parentRequestId: request.parentId ?? null,
+      ...(askSpend ? { spend: askSpend } : {}),
+    };
+  }
   if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
     return base;
   }
@@ -441,6 +479,27 @@ export async function performTurn(
     markCoreRequestStatus,
   } = runtime;
   const correlationId = getCorrelationId() ?? null;
+  const chainPorts = runtime as unknown as ChainPorts;
+  if (command.kind === 'cancel') {
+    await refuseCancelOfFinishedRequest(db, runtime, command);
+  } else if (command.parentRequestId) {
+    // A follow-up never links to a cancelled turn or a cancel turn (G4 follow-up 1).
+    const resolved = await resolveFollowUpParent(
+      db,
+      chainPorts,
+      command.organizationId,
+      command.parentRequestId,
+      command.actorId,
+    );
+    if (!resolved.found) {
+      if (command.kind === 'ask') throw new CoreParentNotFoundError();
+    } else {
+      command = { ...command, parentRequestId: resolved.parentId };
+    }
+  }
+  if (command.kind === 'ask') {
+    return performAsk(db, runtime, chainPorts, command, correlationId);
+  }
   if (command.kind === 'run' && command.capabilityId === STEP6_CONVERSATION_CAPABILITY) {
     const objective = command.objective?.trim() ?? '';
     if (objective.length === 0) {
@@ -449,7 +508,12 @@ export async function performTurn(
     let prior: string | null = null;
     if (command.parentRequestId) {
       const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-      if (parent.workflowId === STEP6_CONVERSATION_CAPABILITY) {
+      // Another user's request in the same organization is not found (review F5).
+      if (parent.actorId !== command.actorId) throw new CoreRequestNotFoundError();
+      if (
+        parent.workflowId === STEP6_CONVERSATION_CAPABILITY &&
+        (await requestTextRetained(db, command.organizationId, parent))
+      ) {
         prior = await latestStep6Answer(db, command.organizationId, parent.id);
       }
     }
@@ -496,7 +560,8 @@ export async function performTurn(
     (command.capabilityId !== undefined && command.capabilityId !== capabilityIdFor(command.kind))
   ) {
     return runObjectiveTurn(
-      command,
+      // Ask turns returned above; this path sees run, report and cancel only.
+      { ...command, kind: command.kind as Exclude<TurnKind, 'ask'> },
       {
         db,
         planner: options?.planner,
@@ -782,6 +847,130 @@ export async function performTurn(
   }
 }
 
+const FINISHED_FOR_CANCEL = new Set(['completed', 'failed', 'outcome_uncertain']);
+
+/**
+ * Cancel on a request that already finished is refused (G4 follow-up 1) rather
+ * than recorded. A replay of an already recorded cancel key still returns that turn,
+ * and a cancelled target stays an idempotent no-op.
+ */
+async function refuseCancelOfFinishedRequest(
+  db: DbClient,
+  runtime: Awaited<ReturnType<typeof coreRuntime>>,
+  command: TurnCommand,
+): Promise<void> {
+  if (!command.parentRequestId) return;
+  const replay = await db.coreRequest.findFirst({
+    where: { organizationId: command.organizationId, idempotencyKey: command.idempotencyKey },
+    select: { id: true },
+  });
+  if (replay) return;
+  let target: { status: string; actorId: string } | null = null;
+  try {
+    target = await runtime.getCoreRequest(db, command.organizationId, command.parentRequestId);
+  } catch (error) {
+    if (!runtime.isPersistenceError(error) || error.code !== 'NOT_FOUND') throw error;
+  }
+  // Only the requesting user's own finished request is refused, so the 409 never
+  // reveals the status of another user's request (review F5).
+  if (target && target.actorId === command.actorId && FINISHED_FOR_CANCEL.has(target.status)) {
+    throw new CoreRequestFinishedError(target.status);
+  }
+}
+
+/**
+ * One free-form ask. The request, its execution, the queued worker turn and the
+ * audit row commit together, so a crash leaves either nothing or a complete turn.
+ * A request left pending by a crash before that transaction is finished by the
+ * replay of the same idempotency key.
+ */
+async function performAsk(
+  db: DbClient,
+  runtime: Awaited<ReturnType<typeof coreRuntime>>,
+  chainPorts: ChainPorts,
+  command: TurnCommand,
+  correlationId: string | null,
+): Promise<TurnPresentation> {
+  const message = command.message?.trim() ?? '';
+  if (message.length === 0) {
+    throw new CoreCoordinationError('message is required');
+  }
+  const created = await runtime.createCoreRequest(db, {
+    organizationId: command.organizationId,
+    actorId: command.actorId,
+    source: 'owner',
+    derivedDescription: askDescription(message),
+    workflowId: STEP6_CONVERSATION_CAPABILITY,
+    workflowVersion: '1',
+    idempotencyKey: command.idempotencyKey,
+    parentId: command.parentRequestId ?? null,
+    correlationId,
+  });
+  const record = created.record;
+  if (created.created || record.status === 'pending') {
+    const owner = { organizationId: command.organizationId, actorId: command.actorId };
+    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null);
+    const assembled = assembleAskPrompt(message, recent);
+    const contextDigest = sha256Hex(assembled.prompt);
+    try {
+      await db.$transaction(async (tx) => {
+        const running = await runtime.markCoreRequestStatus(
+          tx,
+          command.organizationId,
+          record.id,
+          'running',
+          { onlyIfCurrentStatus: 'pending' },
+        );
+        if (running.status !== 'running') return;
+        const startedAt = new Date();
+        const execution = await runtime.createCoreExecution(tx, {
+          requestId: record.id,
+          organizationId: command.organizationId,
+          method: 'browser-ai',
+          engine: 'execution-host',
+          status: 'running',
+          attempt: 1,
+          isRetry: false,
+          startedAt,
+          modelProvider: ASK_MODEL.provider,
+          modelId: ASK_MODEL.model,
+          contextDigest,
+          contextRefs: { conversationRequestIds: assembled.included },
+        });
+        await insertStep6Prompt(tx, {
+          organizationId: command.organizationId,
+          requestId: record.id,
+          prompt: assembled.prompt,
+          now: startedAt,
+        });
+        await runtime.createCoreAuditEvent(tx, {
+          organizationId: command.organizationId,
+          actorKind: 'system',
+          ownerId: command.actorId,
+          action: 'ask_enqueued',
+          outcome: 'recorded',
+          requestId: record.id,
+          executionId: execution.id,
+          correlationId,
+          note:
+            `Ask queued for one read-only worker answer. Context: ${assembled.included.length} ` +
+            `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`,
+        });
+      });
+    } catch (error) {
+      // A concurrent replay already queued this turn. Present what is recorded.
+      if (!isUniqueViolation(error)) throw error;
+    }
+  }
+  return present(db, command.organizationId, record.id, created.created, null);
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'P2002' || /23505|unique constraint|duplicate key/i.test(text);
+}
+
 async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport> {
   const { countCoreRequestsInWindow, listCoreExecutionsInWindow, listCoreUsageInWindow } =
     await coreRuntime();
@@ -814,16 +1003,34 @@ async function reportFor(db: DbClient, command: TurnCommand): Promise<CoreReport
   });
 }
 
+export async function readConversationPage(
+  db: DbClient,
+  owner: { organizationId: string; actorId: string },
+  input: { requestId: string; cursor?: string | null; limit?: number },
+): Promise<ConversationPage | null> {
+  if (!isCoreEnabled()) {
+    throw new CoreDisabledError();
+  }
+  const runtime = await coreRuntime();
+  return readConversation(db, runtime as unknown as ChainPorts, owner, input);
+}
+
+/**
+ * State of one of the caller's own requests. A request of another user in the
+ * same organization gets the same 404 as a missing one (review F5).
+ */
 export async function readCoreState(
   db: DbClient,
-  organizationId: string,
+  owner: { organizationId: string; actorId: string },
   requestId: string,
 ): Promise<TurnPresentation> {
   if (!isCoreEnabled()) {
     throw new CoreDisabledError();
   }
+  const { organizationId } = owner;
   const { getCoreRequest } = await coreRuntime();
   const request = await getCoreRequest(db, organizationId, requestId);
+  if (request.actorId !== owner.actorId) throw new CoreRequestNotFoundError();
   let result: TurnPresentation['result'] = null;
   if (request.workflowId === 'report') {
     const match = /from (.+); to (.+)$/.exec(request.derivedDescription);
@@ -839,6 +1046,14 @@ export async function readCoreState(
     }
   }
   return present(db, organizationId, requestId, false, result);
+}
+
+/** Same message and code as the persistence NOT_FOUND for a missing request. */
+export class CoreRequestNotFoundError extends Error {
+  constructor() {
+    super('Core request was not found in this organization.');
+    this.name = 'CoreRequestNotFoundError';
+  }
 }
 
 export class CoreDisabledError extends Error {
@@ -898,6 +1113,25 @@ export async function rejectTurn(
     verificationReference: null,
     outcomeKind: 'approval_rejected',
   });
+}
+
+/** Cancel targeted a request that already finished. */
+export class CoreRequestFinishedError extends Error {
+  readonly targetStatus: string;
+
+  constructor(targetStatus: string) {
+    super(`The request already finished (${targetStatus}).`);
+    this.name = 'CoreRequestFinishedError';
+    this.targetStatus = targetStatus;
+  }
+}
+
+/** The follow-up's parent is not a request of this owner. */
+export class CoreParentNotFoundError extends Error {
+  constructor() {
+    super('Parent request was not found.');
+    this.name = 'CoreParentNotFoundError';
+  }
 }
 
 export class CoreCoordinationError extends Error {

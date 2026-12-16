@@ -1,9 +1,18 @@
 import { jsonErrorResponse } from '@/lib/auth/http';
-import { coreErrorResponse, requireCoreOwner, unusedUntilAgentResponse } from '@/lib/core/http';
+import {
+  coreErrorResponse,
+  requireCoreOwner,
+  unusedUntilAgentResponse,
+  withCoreRouteLog,
+} from '@/lib/core/http';
 import { decideDeliveredOwnerApproval } from '@/lib/core/s2-owner-gate';
 import { confirmTurn } from '@/lib/core/turn-service';
 
 export async function POST(request?: Request) {
+  return withCoreRouteLog('core.confirm', request, () => handleConfirm(request));
+}
+
+async function handleConfirm(request?: Request): Promise<Response> {
   const owner = await requireCoreOwner();
   if (owner instanceof Response) {
     return owner;

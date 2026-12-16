@@ -1585,3 +1585,18 @@ model ExecutionRunnerOrg {
 
   @@map("execution_runner_org")
 }
+
+/// Legal or professional hold on one Core request's raw conversation text (provisional
+/// 90-day retention, Director ruling pt3u). released_at set means the hold no longer applies.
+model CoreRetentionHold {
+  organizationId String    @map("organization_id") @db.VarChar(64)
+  requestId      String    @map("request_id") @db.VarChar(64)
+  reason         String    @db.VarChar(32)
+  placedBy       String    @map("placed_by") @db.VarChar(64)
+  placedAt       DateTime  @map("placed_at") @db.Timestamptz(3)
+  releasedAt     DateTime? @map("released_at") @db.Timestamptz(3)
+  releasedBy     String?   @map("released_by") @db.VarChar(64)
+
+  @@id([organizationId, requestId], map: "core_retention_hold_pkey")
+  @@map("core_retention_hold")
+}

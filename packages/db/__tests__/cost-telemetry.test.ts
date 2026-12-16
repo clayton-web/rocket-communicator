@@ -59,7 +59,7 @@ async function spendTotals(db: TestDatabase, org: string, executionId: string) {
 }
 
 describe('cost telemetry', () => {
-  it('settles the actual cost and keeps the reservation for limits', async () => {
+  it('settles the actual cost and counts it, not the reservation, against limits', async () => {
     const db = await createTestDatabase();
     try {
       const org = 'org-telemetry';
@@ -119,7 +119,8 @@ describe('cost telemetry', () => {
       });
 
       const enforced = await spendTotals(db, org, executionId);
-      expect(enforced).toMatchObject({ ok: true, totals: { taskUsd: 0.4 } });
+      // Director ruling (5.0): a settled call counts its actual cost against the ceilings.
+      expect(enforced).toMatchObject({ ok: true, totals: { taskUsd: 0.01 } });
       const replay = await settleCoreSpend(db.prisma, {
         organizationId: org,
         executionId,
@@ -139,10 +140,11 @@ describe('cost telemetry', () => {
         executionId,
         callSequence: 2,
         callClass: 'retry',
-        reservationUsd: 0.2,
+        reservationUsd: 0.5,
         pricingVersion: 'price-v1',
         limits: LIMITS,
       });
+      // 0.01 actual + 0.5 reserved is above the 0.5 task ceiling.
       expect(blocked).toEqual({ outcome: 'refused', reason: 'task' });
 
       const month = utcMonthWindow(new Date());
@@ -163,7 +165,24 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.4,
         calculated: 0.01,
+        countedAgainstCeiling: 0.01,
         measurementClass: 'calculated',
+      });
+      // Under the old rule (0.4 held) this 0.45 reservation was refused.
+      const fits = await reserveCoreSpend(db.prisma, {
+        organizationId: org,
+        requestId,
+        executionId,
+        callSequence: 3,
+        callClass: 'retry',
+        reservationUsd: 0.45,
+        pricingVersion: 'price-v1',
+        limits: LIMITS,
+      });
+      expect(fits.outcome).toBe('reserved');
+      expect(await spendTotals(db, org, executionId)).toMatchObject({
+        ok: true,
+        totals: { taskUsd: 0.46 },
       });
     } finally {
       await db.close();
@@ -214,6 +233,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.2,
         calculated: 0.05,
+        countedAgainstCeiling: 0.05,
         measurementClass: 'estimated',
       });
       const zeroCharge = await opened(db, org, 'telemetry-zero-charge');
@@ -418,7 +438,8 @@ describe('cost telemetry', () => {
         ...base,
         callSequence: 3,
         reservationUsd: 0.1,
-        limits: { taskLimitUsd: 50, monthLimitUsd: 50 },
+        // 0.01 settled actual + 40 outstanding + 0.1 is above 40.05.
+        limits: { taskLimitUsd: 40.05, monthLimitUsd: 50 },
       });
       expect(capped).toEqual({ outcome: 'refused', reason: 'task' });
       const missing = await reserveCoreSpend(db.prisma, {
@@ -559,6 +580,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, executionId)).toEqual({
         committed: 0.3,
         calculated: 0.04,
+        countedAgainstCeiling: 0.3,
         measurementClass: 'calculated',
       });
 
@@ -604,6 +626,7 @@ describe('cost telemetry', () => {
       expect(await summarizeCoreSpend(db.prisma, org, other.executionId)).toEqual({
         committed: 0.3,
         calculated: 0.05,
+        countedAgainstCeiling: 0.3,
         measurementClass: 'calculated',
       });
     } finally {

@@ -46,6 +46,8 @@
 
     * `HANDOFF_IN_PROGRESS` (value: `"HANDOFF_IN_PROGRESS"`)
 
+    * `ALREADY_TERMINAL` (value: `"ALREADY_TERMINAL"`)
+
     * `INTERNAL_ERROR` (value: `"INTERNAL_ERROR"`)
 
 

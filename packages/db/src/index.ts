@@ -536,6 +536,20 @@ export {
   type SettleCoreSpendInput,
 } from './core/agent1-repository.js';
 
+export {
+  CONVERSATION_HOLD_REASONS,
+  heldConversationRequestIds,
+  placeConversationHold,
+  purgeExpiredConversationText,
+  REDACTED_ANSWER_PREFIX,
+  redactedAnswerNote,
+  releaseConversationHold,
+  requestIdsSha256,
+  verifyConversationPurge,
+  type ConversationHoldReason,
+  type ConversationPurgeResult,
+} from './core/retention.js';
+
 export { loadOperationEvidence } from './core/consequential-ledger.js';
 export { createDurableExecutionCoordinator } from './core/consequential-port.js';
 

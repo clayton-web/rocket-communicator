@@ -1,7 +1,8 @@
 /**
  * Conversational spend answers and SQL over the same table.
  * Conversational totals and the by-model / by-capability queries report settled
- * usage cost. Limit checks use durableSpendSql, which keeps the reservation.
+ * usage cost. Limit checks use durableSpendSql: a settled call counts its actual
+ * cost, and an outstanding or uncertain call counts its reservation.
  */
 
 import { utcMonthWindow } from './spend.js';
@@ -144,9 +145,10 @@ export function conversationalSpend(
 const COUNTED_STATES = `commitment_state IN ('outstanding', 'settled', 'uncertain')`;
 /**
  * After settle, the commitment's cost_amount is the actual usage cost and a
- * reservation row keeps the upper bound. Enforcement counts the reservation
- * row. A commitment is counted only while it still holds that upper bound.
- * quantity on the reservation row is the call sequence it belongs to.
+ * reservation row (commitment_state 'settled') keeps the upper bound for
+ * reporting. A reconciled uncertain call also has a reservation row, with
+ * commitment_state 'uncertain'. quantity on the reservation row is the call
+ * sequence it belongs to.
  */
 const RESERVATION_FOR_CALL = `EXISTS (
             SELECT 1 FROM core_usage_record AS reservation_row
@@ -155,12 +157,31 @@ const RESERVATION_FOR_CALL = `EXISTS (
               AND reservation_row.kind = 'reservation'
               AND reservation_row.quantity = core_usage_record.call_sequence
           )`;
+/**
+ * What the task and month ceilings count. Each call contributes exactly one row:
+ * - settled with a reservation row: the commitment, which holds the actual cost;
+ * - uncertain and reconciled: the reservation row, at the reserved amount,
+ *   because the provider may still have billed the full call;
+ * - outstanding, unreconciled uncertain, or legacy settled without a reservation
+ *   row: the commitment, which still holds the reserved amount.
+ * A reservation row in state 'settled' is not counted, so a settled call is not
+ * counted twice. A reservation row with no state stays counted (conservative).
+ * Released commitments and legacy calculated_cost rows are not counted.
+ */
 const ENFORCED_KIND = `(
-            kind = 'reservation'
+            (
+              kind = 'reservation'
+              AND commitment_state IS DISTINCT FROM 'settled'
+            )
             OR (
               kind = 'ai_cost_commitment'
               AND ${COUNTED_STATES}
               AND NOT ${RESERVATION_FOR_CALL}
+            )
+            OR (
+              kind = 'ai_cost_commitment'
+              AND commitment_state = 'settled'
+              AND ${RESERVATION_FOR_CALL}
             )
           )`;
 /**

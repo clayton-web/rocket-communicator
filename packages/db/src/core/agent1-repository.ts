@@ -744,12 +744,14 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
     if (row.kind === 'reservation' && row.quantity !== null) reservedCalls.add(row.quantity);
   }
   let committed = 0;
+  let countedAgainstCeiling = 0;
   let calculated = 0;
   let sawCalculated = false;
   let sawEstimatedActual = false;
   for (const row of rows) {
     if (row.kind === 'reservation') {
       committed += row.costAmount ?? 0;
+      if (row.commitmentState !== 'settled') countedAgainstCeiling += row.costAmount ?? 0;
       continue;
     }
     if (row.kind === 'ai_cost_commitment') {
@@ -758,7 +760,11 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
         row.commitmentState === 'uncertain' ||
         row.commitmentState === 'settled';
       const linked = row.callSequence !== null && reservedCalls.has(row.callSequence);
-      if (counted && !linked) committed += row.costAmount ?? 0;
+      if (counted && !linked) {
+        committed += row.costAmount ?? 0;
+        countedAgainstCeiling += row.costAmount ?? 0;
+      }
+      if (linked && row.commitmentState === 'settled') countedAgainstCeiling += row.costAmount ?? 0;
       if (
         linked &&
         row.costAmount !== null &&
@@ -785,7 +791,10 @@ export async function summarizeCoreSpend(db: CoreDb, organizationId: string, exe
     : sawEstimatedActual || committed > 0
       ? 'estimated'
       : 'unavailable';
-  return { committed, calculated, measurementClass };
+  // `committed` is the worst-case hold: reservation rows plus unlinked commitments.
+  // `countedAgainstCeiling` is the durableSpendSql rule: a settled call counts its
+  // actual cost, an outstanding or uncertain call its reservation, each call once.
+  return { committed, calculated, countedAgainstCeiling, measurementClass };
 }
 
 /** Cancel closes the request, a still-open execution, and a pending approval together. */

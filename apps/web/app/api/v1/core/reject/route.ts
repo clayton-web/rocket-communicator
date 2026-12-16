@@ -1,8 +1,17 @@
 import { jsonErrorResponse } from '@/lib/auth/http';
-import { coreErrorResponse, requireCoreOwner, unusedUntilAgentResponse } from '@/lib/core/http';
+import {
+  coreErrorResponse,
+  requireCoreOwner,
+  unusedUntilAgentResponse,
+  withCoreRouteLog,
+} from '@/lib/core/http';
 import { rejectTurn } from '@/lib/core/turn-service';
 
 export async function POST(request?: Request) {
+  return withCoreRouteLog('core.reject', request, () => handleReject(request));
+}
+
+async function handleReject(request?: Request): Promise<Response> {
   const owner = await requireCoreOwner();
   if (owner instanceof Response) {
     return owner;

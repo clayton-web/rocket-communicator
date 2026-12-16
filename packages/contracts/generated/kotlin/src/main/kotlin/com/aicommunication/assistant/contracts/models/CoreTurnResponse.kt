@@ -41,6 +41,8 @@ import java.io.Serializable
  * @param pendingApproval 
  * @param spend 
  * @param visibility 
+ * @param answer Worker answer text, once recorded (step6.readonly and ask turns).
+ * @param parentRequestId Ask turns only. The parent after cancelled turns were passed over.
  */
 
 
@@ -91,7 +93,15 @@ data class CoreTurnResponse (
     val spend: CoreSpend? = null,
 
     @Json(name = "visibility")
-    val visibility: CoreRunVisibility? = null
+    val visibility: CoreRunVisibility? = null,
+
+    /* Worker answer text, once recorded (step6.readonly and ask turns). */
+    @Json(name = "answer")
+    val answer: kotlin.String? = null,
+
+    /* Ask turns only. The parent after cancelled turns were passed over. */
+    @Json(name = "parentRequestId")
+    val parentRequestId: kotlin.String? = null
 
 ) : Serializable {
     companion object {

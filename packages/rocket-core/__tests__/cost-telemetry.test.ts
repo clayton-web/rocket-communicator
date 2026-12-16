@@ -89,6 +89,67 @@ describe('cost report telemetry', () => {
     expect(JSON.stringify(report)).not.toMatch(/charged|billed/i);
   });
 
+  it('keeps settled reservations out of spend and counts the settled actual against the ceiling', () => {
+    const report = buildCoreReport({
+      ...window,
+      requests: 2,
+      executions: [],
+      usage: [
+        {
+          kind: 'reservation',
+          quantity: 1,
+          costAmount: 0.042702,
+          measurementClass: 'estimated',
+          commitmentState: 'settled',
+          executionId: 'cx_a',
+        },
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.001466,
+          measurementClass: 'calculated',
+          commitmentState: 'settled',
+          callSequence: 1,
+          executionId: 'cx_a',
+        },
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.023828,
+          measurementClass: 'unavailable',
+          commitmentState: 'uncertain',
+          callSequence: 1,
+          executionId: 'cx_b',
+        },
+        {
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          costAmount: 0.04,
+          measurementClass: 'estimated',
+          commitmentState: 'released',
+          callSequence: 1,
+          executionId: 'cx_c',
+        },
+        {
+          kind: 'reservation',
+          quantity: 2,
+          costAmount: Number.NaN,
+          measurementClass: 'estimated',
+          commitmentState: 'settled',
+          executionId: 'cx_a',
+        },
+      ],
+    });
+    expect(report.spend.actualUsd).toBeCloseTo(0.001466, 9);
+    expect(report.spend.settledReservationUsd).toBeCloseTo(0.042702, 9);
+    expect(report.spend.uncertainUsd).toBeCloseTo(0.023828, 9);
+    expect(report.spend.outstandingUsd).toBe(0);
+    // Settled actual plus the unlinked uncertain commitment; the settled reservation,
+    // released and NaN rows stay out.
+    expect(report.spend.countedAgainstCeilingUsd).toBeCloseTo(0.025294, 9);
+    expect(report.spend.actualUsd).toBeLessThan(report.spend.countedAgainstCeilingUsd);
+  });
+
   it('keeps a legacy calculated_cost row and an unlinked settled reservation on the commitment', () => {
     const report = buildCoreReport({
       ...window,

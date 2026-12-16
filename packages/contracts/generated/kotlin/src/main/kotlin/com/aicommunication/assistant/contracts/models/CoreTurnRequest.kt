@@ -32,6 +32,7 @@ import java.io.Serializable
  * @param to Exclusive report window end, as an ISO-8601 instant.
  * @param capabilityId Optional registered capability id. Deterministic selection uses this before any model call.
  * @param objective Derived objective text. Not stored raw; the server keeps a digest.
+ * @param message Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent.
  */
 
 
@@ -64,7 +65,11 @@ data class CoreTurnRequest (
 
     /* Derived objective text. Not stored raw; the server keeps a digest. */
     @Json(name = "objective")
-    val objective: kotlin.String? = null
+    val objective: kotlin.String? = null,
+
+    /* Owner's free-form message. Required for kind ask. Queued once for the read-only worker; Core rows keep only a digest. parentRequestId is the conversation reference: a cancelled turn or a cancel turn is passed over to its own parent. */
+    @Json(name = "message")
+    val message: kotlin.String? = null
 
 ) : Serializable {
     companion object {

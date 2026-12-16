@@ -2,7 +2,7 @@ components:
   schemas:
     CoreTurnKind:
       type: string
-      enum: [run, report, cancel]
+      enum: [run, report, cancel, ask]
     CoreTurnRequest:
       type: object
       required: [idempotencyKey, kind]
@@ -34,6 +34,13 @@ components:
           type: string
           maxLength: 500
           description: Derived objective text. Not stored raw; the server keeps a digest.
+        message:
+          type: string
+          maxLength: 1800
+          description: >-
+            Owner's free-form message. Required for kind ask. Queued once for the read-only
+            worker; Core rows keep only a digest. parentRequestId is the conversation reference:
+            a cancelled turn or a cancel turn is passed over to its own parent.
     CoreTurnResponse:
       type: object
       required: [requestId, status, workflowId, created]
@@ -72,6 +79,12 @@ components:
           $ref: '#/components/schemas/CoreSpend'
         visibility:
           $ref: '#/components/schemas/CoreRunVisibility'
+        answer:
+          type: string
+          description: Worker answer text, once recorded (step6.readonly and ask turns).
+        parentRequestId:
+          type: [string, 'null']
+          description: Ask turns only. The parent after cancelled turns were passed over.
     CoreRunVisibility:
       type: object
       required: [waitingForApproval, unresolved, externalAction]
@@ -162,10 +175,56 @@ components:
       properties:
         committed:
           type: number
+          description: Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count.
         calculated:
           type: number
+          description: Settled actual usage cost.
+        countedAgainstCeiling:
+          type: number
+          description: What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated.
         measurementClass:
           type: string
+    CoreConversationItem:
+      type: object
+      required: [requestId, createdAt, status, kind, workflowId, textRetained]
+      properties:
+        requestId:
+          type: string
+        parentRequestId:
+          type: [string, 'null']
+        createdAt:
+          type: string
+        status:
+          type: string
+        kind:
+          type: string
+          enum: [ask, objective, cancel, other]
+        workflowId:
+          type: string
+        message:
+          type: [string, 'null']
+          description: The owner's message while its queued turn is retained, checked against the stored digest.
+        answer:
+          type: [string, 'null']
+        textRetained:
+          type: boolean
+          description: False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text.
+        outcomeKind:
+          type: [string, 'null']
+        errorClass:
+          type: [string, 'null']
+    CoreConversationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/CoreConversationItem'
+        nextCursor:
+          type: [string, 'null']
+          description: Pass back as cursor for older turns. Null at the start of the thread.
     CoreApprovalDecision:
       type: object
       required: [approvalId, actionHash]

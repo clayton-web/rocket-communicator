@@ -23,22 +23,29 @@ import java.io.Serializable
 /**
  * 
  *
- * @param committed 
- * @param calculated 
+ * @param committed Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count.
+ * @param calculated Settled actual usage cost.
  * @param measurementClass 
+ * @param countedAgainstCeiling What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated.
  */
 
 
 data class CoreSpend (
 
+    /* Worst-case hold. Reservation rows plus commitments without one. Not spend and not what the ceilings count. */
     @Json(name = "committed")
     val committed: java.math.BigDecimal,
 
+    /* Settled actual usage cost. */
     @Json(name = "calculated")
     val calculated: java.math.BigDecimal,
 
     @Json(name = "measurementClass")
-    val measurementClass: kotlin.String
+    val measurementClass: kotlin.String,
+
+    /* What the task and month ceilings count. A settled call counts its actual cost; an outstanding or uncertain call counts its reservation. Each call is counted once. Never add it to calculated. */
+    @Json(name = "countedAgainstCeiling")
+    val countedAgainstCeiling: java.math.BigDecimal? = null
 
 ) : Serializable {
     companion object {
