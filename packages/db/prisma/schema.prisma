@@ -1448,7 +1448,8 @@ model CoreAuditEvent {
   requestId      String?  @map("request_id") @db.VarChar(64)
   executionId    String?  @map("execution_id") @db.VarChar(64)
   correlationId  String?  @map("correlation_id") @db.VarChar(64)
-  note           String   @db.VarChar(2000)
+  /// 2,000 characters for every action except step6_answer (worker answers, up to 8,000).
+  note           String   @db.VarChar(8000)
   recordedAt     DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
 
   @@index([organizationId, recordedAt], map: "core_audit_event_org_recorded_at_idx")
