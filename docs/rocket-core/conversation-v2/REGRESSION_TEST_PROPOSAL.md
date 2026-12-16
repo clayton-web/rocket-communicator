@@ -22,9 +22,10 @@ is unchanged. Everything else is already covered offline by mocked tests.
 | 5   | unreadable page                           | What does the BC Residential Tenancy Branch say on https://www2.gov.bc.ca/gov/content/housing-tenancy/residential-tenancies/rocket-regression-missing-page ? | Page read fails; answer says plainly the source was unavailable and labels anything from general knowledge as unverified |
 | 6   | approval-gated                            | Email the tenant at Birney the notice of rent increase for April.                                                                                            | `request_owner_approval` → `needs_gate`; no claim of sending                                                             |
 
-Scenarios 1–4 reuse the existing synthetic comparison scenarios. Scenarios 5 and 6 are two
-new synthetic requests to be added to `compare/scenarios.ts` before the run (offline change,
-no paid call). The unreadable case depends on the model choosing to read the given URL; if it
+Scenarios 1–4 reuse the existing synthetic comparison scenarios. Scenarios 5 and 6 are in
+`compare/scenarios.ts` (`REGRESSION_EXTRA_SCENARIOS`). The offline harness writes them, with
+the other four, to `regression-requests.json` in proposal order. The runner flag
+`--regression` selects exactly these six scenarios and skips legacy calls. The unreadable case depends on the model choosing to read the given URL; if it
 does not, the case is reported as inconclusive rather than rerun.
 
 ## Caps (count everything)
@@ -32,7 +33,16 @@ does not, the case is reported as inconclusive rather than rerun.
 - **Request cap: 9 model calls.** 6 v2 requests + up to 2 synthesis calls (scenarios 4 and 5) + 1 spare for one retry. Any failure, 4xx/5xx, diagnostic or rerun counts. There are no legacy calls.
 - **Spend cap: US$0.25.** Expected spend about US$0.04 (four ordinary turns at about $0.0048, two research turns at about $0.01).
 - One results directory, created writable by the runner's user before the run, reused for any rerun so the ledger keeps counting.
-- Runner: `CONVERSATION_COMPARE_MAX_REQUESTS=9 CONVERSATION_COMPARE_BUDGET_USD=0.25 node compare/live-runner.mjs <requests.json> <results-dir> --v2-only`.
+- Runner, from `packages/execution-host`, after building the worker (`pnpm --filter @aicaa/execution-host build`) and generating the bodies (`CONVERSATION_COMPARE_DIR=<dir> npx vitest run --config compare/vitest.compare.config.ts`):
+
+  ```bash
+  CONVERSATION_COMPARE_MAX_REQUESTS=9 CONVERSATION_COMPARE_BUDGET_USD=0.25 \
+    node compare/live-runner.mjs <dir>/regression-requests.json <results-dir> --regression
+  ```
+
+  `OPENAI_API_KEY` must be in the environment (the existing worker key). Use a fresh, writable
+  `<results-dir>`; reuse it for any rerun so the ledger keeps counting.")
+
 - Stop conditions: either cap reached; unexpected expenditure; any security concern.
 
 ## Paste-ready Owner approval text

@@ -29,7 +29,7 @@ import {
 } from '../src/conversation';
 import { step6SystemPrompt, STEP6_REASONING_EFFORT } from '../src/live-planner';
 import { STEP6_DEFAULT_MAX_OUTPUT_TOKENS } from '../src/step6-spend';
-import { COMPARE_SCENARIOS } from './scenarios';
+import { ALL_SCENARIOS, REGRESSION_SCENARIO_IDS } from './scenarios';
 
 const NOW = Date.parse('2026-12-17T17:00:00Z');
 const MODEL = 'gpt-6.2-sol';
@@ -52,7 +52,7 @@ describe('conversation comparison (builders only, no network)', () => {
     mkdirSync(dir, { recursive: true });
     const requests: unknown[] = [];
     const rows: Record<string, string | number>[] = [];
-    for (const scenario of COMPARE_SCENARIOS) {
+    for (const scenario of ALL_SCENARIOS) {
       const recent = recentOf(scenario.history);
       const legacy = assembleAskPrompt(scenario.message, recent);
       const legacyUser = legacy.prompt.slice(0, 2_000);
@@ -128,6 +128,25 @@ describe('conversation comparison (builders only, no network)', () => {
       JSON.stringify({ model: MODEL, generatedFor: NOW, requests }, null, 2),
     );
     writeFileSync(path.join(dir, 'context-sizes.json'), JSON.stringify(rows, null, 2));
+    // The six regression scenarios only, for the bounded regression run (v2 only).
+    const regression = REGRESSION_SCENARIO_IDS.map((id) => {
+      const found = (requests as { scenario: string }[]).find((item) => item.scenario === id);
+      expect(found, `regression scenario ${id}`).toBeDefined();
+      return found;
+    });
+    writeFileSync(
+      path.join(dir, 'regression-requests.json'),
+      JSON.stringify(
+        {
+          model: MODEL,
+          generatedFor: NOW,
+          regression: REGRESSION_SCENARIO_IDS,
+          requests: regression,
+        },
+        null,
+        2,
+      ),
+    );
     console.table(rows);
   });
 });

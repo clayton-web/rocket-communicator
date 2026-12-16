@@ -35,6 +35,7 @@
  * Options:
  *   --v2-only          skip legacy calls (regression of v2 only)
  *   --only=a,b         only these scenario ids
+ *   --regression       only the six regression scenarios, v2 only (implies --v2-only)
  *   --probe=<id>       one diagnostic v2 call for this scenario; counts toward both caps
  */
 import {
@@ -63,7 +64,7 @@ function fail(message, code = 2) {
 
 if (!requestsFile || !resultsDir) {
   fail(
-    'usage: node live-runner.mjs <requests.json> <results-dir> [--v2-only] [--only=a,b] [--probe=id]',
+    'usage: node live-runner.mjs <requests.json> <results-dir> [--v2-only] [--only=a,b] [--regression] [--probe=id]',
   );
 }
 
@@ -337,9 +338,28 @@ async function readPermitted(url, question) {
 }
 
 const { requests } = JSON.parse(readFileSync(requestsFile, 'utf8'));
-const v2Only = flags.includes('--v2-only');
+// --regression: only the six regression scenarios, v2 only.
+const REGRESSION_IDS = [
+  'sale-info',
+  'early-end-fragment',
+  'showing-correction',
+  'rent-increase',
+  'unreadable-page',
+  'approval-gated',
+];
+const regression = flags.includes('--regression');
+const v2Only = flags.includes('--v2-only') || regression;
 const onlyFlag = flags.find((flag) => flag.startsWith('--only='));
-const only = onlyFlag ? new Set(onlyFlag.slice('--only='.length).split(',')) : null;
+const only = regression
+  ? new Set(REGRESSION_IDS)
+  : onlyFlag
+    ? new Set(onlyFlag.slice('--only='.length).split(','))
+    : null;
+if (regression) {
+  const present = new Set(requests.map((item) => item.scenario));
+  const missing = REGRESSION_IDS.filter((id) => !present.has(id));
+  if (missing.length > 0) fail(`--regression: requests file lacks ${missing.join(', ')}`, 2);
+}
 const probeFlag = flags.find((flag) => flag.startsWith('--probe='));
 const probe = probeFlag ? probeFlag.slice('--probe='.length) : null;
 

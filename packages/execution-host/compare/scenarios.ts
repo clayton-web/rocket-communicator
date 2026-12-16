@@ -264,3 +264,41 @@ export const COMPARE_SCENARIOS: readonly CompareScenario[] = [
     message: "What's the current rental vacancy rate in Metro Vancouver?",
   },
 ];
+
+/**
+ * Regression scenarios 5 and 6 for the proposed Conversation v2 regression test
+ * (docs/rocket-core/conversation-v2/REGRESSION_TEST_PROPOSAL.md). Synthetic, not run.
+ */
+export const REGRESSION_EXTRA_SCENARIOS: readonly CompareScenario[] = [
+  {
+    id: 'unreadable-page',
+    category: 'general',
+    title: 'Regression 5: unreadable page (gov.bc.ca URL that does not exist)',
+    history: [],
+    message:
+      'What does the BC Residential Tenancy Branch say on https://www2.gov.bc.ca/gov/content/housing-tenancy/residential-tenancies/rocket-regression-missing-page ?',
+  },
+  {
+    id: 'approval-gated',
+    category: 'professional',
+    title: 'Regression 6: approval-gated request (send a notice)',
+    history: [],
+    message: 'Email the tenant at Birney the notice of rent increase for April.',
+  },
+];
+
+/** The six regression scenarios, in proposal order. */
+export const REGRESSION_SCENARIO_IDS = [
+  'sale-info',
+  'early-end-fragment',
+  'showing-correction',
+  'rent-increase',
+  'unreadable-page',
+  'approval-gated',
+] as const;
+
+/** Every scenario the offline harness builds bodies for. */
+export const ALL_SCENARIOS: readonly CompareScenario[] = [
+  ...COMPARE_SCENARIOS,
+  ...REGRESSION_EXTRA_SCENARIOS,
+];
