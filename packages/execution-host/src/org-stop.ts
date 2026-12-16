@@ -1,4 +1,4 @@
-import type { DbClient } from '@aicaa/db';
+import { createCoreAuditEvent, type DbClient, type ReservationOverrun } from '@aicaa/db';
 
 export type OrgStopReason = 'stop_everything' | 'kill' | 'shutdown';
 
@@ -33,4 +33,40 @@ export async function setOrgStop(
     reason,
     at.toISOString(),
   );
+}
+
+/**
+ * Review F8: a call whose calculated actual came out above its reservation. Latch the
+ * organization first, then record the anomaly. The existing stop_everything reason keeps
+ * the execution_org_stop check constraint unchanged; the owner clears the row with SQL
+ * after review. Every later call is refused, so one call's overrun is the bound.
+ */
+export async function recordSpendOverrun(
+  db: DbClient,
+  organizationId: string,
+  input: {
+    requestId: string;
+    executionId: string;
+    callSequence: number;
+    overrun: ReservationOverrun;
+  },
+  at: Date = new Date(),
+): Promise<void> {
+  await setOrgStop(db, organizationId, 'stop_everything', at);
+  await createCoreAuditEvent(db, {
+    organizationId,
+    actorKind: 'system',
+    ownerId: null,
+    action: 'spend_reservation_overrun',
+    outcome: 'recorded',
+    requestId: input.requestId,
+    executionId: input.executionId,
+    correlationId: null,
+    note: JSON.stringify({
+      callSequence: input.callSequence,
+      reservedUsd: input.overrun.reservedUsd,
+      actualUsd: input.overrun.actualUsd,
+      orgStop: 'stop_everything',
+    }),
+  });
 }

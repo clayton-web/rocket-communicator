@@ -13,6 +13,7 @@ import {
   settleCoreSpend,
   type CoreSpendUsage,
   type DbClient,
+  type ReservationOverrun,
 } from '@aicaa/db';
 
 import { STEP6_READONLY_CAPABILITY } from './live-planner.js';
@@ -35,7 +36,20 @@ function boundedVersion(value: string): string {
 export function createDurableUsage(
   db: DbClient,
   organizationId: string,
-  options?: { limitsFor?: (row: SpendLedgerRow) => SpendLimitConfig },
+  options?: {
+    limitsFor?: (row: SpendLedgerRow) => SpendLimitConfig;
+    /**
+     * Review F8: a settled or reconciled actual above its reservation. The session
+     * sets the organization stop and records an anomaly, so no further call runs
+     * until the owner clears it. Exposure is therefore at most one call's overrun.
+     */
+    onOverrun?: (input: {
+      requestId: string;
+      executionId: string;
+      callSequence: number;
+      overrun: ReservationOverrun;
+    }) => Promise<void>;
+  },
 ) {
   const ids = new Map<string, ExecutionIds>();
   const reserved = new Set<string>();
@@ -188,22 +202,28 @@ export function createDurableUsage(
       }
       if (row.state === 'settled' && !settled.has(id)) {
         const usage = usageFor(row);
-        if (uncertain.has(id)) {
-          await recordReconciledSpend(db, {
-            organizationId,
+        const result = uncertain.has(id)
+          ? await recordReconciledSpend(db, {
+              organizationId,
+              executionId: bound.executionId,
+              callSequence: row.callSequence,
+              usage,
+            })
+          : await settleCoreSpend(db, {
+              organizationId,
+              executionId: bound.executionId,
+              callSequence: row.callSequence,
+              usage,
+            });
+        settled.add(id);
+        if ('overrun' in result && result.overrun && options?.onOverrun) {
+          await options.onOverrun({
+            requestId: bound.requestId,
             executionId: bound.executionId,
             callSequence: row.callSequence,
-            usage,
-          });
-        } else {
-          await settleCoreSpend(db, {
-            organizationId,
-            executionId: bound.executionId,
-            callSequence: row.callSequence,
-            usage,
+            overrun: result.overrun,
           });
         }
-        settled.add(id);
       }
     },
   };

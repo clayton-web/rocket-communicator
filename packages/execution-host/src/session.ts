@@ -28,7 +28,7 @@ import { createSlotLauncher, type SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
 import { claimHostApproval } from './approval-claim.js';
 import type { OrgStopReason } from './org-stop.js';
-import { readOrgStop, setOrgStop } from './org-stop.js';
+import { readOrgStop, recordSpendOverrun, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
 import type { GuestFirewallState } from './guest-firewall.js';
 import { STEP6_READONLY_CAPABILITY, type LivePlanner } from './live-planner.js';
@@ -84,6 +84,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       if (row.capability !== STEP6_READONLY_CAPABILITY) return SPEND_LIMITS_OFF;
       return step6Spend.ok ? step6Spend.limits : { taskLimitUsd: 0, monthLimitUsd: 0 };
     },
+    onOverrun: (input) => recordSpendOverrun(db, options.organizationId, input),
   });
   const coordinator = await createDurableExecutionCoordinator(db, options.organizationId, {
     slots: parsedSlots.slots,
