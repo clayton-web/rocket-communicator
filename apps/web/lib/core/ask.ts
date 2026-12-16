@@ -108,8 +108,10 @@ function contextBlock(turn: ContextTurn): string {
 export function assembleAskPrompt(
   message: string,
   recent: readonly ContextTurn[],
+  /** G1: selected instruction excerpts, placed after the message. Empty keeps the old prompt. */
+  instructionBlock = '',
 ): { prompt: string; included: string[] } {
-  const head = `${OWNER_PREFIX}${message}`;
+  const head = `${OWNER_PREFIX}${message}${instructionBlock}`;
   let room = STEP6_OBJECTIVE_CAP - head.length - ASK_CONTEXT_INTRO.length;
   const blocks: string[] = [];
   const included: string[] = [];

@@ -37,6 +37,7 @@ import {
   type ChainPorts,
   type ConversationPage,
 } from './ask';
+import { assembleG1AskPrompt, g1AuditNote, isG1UnifiedEnabled } from './g1/assemble';
 import {
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
@@ -910,7 +911,9 @@ async function performAsk(
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
     const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null);
-    const assembled = assembleAskPrompt(message, recent);
+    // G1 unified core (default off): select folder excerpts within the same 2,000-character cap.
+    const g1 = isG1UnifiedEnabled() ? assembleG1AskPrompt(message, recent) : null;
+    const assembled = g1 ?? assembleAskPrompt(message, recent);
     const contextDigest = sha256Hex(assembled.prompt);
     try {
       await db.$transaction(async (tx) => {
@@ -935,7 +938,13 @@ async function performAsk(
           modelProvider: ASK_MODEL.provider,
           modelId: ASK_MODEL.model,
           contextDigest,
-          contextRefs: { conversationRequestIds: assembled.included },
+          contextRefs: g1
+            ? {
+                conversationRequestIds: assembled.included,
+                instructionExcerpts: [...g1.sections],
+                g1Route: g1.decision.route,
+              }
+            : { conversationRequestIds: assembled.included },
         });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
@@ -954,7 +963,8 @@ async function performAsk(
           correlationId,
           note:
             `Ask queued for one read-only worker answer. Context: ${assembled.included.length} ` +
-            `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`,
+            `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.` +
+            (g1 ? ` ${g1AuditNote(g1)}` : ''),
         });
       });
     } catch (error) {
