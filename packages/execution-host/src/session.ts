@@ -34,6 +34,7 @@ import type { GuestFirewallState } from './guest-firewall.js';
 import { STEP6_READONLY_CAPABILITY, type LivePlanner } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
+import type { TransientFailureLog } from './transient-failures.js';
 
 export interface SessionOptions {
   readonly organizationId: string;
@@ -58,6 +59,8 @@ export interface SessionOptions {
   readonly livePlanner?: LivePlanner;
   /** Step 6 expenditure ceiling. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
+  /** Sleep/wake correction: repeated transient-failure log. Absent: every loop error keeps the stop path. */
+  readonly transientFailures?: TransientFailureLog;
 }
 
 function runId(workerId: string, taskId: string): string {
@@ -312,6 +315,8 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       await closeCancelledStep6(taskId);
     },
     fileLatch: options.fileLatch,
+    transientFailures: options.transientFailures,
+    reconnectDatabase: () => db.$disconnect(),
     livePlanner: options.livePlanner,
     step6Spend,
     readStep6Spend: async (taskId, nowMs) => {

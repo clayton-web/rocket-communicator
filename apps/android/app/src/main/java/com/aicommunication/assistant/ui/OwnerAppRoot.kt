@@ -15,6 +15,7 @@ import com.aicommunication.assistant.R
 import com.aicommunication.assistant.auth.AuthUiState
 import com.aicommunication.assistant.auth.OwnerAuthViewModel
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
+import com.aicommunication.assistant.core.conversation.ConversationViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
@@ -34,7 +35,8 @@ fun OwnerAppRoot(
     taskDetailViewModel: TaskDetailViewModel,
     taskHandoffViewModel: TaskHandoffViewModel,
     apiConfig: ApiConfig,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    conversationViewModel: ConversationViewModel? = null
 ) {
     val state by authViewModel.uiState.collectAsState()
 
@@ -69,7 +71,8 @@ fun OwnerAppRoot(
                     gmailIntakeViewModel = gmailIntakeViewModel,
                     taskListViewModel = taskListViewModel,
                     taskDetailViewModel = taskDetailViewModel,
-                    taskHandoffViewModel = taskHandoffViewModel
+                    taskHandoffViewModel = taskHandoffViewModel,
+                    conversationViewModel = conversationViewModel
                 )
         }
     }
