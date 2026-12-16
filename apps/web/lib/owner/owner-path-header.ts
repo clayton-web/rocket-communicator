@@ -18,7 +18,7 @@
 export const OWNER_PATH_HEADER = 'x-aicaa-owner-path';
 
 /** Owner document routes with no dynamic segment. */
-const STATIC_OWNER_DOCUMENT_PATHS = new Set(['/tasks', '/attention']);
+const STATIC_OWNER_DOCUMENT_PATHS = new Set(['/tasks', '/attention', '/core']);
 
 /**
  * `/tasks/{taskId}` with a single segment drawn from the URL-unreserved character set.
