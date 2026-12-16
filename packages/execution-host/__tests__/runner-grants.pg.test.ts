@@ -7,7 +7,7 @@
  * Skipped unless AICAA_PG_CONCURRENCY_URL is a loopback database with migrations applied.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -23,7 +23,10 @@ import {
 import { blankSignals, LIVENESS_STALE_MS, type ScriptedTurn } from '@aicaa/rocket-core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { exitStatusForReport } from '../src/cli.js';
+import { exitStatusForError, exitStatusForReport } from '../src/cli.js';
+import { classifyDatabaseError } from '../src/db-transient.js';
+import type { SlotLauncher } from '../src/launcher.js';
+import { fileTransientFailureLog } from '../src/transient-failures.js';
 import {
   fileStopLatch,
   STEP6_READONLY_CAPABILITY,
@@ -1474,3 +1477,421 @@ describe.skipIf(!RAW_URL)('operational shutdown and stops as rocket_runner', () 
     }
   });
 });
+
+/**
+ * Sleep/wake correction against a real local PostgreSQL, as the production role rocket_runner.
+ * The worker's own backend is terminated with pg_terminate_backend (what a dropped
+ * connection or a server-side close looks like), mid-serve.
+ * It lives in this file because rocket_runner is a cluster-wide role: a second test file
+ * setting its password would race this one when vitest runs files in parallel.
+ */
+describe.skipIf(!RAW_URL)(
+  'dropped database connection mid-serve on PostgreSQL (sleep/wake correction, as rocket_runner)',
+  () => {
+    const stamp = randomBytes(5).toString('hex');
+    let owner: DbClient;
+    let runner: DbClient;
+    let seq = 0;
+    const dir = mkdtempSync(path.join(tmpdir(), 'rocket-sleep-'));
+
+    beforeAll(async () => {
+      const ownerUrl = loopback(RAW_URL ?? '');
+      owner = createPrismaClient(ownerUrl.toString());
+      const password = randomBytes(24).toString('hex');
+      await owner.$executeRawUnsafe(
+        "ALTER ROLE rocket_runner WITH LOGIN PASSWORD '" + password + "'",
+      );
+      const runnerUrl = new URL(ownerUrl.toString());
+      runnerUrl.username = 'rocket_runner';
+      runnerUrl.password = password;
+      runner = createPrismaClient(runnerUrl.toString());
+    }, 60_000);
+
+    afterAll(async () => {
+      await runner?.$disconnect();
+      if (owner) {
+        await owner.$executeRawUnsafe('ALTER ROLE rocket_runner WITH NOLOGIN PASSWORD NULL');
+        await owner.$executeRawUnsafe(
+          "DELETE FROM execution_runner_org WHERE role_name = 'rocket_runner'",
+        );
+        await owner.$disconnect();
+      }
+    });
+
+    async function freshOrg(): Promise<string> {
+      seq += 1;
+      const org = ('sl' + stamp + seq).slice(0, 64);
+      await owner.$executeRawUnsafe(
+        'INSERT INTO execution_runner_org (role_name, organization_id) VALUES ($1, $2) ' +
+          'ON CONFLICT (role_name) DO UPDATE SET organization_id = EXCLUDED.organization_id',
+        'rocket_runner',
+        org,
+      );
+      return org;
+    }
+
+    async function ask(org: string, name: string): Promise<string> {
+      const created = await createCoreRequest(owner, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'step6.readonly v1; objective ' + name,
+        workflowId: STEP6_READONLY_CAPABILITY,
+        workflowVersion: '1',
+        idempotencyKey: 'sl-' + name + '-' + org,
+      });
+      await markCoreRequestStatus(owner, org, created.record.id, 'running');
+      await createCoreExecution(owner, {
+        requestId: created.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'execution-host',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+        modelProvider: 'openai',
+        modelId: 'gpt-6.2-sol',
+      });
+      await createPostgresQueue(owner as unknown as SqlClient).enqueue({
+        id: ('q' + name + org).slice(0, 64),
+        organizationId: org,
+        taskId: created.record.id,
+        capabilityId: STEP6_READONLY_CAPABILITY,
+        provider: 'openai',
+        modelId: 'gpt-6.2-sol',
+        turns: [{ action: null, signals: { ...blankSignals(), domText: name } }],
+        nowMs: Date.now(),
+      });
+      return created.record.id;
+    }
+
+    function planner(onAnswer?: () => Promise<void>) {
+      return {
+        model: 'gpt-6.2-sol',
+        answer: async (): Promise<Step6Outcome> => {
+          await onAnswer?.();
+          return {
+            kind: 'answer' as const,
+            text: 'Fixture answer.',
+            usage: {
+              inputTokens: 10,
+              cachedInputTokens: 0,
+              outputTokens: 3,
+              source: 'provider' as const,
+            },
+          };
+        },
+      };
+    }
+
+    async function work(
+      org: string,
+      workerId: string,
+      extra: {
+        signal?: AbortSignal;
+        queue?: (base: TaskQueue) => TaskQueue;
+        onAnswer?: () => Promise<void>;
+        fileLatch?: { isSet(): Promise<boolean> };
+        logFile?: string;
+        launcher?: SlotLauncher;
+      } = {},
+    ) {
+      const base = createPostgresQueue(runner as unknown as SqlClient);
+      return runOnDatabase(runner, {
+        organizationId: org,
+        queue: extra.queue ? extra.queue(base) : base,
+        workerId,
+        slots: 1,
+        root: mkdtempSync(path.join(tmpdir(), 'rocket-sleep-')),
+        launcher: extra.launcher,
+        now: () => Date.now(),
+        once: extra.signal === undefined,
+        signal: extra.signal,
+        pollMs: 10,
+        guestFirewall: async () => 'present',
+        fileLatch: extra.fileLatch,
+        livePlanner: planner(extra.onAnswer),
+        transientFailures: fileTransientFailureLog(
+          extra.logFile ?? path.join(dir, workerId + '.json'),
+        ),
+      });
+    }
+
+    /** Terminate every backend of rocket_runner on this database, as the owner. */
+    async function dropRunnerConnection(): Promise<number> {
+      const rows = await owner.$queryRawUnsafe<Array<{ pid: number }>>(
+        "SELECT pid FROM pg_stat_activity WHERE usename = 'rocket_runner' AND datname = current_database()",
+      );
+      for (const row of rows) {
+        await owner.$queryRawUnsafe('SELECT pg_terminate_backend(' + Number(row.pid) + ')');
+      }
+      return rows.length;
+    }
+
+    async function latchState(org: string, workerId: string) {
+      const stop = await owner.executionOrgStop.findUnique({ where: { organizationId: org } });
+      const live = await owner.executionHostLiveness.findUnique({ where: { workerId } });
+      return { stop: stop?.reason ?? null, graceful: live?.gracefulStopAt ?? null };
+    }
+
+    async function status(id: string) {
+      return (await owner.coreRequest.findFirst({ where: { id } }))?.status;
+    }
+
+    /** Wrap the queue so the first heartbeat once armed terminates the runner connection, then runs. */
+    function dropOnHeartbeat(armed: () => boolean) {
+      let dropped = false;
+      return (base: TaskQueue): TaskQueue => ({
+        ...base,
+        heartbeat: async (beat) => {
+          if (!dropped && armed()) {
+            dropped = true;
+            await dropRunnerConnection();
+          }
+          await base.heartbeat(beat);
+        },
+      });
+    }
+
+    function countingBeats(armed: () => boolean, count: () => void) {
+      return (base: TaskQueue): TaskQueue => {
+        const wrapped = dropOnHeartbeat(armed)(base);
+        return {
+          ...wrapped,
+          heartbeat: async (beat) => {
+            count();
+            await wrapped.heartbeat(beat);
+          },
+        };
+      };
+    }
+
+    const heldQueue = (org: string) =>
+      createPostgresQueue(owner as unknown as SqlClient).getByTaskId(org, 'held');
+
+    it('a dropped connection with no stop present: no latch, exit 1, and the restart claims work', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('sd' + stamp).slice(0, 64);
+      let beats = 0;
+      let caught: unknown;
+      try {
+        await work(org, workerId, {
+          signal: new AbortController().signal,
+          queue: countingBeats(
+            () => beats >= 3,
+            () => {
+              beats += 1;
+            },
+          ),
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeDefined();
+      expect(classifyDatabaseError(caught).transient).toBe(true);
+      expect(exitStatusForError(caught instanceof Error ? caught.message : '')).toBe(1);
+      const lines = logged.mock.calls.map((c) => String(c[0]));
+      expect(
+        lines.some((l) =>
+          /^execution_host_error class=transient_db code=\S+ shutdown=operational transient_count=1$/.test(
+            l,
+          ),
+        ),
+      ).toBe(true);
+      expect(await latchState(org, workerId)).toEqual({ stop: null, graceful: null });
+      // systemd Restart=on-failure: a new process, no owner statement in between.
+      const next = await ask(org, 'after-drop');
+      const restarted = await work(org, workerId);
+      expect(restarted.halted).toBe(false);
+      expect(await status(next)).toBe('completed');
+      expect(await latchState(org, workerId)).toEqual({ stop: null, graceful: null });
+      vi.restoreAllMocks();
+    });
+
+    it('a dropped connection with an existing org stop keeps it unchanged', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('se' + stamp).slice(0, 64);
+      await owner.$executeRawUnsafe(
+        "INSERT INTO execution_org_stop (organization_id, reason, set_at) VALUES ($1, 'kill', now())",
+        org,
+      );
+      const before = await owner.executionOrgStop.findUnique({ where: { organizationId: org } });
+      await expect(
+        work(org, workerId, {
+          signal: new AbortController().signal,
+          queue: dropOnHeartbeat(() => true),
+        }),
+      ).rejects.toThrow();
+      const after = await owner.executionOrgStop.findUnique({ where: { organizationId: org } });
+      expect(after?.reason).toBe('kill');
+      expect(after?.setAt?.getTime()).toBe(before?.setAt?.getTime());
+      const pending = await ask(org, 'blocked-stop');
+      expect((await work(org, workerId)).halted).toBe(true);
+      expect(await status(pending)).toBe('running');
+      vi.restoreAllMocks();
+    });
+
+    it('a dropped connection with a stored graceful_stop_at still latches', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('sg' + stamp).slice(0, 64);
+      await owner.$executeRawUnsafe(
+        'INSERT INTO execution_host_liveness (worker_id, recorded_at, graceful_stop_at, slot_count, busy_slots, waiting_tasks, organization_id) VALUES ($1, now(), now(), 1, 0, 0, $2)',
+        workerId,
+        org,
+      );
+      await expect(
+        work(org, workerId, {
+          signal: new AbortController().signal,
+          queue: dropOnHeartbeat(() => true),
+        }),
+      ).rejects.toThrow();
+      const state = await latchState(org, workerId);
+      expect(state.stop).toBe('shutdown');
+      expect(state.graceful).not.toBeNull();
+      vi.restoreAllMocks();
+    });
+
+    it('a dropped connection with the host stop file set still latches', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('sf' + stamp).slice(0, 64);
+      const file = path.join(dir, 'org-stop-' + workerId);
+      writeFileSync(file, '');
+      await expect(
+        work(org, workerId, {
+          signal: new AbortController().signal,
+          queue: dropOnHeartbeat(() => true),
+          fileLatch: { isSet: async () => existsSync(file) },
+        }),
+      ).rejects.toThrow();
+      expect((await latchState(org, workerId)).stop).toBe('shutdown');
+      expect(existsSync(file)).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('the 5th dropped connection within 10 minutes latches (count survives restarts)', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('sr' + stamp).slice(0, 64);
+      const logFile = path.join(dir, 'repeat-' + workerId + '.json');
+      for (let n = 1; n <= 4; n += 1) {
+        await expect(
+          work(org, workerId, {
+            signal: new AbortController().signal,
+            queue: dropOnHeartbeat(() => true),
+            logFile,
+          }),
+        ).rejects.toThrow();
+        expect(await latchState(org, workerId)).toEqual({ stop: null, graceful: null });
+      }
+      await expect(
+        work(org, workerId, {
+          signal: new AbortController().signal,
+          queue: dropOnHeartbeat(() => true),
+          logFile,
+        }),
+      ).rejects.toThrow();
+      const state = await latchState(org, workerId);
+      expect(state.stop).toBe('shutdown');
+      expect(state.graceful).not.toBeNull();
+      vi.restoreAllMocks();
+    });
+
+    it('a consequential key held in flight at the drop stays outcome_uncertain and is not resumed', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const org = await freshOrg();
+      const workerId = ('sc' + stamp).slice(0, 64);
+      const gatedId = randomBytes(8).toString('hex');
+      const fields = {
+        bodySha256: sha('body'),
+        cookieSha256: sha('cookie'),
+        contentType: 'application/json',
+        method: 'POST' as const,
+      };
+      await recordS2Event(owner, {
+        organizationId: org,
+        actionId: gatedId,
+        nonce: 'prep' + stamp + seq,
+        kind: 'action_prepared',
+        actorRole: 'executor',
+        digest: sha('digest-' + gatedId),
+        ...fields,
+        approvalPayload: JSON.stringify({ operationKey: sha('key-' + gatedId) }),
+        decision: 'pre' + gatedId.slice(0, 6),
+      });
+      await recordS2Event(owner, {
+        organizationId: org,
+        actionId: gatedId,
+        nonce: 'gate' + stamp + seq,
+        kind: 'gate_dispatch',
+        actorRole: 'gate',
+        digest: sha('gate-' + gatedId),
+        ...fields,
+        decision: 'forward',
+      });
+      expect(await readConsequentialOutcome(owner, org, gatedId)).toBeNull();
+      const target = 'https://10.88.1.1:8443/held-' + stamp;
+      const turns: ScriptedTurn[] = [
+        {
+          action: { type: 'click', target: '#go', arguments: '' },
+          signals: { ...blankSignals(), url: target, domText: 'ready' },
+          consequential: { key: sha('held-' + stamp) },
+        },
+      ];
+      await createPostgresQueue(owner as unknown as SqlClient).enqueue({
+        id: ('qh' + org).slice(0, 64),
+        organizationId: org,
+        taskId: 'held',
+        capabilityId: 'C1',
+        method: 'POST',
+        targetUrl: target,
+        turns,
+        nowMs: Date.now(),
+      });
+      // Claim and launch it, keep the slot busy, then drop the connection while it is in flight.
+      let ticks = 0;
+      let launches = 0;
+      let releaseLaunch: () => void = () => undefined;
+      const hanging: SlotLauncher = {
+        launch: () => {
+          launches += 1;
+          return new Promise((resolve) => {
+            releaseLaunch = () => resolve({ ok: false, effects: 0 });
+          });
+        },
+        stop: () => releaseLaunch(),
+      };
+      let caught: unknown;
+      try {
+        await work(org, workerId, {
+          signal: new AbortController().signal,
+          launcher: hanging,
+          queue: countingBeats(
+            () => launches > 0 && ticks >= 3,
+            () => {
+              ticks += 1;
+            },
+          ),
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeDefined();
+      expect(launches).toBe(1);
+      expect(classifyDatabaseError(caught).transient).toBe(true);
+      expect(await latchState(org, workerId)).toEqual({ stop: null, graceful: null });
+      expect(await readConsequentialOutcome(owner, org, gatedId)).toBe('outcome_uncertain');
+      expect((await heldQueue(org))?.status).not.toMatch(/^(queued|running|claimed)$/);
+      const restarted = await work(org, workerId);
+      expect(restarted.dispatches).toEqual([]);
+      expect(restarted.launches).toEqual([]);
+      expect((await heldQueue(org))?.status).not.toMatch(/^(queued|running|claimed)$/);
+      expect(await readConsequentialOutcome(owner, org, gatedId)).toBe('outcome_uncertain');
+      vi.restoreAllMocks();
+    });
+  },
+);
