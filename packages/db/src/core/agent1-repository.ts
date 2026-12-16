@@ -385,6 +385,24 @@ async function writeReportedUsage(
   }
 }
 
+/**
+ * A calculated actual above the call's reservation (review F8). Enforcement already
+ * refuses any new reservation once the counted total reaches a ceiling; the caller
+ * uses this signal to set the organization stop so one overrun is the bound.
+ */
+export interface ReservationOverrun {
+  reservedUsd: number;
+  actualUsd: number;
+}
+
+export function reservationOverrun(
+  reserved: number | null,
+  actualUsd: number,
+): ReservationOverrun | null {
+  if (reserved === null || !finiteNonNegative(actualUsd)) return null;
+  return actualUsd > reserved ? { reservedUsd: reserved, actualUsd } : null;
+}
+
 /** Missing usage becomes uncertain and keeps the reservation. A second settle does not add cost. */
 export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput) {
   return db.$transaction(async (tx) => {
@@ -436,7 +454,8 @@ export async function settleCoreSpend(db: DbClient, input: SettleCoreSpendInput)
     }
     await writeReportedUsage(tx, row, input.usage);
     const updated = await tx.coreUsageRecord.findFirst({ where: { id: row.id } });
-    return { row: updated ?? row, transitioned: true as const };
+    const overrun = reservationOverrun(reserved, input.usage.calculatedUsd);
+    return { row: updated ?? row, transitioned: true as const, ...(overrun ? { overrun } : {}) };
   });
 }
 
@@ -489,7 +508,8 @@ export async function recordReconciledSpend(
         await writeReservation(tx, row, reserved, 'uncertain');
       }
       await writeReportedUsage(tx, row, input.usage);
-      return { recorded: true as const };
+      const overrun = reservationOverrun(reserved, input.usage.calculatedUsd);
+      return { recorded: true as const, ...(overrun ? { overrun } : {}) };
     });
   } catch (error) {
     if (isUniqueConflict(error)) return { recorded: false as const };

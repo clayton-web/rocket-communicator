@@ -29,13 +29,14 @@ Configure in Vercel **Production** (and matching Preview/Development as needed).
 
 ### Owner authentication
 
-| Variable                        | Purpose                                                                                    |
-| ------------------------------- | ------------------------------------------------------------------------------------------ |
-| `NEXT_PUBLIC_SUPABASE_URL`      | Supabase project URL (browser + server)                                                    |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key (browser + server)                                                       |
-| `NEXT_PUBLIC_APP_URL`           | Canonical app URL for OAuth redirects and capability link construction (no trailing slash) |
-| `OWNER_WORKSPACE_DOMAIN`        | Google Workspace domain allowlist for Owner sign-in                                        |
-| `OWNER_ORGANIZATION_ID`         | Stable application organization id                                                         |
+| Variable                        | Purpose                                                                                                                                              |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SUPABASE_URL`      | Supabase project URL (browser + server)                                                                                                              |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key (browser + server)                                                                                                                 |
+| `NEXT_PUBLIC_APP_URL`           | Canonical app URL for OAuth redirects and capability link construction (no trailing slash)                                                           |
+| `OWNER_WORKSPACE_DOMAIN`        | Google Workspace domain allowlist for Owner sign-in                                                                                                  |
+| `OWNER_ORGANIZATION_ID`         | Stable application organization id                                                                                                                   |
+| `OWNER_USER_ID`                 | Single-user scope: the one Supabase user id admitted. Required in Production (unset there = fail closed); unset elsewhere keeps the domain-only rule |
 
 ### Database
 
@@ -98,7 +99,7 @@ Repository verification also includes `node apps/web/scripts/verify-db-runtime-r
 
 ### Deploying a commit that is not on `main`
 
-**The ordinary path is a push to `main`**, which Vercel builds and promotes automatically with **no inspection gate**. That is how a schema-ordering incident once reached Production, so any consequential deployment should use the inspected path instead.
+**Git pushes to `main` no longer deploy (activation guard, Dec 15, 2026).** `vercel.json` (repository root and `apps/web`) sets `git.deploymentEnabled.main` to `false`, because the merge of PR #77 started a production-target Git build. Every production deployment uses the inspected path below. Before the guard, a push to `main` built a production-target deployment with **no inspection gate**; that is how a schema-ordering incident once reached Production.
 
 **Promoting a Preview deployment is not a substitute and must not be used.** The Git integration builds a pushed non-`main` branch as a **preview-target** deployment, and `vercel promote` moves the alias without rebuilding, so a preview build carries the **Preview** environment for the rest of its life. These variables exist only in Production:
 
@@ -454,6 +455,14 @@ Clearing `graceful_stop_at` while the worker is running has no effect, because t
 5. If the unit is start-limited, `systemctl reset-failed rocket-guest-worker.service`.
 6. `systemctl start rocket-guest-worker.service`.
 
+### Conversation retention purge schedule
+
+The daily purge runs inside the database with pg_cron, so it needs no worker, Mac or secret. It is enabled once, at production activation, by running `packages/db/sql/activation/core_retention_schedule.sql` after migration `20261216120000_core_retention_activation`. It is not a Prisma migration because local and CI PostgreSQL 17 have no pg_cron. Job `core-retention-daily`, 10:15 UTC daily, actor `pg_cron:core-retention-daily`; each underlying run writes one `conversation_text_purged` event that `verifyConversationPurge` checks. Accountable owner: the Owner. Weekly read-only check: the last seven `cron.job_run_details` rows for the job succeeded. Rollback: `SELECT cron.unschedule('core-retention-daily');`.
+
+### Reservation overrun stop
+
+If a call's calculated actual cost settles above its reservation, the worker sets the organization stop (`stop_everything`) and records a `spend_reservation_overrun` audit event with both amounts. No further call runs until the Owner reviews it and clears the stop with the resume steps above.
+
 ### Multiple execution hosts
 
 The planned operation is a single host. Enabling more than one host has a mandatory prerequisite: fix the leased-cancel race. If worker A has leased a row and worker B cancels it, A must not submit or launch. For example, `markRunning` reports whether it updated a row, and A cancels when it did not. That fix needs regression tests, and it must be verified before a second host is enabled.
@@ -550,6 +559,10 @@ Capability URLs are derived from `NEXT_PUBLIC_APP_URL` and the issued path token
 For read-only operator sanity checks: `recipients`, `tasks`, `task_assignments`, `task_capabilities`, `audit_events`, `task_suggestions`, `handoff_attempts`, `task_notes`, `task_reminder_schedules`, `reminder_delivery_attempts`, `owner_notification_intents`, `owner_notification_attempts`.
 
 Compare counts before and after an E2E or deploy. Do not paste row contents containing PII into tickets.
+
+## Local verification hygiene (shared box)
+
+Process termination is task-specific. Start a long job with `<command> & echo $! > <task>.pid` and stop only that job with `kill "$(cat <task>.pid)"`. Never use `pkill -f`, `killall` or any pattern match on a shared machine: an earlier broad `pkill -f "vitest run"` stopped other agents' work. On the Mac and in the guest, the worker is stopped only with `systemctl stop rocket-guest-worker.service`.
 
 ## Rollback principles
 

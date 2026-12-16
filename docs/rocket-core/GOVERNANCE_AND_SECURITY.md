@@ -102,7 +102,9 @@ FRESH-15 (refresh a preflight older than 15 minutes) and GO are kept for Level 3
   - Place a hold: `SELECT core_place_retention_hold('<org>', '<requestId>', '<reason>', '<actor>');` Placing again after a release reopens it.
   - Release a hold: `SELECT core_release_retention_hold('<org>', '<requestId>', '<actor>');` The row stays with `released_at`/`released_by`; NULL means no hold was active.
   - Purge one organization: `SELECT * FROM core_purge_expired_conversation_text('<org>', '<actor>');` Repeat until both counts are 0 (500 rows per call). Then run `verifyConversationPurge` for each returned event id.
-  - Each hold action appends `retention_hold_placed` or `retention_hold_released` (`actor_kind 'operator'`, note `{by, reason}`). Holds and their history are never hard-deleted. Nothing schedules the purge: naming its owner and cadence, or scheduling it, is a condition before production activation (review F1).
+  - Each hold action appends `retention_hold_placed` or `retention_hold_released` (`actor_kind 'operator'`, note `{by, reason}`). Holds and their history are never hard-deleted. Schedule (review F1): the daily pg_cron job `core-retention-daily` calls `core_purge_all_expired_conversation_text('pg_cron:core-retention-daily')`; it is enabled only at production activation (docs/DEPLOYMENT.md "Conversation retention purge schedule"), and the Owner is its accountable owner.
+  - Copied context (review F4): a request's text expires with its oldest direct context source (`core_execution.context_refs.conversationRequestIds`, or the parent for older follow-ups) and is kept while it or any source is on hold.
+  - Still-queued rows (review F11): a finished, expired request's queue row that is still `queued` is redacted and set to `cancelled` in the same run; leased or running rows are skipped and counted as `queueRowsSkippedActive`.
 - **Not conversation text.** Confirmed standing instructions and selectively retained reusable knowledge have separate governed lifecycles. This period does not apply to them, and this change adds no memory subsystem.
 
 ## 6. Expenditure accounting limitation (Director ruling pt5u item 3)
