@@ -221,10 +221,48 @@ async function present(
     const askSpend = execution
       ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
       : null;
-    return {
+    const askPresentation = {
       ...base,
       parentRequestId: request.parentId ?? null,
       ...(askSpend ? { spend: askSpend } : {}),
+    };
+    // An ask (or a delegated step6 turn in the same thread) that is waiting for the owner
+    // still carries its pending approval, so clients can show and reject it inline.
+    if (!visibility.waitingForApproval) {
+      return askPresentation;
+    }
+    const askPending = await (
+      await loadCoreIndex()
+    ).findPendingApproval(db, organizationId, requestId);
+    if (!askPending) {
+      return askPresentation;
+    }
+    const askPrepared = await loadPreparedOwnerCopy(db, organizationId, requestId);
+    return {
+      ...askPresentation,
+      pendingApproval: {
+        approvalId: askPending.id,
+        summary: askPending.summary,
+        expiresAt: askPending.expiresAt.toISOString(),
+        actionHash: askPending.actionHash,
+        ...(askPrepared
+          ? {
+              s2: {
+                actionId: askPrepared.actionId,
+                method: askPrepared.method,
+                url: askPrepared.url,
+                host: askPrepared.host,
+                bodySha256: askPrepared.bodySha256,
+                contentType: askPrepared.contentType,
+                cookieSha256: askPrepared.cookieSha256,
+                cost: askPrepared.cost,
+                digest: askPrepared.digest,
+                expiresAtEpochMs: askPrepared.expiresAtEpochMs,
+                nonce: askPrepared.nonce,
+              },
+            }
+          : {}),
+      },
     };
   }
   if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
