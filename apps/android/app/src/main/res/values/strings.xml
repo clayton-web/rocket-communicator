@@ -312,6 +312,9 @@
     <string name="conversation_attach_photo">Photo</string>
     <string name="conversation_attach_document">Document</string>
     <string name="conversation_remove_attachment">Remove attachment</string>
+    <string name="conversation_attachment_failed">Couldn\'t attach %1$s. Check the file and try again.</string>
+    <string name="conversation_attachment_from_assistant">From the assistant</string>
+    <string name="conversation_attachment_gone">no longer available</string>
     <string name="conversation_attachments_unavailable">Attachments can’t be sent yet. Remove them to send this message.</string>
     <string name="activity_tools">Tasks, Gmail, Messages and account</string>
     <string name="activity_diagnostics">Core diagnostics</string>

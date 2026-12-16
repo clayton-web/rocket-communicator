@@ -21,7 +21,9 @@ import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
 import { guestFirewallSuspended, verifyInstalledGuestFirewall } from './guest-firewall.js';
+import { classifyDatabaseError } from './db-transient.js';
 import { runOnDatabase } from './session.js';
+import { defaultTransientFailureFile, fileTransientFailureLog } from './transient-failures.js';
 import type { HostReport } from './worker.js';
 
 /** A stop exit. systemd RestartPreventExitStatus must include this. */
@@ -196,6 +198,7 @@ export async function runHost(
       fileLatch: fileStopLatch(),
       livePlanner,
       step6Spend,
+      transientFailures: fileTransientFailureLog(defaultTransientFailureFile(env)),
     });
   } finally {
     await prisma.$disconnect();
@@ -254,6 +257,19 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     process.stderr.write(`${KNOWN_ERRORS.has(message) ? message : 'execution_host_failed'}\n`);
+    // Error class only (fixed tokens), so the journal shows why the worker exited.
+    const cls = classifyDatabaseError(error);
+    const name =
+      error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'unknown';
+    process.stderr.write(
+      'execution_host_error_class class=' +
+        (cls.transient ? 'transient_db' : 'other') +
+        ' code=' +
+        cls.label +
+        ' name=' +
+        name +
+        '\n',
+    );
     process.exitCode = exitStatusForError(message);
   }
 }

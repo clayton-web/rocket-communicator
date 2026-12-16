@@ -151,7 +151,7 @@ class ConversationScreenTest {
     }
 
     @Test
-    fun attachmentsBlockSendingAndSayWhy() {
+    fun attachmentsAreListedAndCanBeSent() {
         show(
             ConversationUiState(
                 draft = "With a photo",
@@ -162,8 +162,9 @@ class ConversationScreenTest {
             )
         )
         composeRule.onNodeWithTag("composer_attach").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer_attachments_unavailable").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer_send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer_attachments").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer_attachments_unavailable").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer_send").assertIsEnabled()
     }
 
     @Test

@@ -91,6 +91,7 @@ import com.aicommunication.assistant.core.conversation.InlineSpan
 import com.aicommunication.assistant.core.conversation.PendingAttachment
 import com.aicommunication.assistant.core.conversation.RichBlock
 import com.aicommunication.assistant.core.conversation.RichText
+import com.aicommunication.assistant.core.conversation.TurnAttachment
 import com.aicommunication.assistant.core.conversation.TurnKind
 import com.aicommunication.assistant.core.conversation.TurnNotice
 import com.aicommunication.assistant.core.conversation.TurnPhase
@@ -126,6 +127,7 @@ data class ConversationActions(
     val onReject: (String) -> Unit = {},
     val onAddAttachments: (List<PendingAttachment>) -> Unit = {},
     val onRemoveAttachment: (String) -> Unit = {},
+    val onOpenAttachment: (String) -> Unit = {},
     val onDismissBanner: () -> Unit = {}
 )
 
@@ -419,7 +421,9 @@ private fun TurnItem(
             return@Column
         }
         OwnerBubble(turn, isLatestOwnerTurn, busy, actions)
+        TurnAttachments(turn.attachments.filterNot { it.fromAssistant }, owner = true, actions)
         AssistantPart(turn, busy, actions, signer)
+        TurnAttachments(turn.attachments.filter { it.fromAssistant }, owner = false, actions)
     }
 }
 
@@ -911,6 +915,42 @@ private fun TableRow(cells: List<String>, cellWidth: Dp, header: Boolean) {
     }
 }
 
+/** Attachments on one turn. Tapping Open fetches a short-lived signed link and opens it. */
+@Composable
+private fun TurnAttachments(
+    items: List<TurnAttachment>,
+    owner: Boolean,
+    actions: ConversationActions
+) {
+    if (items.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag(
+            if (owner) "turn_attachments" else "turn_result_attachments"
+        ),
+        horizontalAlignment = if (owner) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        items.forEach { item ->
+            AttachmentCard(
+                label = stringResource(
+                    when {
+                        item.fromAssistant -> R.string.conversation_attachment_from_assistant
+                        item.isImage -> R.string.conversation_image
+                        else -> R.string.conversation_document
+                    }
+                ),
+                name = if (item.available) {
+                    item.fileName
+                } else {
+                    item.fileName + " - " + stringResource(R.string.conversation_attachment_gone)
+                },
+                tag = "turn_attachment_" + item.attachmentId,
+                onOpen = { if (item.available) actions.onOpenAttachment(item.attachmentId) }
+            )
+        }
+    }
+}
+
 @Composable
 private fun AttachmentCard(label: String, name: String, tag: String, onOpen: () -> Unit) {
     Surface(
@@ -1016,12 +1056,22 @@ private fun Composer(state: ConversationUiState, actions: ConversationActions) {
                             }
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.conversation_attachments_unavailable),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("composer_attachments_unavailable")
-                    )
+                    if (!state.attachmentsEnabled) {
+                        Text(
+                            text = stringResource(R.string.conversation_attachments_unavailable),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("composer_attachments_unavailable")
+                        )
+                    }
+                    state.attachmentError?.let { name ->
+                        Text(
+                            text = stringResource(R.string.conversation_attachment_failed, name),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("composer_attachment_failed")
+                        )
+                    }
                 }
             }
             if (state.activeTurn != null && state.correctingKey == null) {

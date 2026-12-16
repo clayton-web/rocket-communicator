@@ -9,6 +9,9 @@ data class OwnerApiRequest(
     val path: String,
     val headers: Map<String, String> = emptyMap(),
     val jsonBody: String? = null,
+    /** A non-JSON body (multipart upload). Used only when set; jsonBody is then ignored. */
+    val rawBody: ByteArray? = null,
+    val rawContentType: String? = null,
     val requiresAuthentication: Boolean = true
 ) {
     enum class Method {

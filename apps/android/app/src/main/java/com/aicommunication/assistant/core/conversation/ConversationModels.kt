@@ -48,7 +48,21 @@ data class ConversationTurn(
     val idempotencyKey: String? = null,
     val pendingApproval: CorePendingApproval? = null,
     /** The bounded follow ended before the turn settled. Tap to check again. */
-    val stillChecking: Boolean = false
+    val stillChecking: Boolean = false,
+    /** Attachments on this turn: the owner's files, or files the assistant produced. */
+    val attachments: List<TurnAttachment> = emptyList(),
+    /** Picked files of an unsent turn, kept so a retry uploads and sends them again. */
+    val pendingAttachments: List<PendingAttachment> = emptyList()
+)
+
+/** An attachment shown on a turn. */
+data class TurnAttachment(
+    val attachmentId: String,
+    val fileName: String,
+    val isImage: Boolean,
+    /** True when the assistant produced it (for example an edited photo or a draft). */
+    val fromAssistant: Boolean,
+    val available: Boolean
 )
 
 enum class TurnNotice {
@@ -65,7 +79,7 @@ enum class TurnNotice {
 
 enum class ConversationBanner { Offline, SignedOut, NotConfigured, HistoryUnavailable }
 
-/** A picked attachment held on the phone. Nothing is uploaded: there is no upload API yet. */
+/** A picked attachment held on the phone until the message is sent. */
 data class PendingAttachment(
     val uri: String,
     val displayName: String,
@@ -88,7 +102,9 @@ data class ConversationUiState(
     val busy: Boolean = false,
     val recent: List<RecentRequest> = emptyList(),
     val attachments: List<PendingAttachment> = emptyList(),
-    val attachmentsEnabled: Boolean = false
+    val attachmentsEnabled: Boolean = false,
+    /** Why the picked attachments could not be sent, shown under the composer. */
+    val attachmentError: String? = null
 ) {
     val activeTurn: ConversationTurn?
         get() = turns.lastOrNull { it.phase.active }
@@ -104,7 +120,7 @@ data class ConversationUiState(
         get() = draft.isNotBlank() &&
             !draftTooLong &&
             !busy &&
-            attachments.isEmpty() &&
+            (attachmentsEnabled || attachments.isEmpty()) &&
             (activeTurn == null || correctingKey != null)
 
     companion object {
@@ -152,7 +168,19 @@ fun CoreConversationItem.toTurn(): ConversationTurn? {
         createdAt = createdAt,
         textRetained = retained,
         errorClass = errorClass,
-        outcomeKind = outcomeKind
+        outcomeKind = outcomeKind,
+        attachments = attachments.orEmpty().mapNotNull { it.toTurnAttachment() }
+    )
+}
+
+fun com.aicommunication.assistant.core.CoreAttachmentSummary.toTurnAttachment(): TurnAttachment? {
+    val id = attachmentId ?: return null
+    return TurnAttachment(
+        attachmentId = id,
+        fileName = fileName.orEmpty(),
+        isImage = kind == "image",
+        fromAssistant = origin == "assistant_result",
+        available = available ?: true
     )
 }
 
