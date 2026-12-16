@@ -37,7 +37,40 @@ data class CorePendingApproval(
 data class CoreSpend(
     val committed: Double? = null,
     val calculated: Double? = null,
+    val countedAgainstCeiling: Double? = null,
     val measurementClass: String? = null
+)
+
+/** One row of the organization history page. It carries no message text. */
+data class CoreHistoryItem(
+    val id: String? = null,
+    val status: String? = null,
+    val workflowId: String? = null,
+    val createdAt: String? = null
+)
+
+data class CoreHistoryPage(
+    val items: List<CoreHistoryItem>? = null
+)
+
+/** One turn of GET /api/v1/core/conversation (actor-scoped, newest first). */
+data class CoreConversationItem(
+    val requestId: String? = null,
+    val parentRequestId: String? = null,
+    val createdAt: String? = null,
+    val status: String? = null,
+    val kind: String? = null,
+    val workflowId: String? = null,
+    val message: String? = null,
+    val answer: String? = null,
+    val textRetained: Boolean? = null,
+    val outcomeKind: String? = null,
+    val errorClass: String? = null
+)
+
+data class CoreConversationPage(
+    val items: List<CoreConversationItem>? = null,
+    val nextCursor: String? = null
 )
 
 data class PresentedCoreVisibility(
@@ -109,7 +142,9 @@ data class CoreTurnPayload(
     val created: Boolean? = null,
     val pendingApproval: CorePendingApproval? = null,
     val spend: CoreSpend? = null,
-    val visibility: CoreVisibility? = null
+    val visibility: CoreVisibility? = null,
+    val parentRequestId: String? = null,
+    val history: CoreHistoryPage? = null
 )
 
 class CoreOwnerRepository(
@@ -134,6 +169,28 @@ class CoreOwnerRepository(
         "/api/v1/core/turns",
         CoreTurnPayload::class.java,
         CoreTurnBodies.report(idempotencyKey, from, to)
+    )
+
+    /** Free-form owner message (kind ask). parentRequestId makes it a follow-up. */
+    suspend fun sendAsk(
+        idempotencyKey: String,
+        message: String,
+        parentRequestId: String?
+    ): OwnerApiResult<CoreTurnPayload> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/turns",
+        CoreTurnPayload::class.java,
+        CoreTurnBodies.ask(idempotencyKey, message, parentRequestId)
+    )
+
+    /** The thread ending at [requestId], newest first, scoped to the signed-in owner. */
+    suspend fun readConversation(
+        requestId: String,
+        cursor: String? = null,
+        limit: Int = CoreTurnBodies.CONVERSATION_PAGE_SIZE
+    ): OwnerApiResult<CoreConversationPage> = get(
+        CoreTurnBodies.conversationPath(requestId, cursor, limit),
+        CoreConversationPage::class.java
     )
 
     suspend fun readState(requestId: String): OwnerApiResult<CoreTurnPayload> =

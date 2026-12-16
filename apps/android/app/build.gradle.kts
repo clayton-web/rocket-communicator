@@ -96,8 +96,8 @@ android {
         applicationId = "com.aicommunication.assistant"
         minSdk = 31
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.5-rc3"
+        versionCode = 10
+        versionName = "0.9.5-rc4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Sideload / local defaults. Override via apps/android/local.properties (see README).
@@ -109,6 +109,19 @@ android {
         buildConfigField("String", "OWNER_WORKSPACE_DOMAIN", "\"$ownerWorkspaceDomain\"")
         // True only for the manual test-APK workflow. Every other build stays false.
         buildConfigField("boolean", "OWNER_TEST_MODE", ownerTestMode().toString())
+        // rc4 attachment picker scaffolding. Off: there is no upload API yet (see README).
+        buildConfigField(
+            "boolean",
+            "CONVERSATION_ATTACHMENTS",
+            configProperty(
+                "aicaa.conversationAttachments",
+                "false",
+                "AICAA_CONVERSATION_ATTACHMENTS"
+            )
+                .trim()
+                .equals("true", ignoreCase = true)
+                .toString()
+        )
     }
 
     signingConfigs {
