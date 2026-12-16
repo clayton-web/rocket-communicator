@@ -21,6 +21,13 @@ function assertIdentity(id: string, organizationId: string, taskId: string): voi
  */
 export const STEP6_OBJECTIVE_CAP = 2_000;
 
+/**
+ * Upper bound for a G1 ask objective. Used only when CORE_G1_OBJECTIVE_CAP raises it and the
+ * worker build clips objectives at 3,000 (execution-host MAX_OBJECTIVE_CHARS). Answers stay at
+ * 2,000 (core_audit_event note check).
+ */
+export const STEP6_G1_OBJECTIVE_MAX = 3_000;
+
 export function step6ConversationPrompt(objective: string, priorAnswer: string | null): string {
   const question = objective.trim();
   const owner = `Owner:\n${question}`;
@@ -84,9 +91,10 @@ export async function insertStep6Task(
  */
 export async function insertStep6Prompt(
   db: Pick<DbClient, '$executeRawUnsafe'>,
-  input: { organizationId: string; requestId: string; prompt: string; now: Date },
+  input: { organizationId: string; requestId: string; prompt: string; now: Date; cap?: number },
 ): Promise<void> {
-  if (input.prompt.length > STEP6_OBJECTIVE_CAP) {
+  const cap = Math.min(input.cap ?? STEP6_OBJECTIVE_CAP, STEP6_G1_OBJECTIVE_MAX);
+  if (input.prompt.length > cap) {
     throw new Error('step6 objective too long');
   }
   const id = `q6_${input.requestId}`;

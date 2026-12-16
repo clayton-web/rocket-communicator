@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { InstructionFolder, RouteDecision } from './policy';
+import type { ExecutionCapability, InstructionFolder, RouteDecision } from './policy';
 
 /**
  * G1 instruction folders: Rental Services, Documents and Administration are logical
@@ -93,6 +93,21 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
 }
 
+export function keywordHits(excerpt: InstructionExcerpt, message: string): number {
+  return excerpt.keywords.filter((k) => new RegExp('\\b' + escapeRe(k) + '\\b', 'i').test(message))
+    .length;
+}
+
+/** Excerpts that carry the method for each execution capability. */
+export const CAPABILITY_EXCERPTS: Readonly<
+  Partial<Record<ExecutionCapability, readonly string[]>>
+> = {
+  'web-research': ['comps'],
+  'ad-draft': ['ad-format'],
+  'photo-edit': ['photos'],
+  'amenity-photo-search': ['photos'],
+};
+
 export function matchesKeywords(excerpt: InstructionExcerpt, message: string): boolean {
   return excerpt.keywords.some((k) => new RegExp('\\b' + escapeRe(k) + '\\b', 'i').test(message));
 }
@@ -149,8 +164,19 @@ export function selectInstructions(
   // Policy limits (OTD-09, OTD-17, signing) outrank method excerpts when space is short.
   for (const { matched } of matchedByFolder)
     matched.filter((e) => POLICY_EXCERPTS.has(e.id)).forEach(push);
+  // Then the excerpts for the capabilities this request needs.
+  const caps = decision.route === 'assistant' ? decision.capabilities : [];
+  for (const cap of caps) {
+    for (const id of CAPABILITY_EXCERPTS[cap] ?? []) {
+      for (const { excerpts } of matchedByFolder) push(excerpts.find((e) => e.id === id));
+    }
+  }
+  // Then other matches, most keyword hits first, then a folder default.
   for (const { excerpts, matched } of matchedByFolder) {
-    matched.forEach(push);
+    [...matched]
+      .map((e, i) => ({ e, i, hits: keywordHits(e, message) }))
+      .sort((x, y) => y.hits - x.hits || x.i - y.i)
+      .forEach(({ e }) => push(e));
     if (matched.length === 0) push(excerpts.find((e) => e.isDefault));
   }
   let room = budget - INSTRUCTION_BLOCK_INTRO.length;

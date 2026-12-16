@@ -37,7 +37,12 @@ import {
   type ChainPorts,
   type ConversationPage,
 } from './ask';
-import { assembleG1AskPrompt, g1AuditNote, isG1UnifiedEnabled } from './g1/assemble';
+import {
+  assembleG1AskPrompt,
+  G1_CONTEXT_CANDIDATES,
+  g1AuditNote,
+  isG1UnifiedEnabled,
+} from './g1/assemble';
 import {
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
@@ -910,9 +915,16 @@ async function performAsk(
   const record = created.record;
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
-    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null);
-    // G1 unified core (default off): select folder excerpts within the same 2,000-character cap.
-    const g1 = isG1UnifiedEnabled() ? assembleG1AskPrompt(message, recent) : null;
+    // G1 unified core (default off): relevant folder excerpts and relevant earlier turns.
+    const g1On = isG1UnifiedEnabled();
+    const recent = await recentConversationTurns(
+      db,
+      chainPorts,
+      owner,
+      record.parentId ?? null,
+      g1On ? G1_CONTEXT_CANDIDATES : undefined,
+    );
+    const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
     const assembled = g1 ?? assembleAskPrompt(message, recent);
     const contextDigest = sha256Hex(assembled.prompt);
     try {
@@ -951,6 +963,7 @@ async function performAsk(
           requestId: record.id,
           prompt: assembled.prompt,
           now: startedAt,
+          ...(g1 ? { cap: g1.cap } : {}),
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,

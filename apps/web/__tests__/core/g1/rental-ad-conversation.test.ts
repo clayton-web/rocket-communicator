@@ -55,6 +55,7 @@ describe('G1 unified core: synthetic rental-ad conversation', () => {
     setOperationalLogSinkForTests(null);
     delete process.env.CORE_ENABLED;
     delete process.env.CORE_G1_UNIFIED;
+    delete process.env.CORE_G1_OBJECTIVE_CAP;
     setCoreIndexForTests(null);
     resetDbRuntimeForTests();
     resetDbClientForTests();
@@ -239,6 +240,62 @@ describe('G1 unified core: synthetic rental-ad conversation', () => {
     expect(again.status).toBe(200);
     expect((await again.json()).requestId).toBe(first.requestId);
     await queuedPrompt(first.requestId);
+  });
+
+  it('queues up to 3,000 characters only when CORE_G1_OBJECTIVE_CAP raises the cap', async () => {
+    const table = Array.from(
+      { length: 12 },
+      (_, n) =>
+        '| ' +
+        n +
+        ' | 2 bed | $' +
+        (2800 + n * 25) +
+        ' | https://listings.example.test/u-' +
+        n +
+        ' |',
+    ).join('\n');
+    const comps = await ask('g1-cap-0001', 'Find unfurnished rental comps for a synthetic unit');
+    await answer(comps.requestId, table, '2026-12-15T20:00:00.000Z');
+    const notes = await ask(
+      'g1-cap-0002',
+      'Unit features: 2 bed, 1,050 sq ft, agreed rent $2,950',
+      comps.requestId,
+    );
+    await answer(
+      notes.requestId,
+      'Noted the unit features and the agreed rent.',
+      '2026-12-15T20:01:00.000Z',
+    );
+
+    const small = await ask(
+      'g1-cap-0003',
+      'Write the ad from my template with the comps in mind',
+      notes.requestId,
+    );
+    const p2000 = await queuedPrompt(small.requestId);
+    expect(p2000.length).toBeLessThanOrEqual(2000);
+    expect(await auditNote(small.requestId)).toContain('cap 2000');
+
+    process.env.CORE_G1_OBJECTIVE_CAP = '3000';
+    const large = await ask(
+      'g1-cap-0004',
+      'Write the ad from my template with the comps in mind',
+      notes.requestId,
+    );
+    const p3000 = await queuedPrompt(large.requestId);
+    expect(p3000.length).toBeLessThanOrEqual(3000);
+    expect(await auditNote(large.requestId)).toContain('cap 3000');
+    const links = (p: string) => (p.match(/listings\.example\.test/g) ?? []).length;
+    expect(links(p3000)).toBeGreaterThan(links(p2000));
+
+    // The non-G1 path keeps the 2,000 limit even with the variable set.
+    delete process.env.CORE_G1_UNIFIED;
+    const plain = await ask(
+      'g1-cap-0005',
+      'Write the ad from my template with the comps in mind',
+      notes.requestId,
+    );
+    expect((await queuedPrompt(plain.requestId)).length).toBeLessThanOrEqual(2000);
   });
 
   it('leaves the prompt unchanged when the flag is off', async () => {
