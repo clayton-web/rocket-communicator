@@ -29,6 +29,8 @@ import {
   type Step6TokenUsage,
 } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
+import { classifyDatabaseError } from './db-transient.js';
+import { TRANSIENT_FAILURE_LIMIT, type TransientFailureLog } from './transient-failures.js';
 
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
@@ -154,6 +156,17 @@ export interface ExecutionHostOptions {
   readonly priorStep6Reservation?: (taskId: string) => Promise<string | null>;
   /** Move an outstanding Step 6 commitment to uncertain. It keeps counting. */
   readonly markStep6Uncertain?: (taskId: string) => Promise<void>;
+  /**
+   * Sleep/wake correction: a transient database error in the serve loop takes the
+   * operational shutdown (no latch) when no stop is present, unless the repeated-failure
+   * log reaches TRANSIENT_FAILURE_LIMIT in its window. Absent: every error keeps the stop path.
+   */
+  readonly transientFailures?: TransientFailureLog;
+  /**
+   * Drop a dead database connection so the next query reconnects. Prisma keeps a
+   * connection the server closed unusable until $disconnect (verified on PG17).
+   */
+  readonly reconnectDatabase?: () => Promise<void>;
 }
 
 export interface HostedRedirect {
@@ -952,6 +965,51 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
   }
 
+  /**
+   * Sleep/wake correction. Every serve-loop error is logged with its class (fixed
+   * tokens only). A transient database error takes the operational shutdown only when
+   * the repeated-failure log is configured and records this failure below the limit.
+   * shutdown('operational') itself still checks every stop before and after the drain
+   * and falls back to the stop path on any stop or error, so an existing stop always
+   * wins. Nothing here clears a stop record.
+   */
+  async function modeForLoopError(error: unknown): Promise<'stop' | 'operational'> {
+    const cls = classifyDatabaseError(error);
+    let mode: 'stop' | 'operational' = 'stop';
+    let note = '';
+    if (cls.transient && options.transientFailures) {
+      let count: number | null = null;
+      try {
+        count = await options.transientFailures.record(options.now());
+      } catch {
+        count = null;
+      }
+      if (count === null) {
+        note = ' transient_count=unrecorded';
+      } else if (count >= TRANSIENT_FAILURE_LIMIT) {
+        note = ' transient_count=' + count + ' repeated=latched';
+      } else {
+        note = ' transient_count=' + count;
+        try {
+          await options.reconnectDatabase?.();
+        } catch {
+          // The stop check below then reads unreadable and keeps the stop path.
+        }
+        mode = (await stopPresent()) ? 'stop' : 'operational';
+      }
+    }
+    console.error(
+      'execution_host_error class=' +
+        (cls.transient ? 'transient_db' : 'other') +
+        ' code=' +
+        cls.label +
+        ' shutdown=' +
+        mode +
+        note,
+    );
+    return mode;
+  }
+
   async function tick(): Promise<void> {
     tickCount += 1;
     const now = options.now();
@@ -1023,8 +1081,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           });
         }
       } catch (error) {
+        const mode = await modeForLoopError(error);
         try {
-          await shutdown(options.now());
+          await shutdown(options.now(), mode);
         } catch {
           // The firewall failure is the error to surface.
         }
