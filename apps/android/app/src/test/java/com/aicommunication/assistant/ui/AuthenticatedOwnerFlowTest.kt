@@ -101,6 +101,7 @@ class AuthenticatedOwnerFlowTest {
         composeRule.setContent {
             AicaaFoundationTheme {
                 AuthenticatedOwnerFlow(
+                    startWithConversation = false,
                     session =
                     Session(
                         ownerId = "owner-1",
@@ -194,6 +195,7 @@ class AuthenticatedOwnerFlowTest {
         composeRule.setContent {
             AicaaFoundationTheme {
                 AuthenticatedOwnerFlow(
+                    startWithConversation = false,
                     session =
                     Session(
                         ownerId = "owner-1",
@@ -277,6 +279,7 @@ class AuthenticatedOwnerFlowTest {
         composeRule.setContent {
             AicaaFoundationTheme {
                 AuthenticatedOwnerFlow(
+                    startWithConversation = false,
                     session =
                     Session(
                         ownerId = "owner-1",
@@ -352,6 +355,7 @@ class AuthenticatedOwnerFlowTest {
         composeRule.setContent {
             AicaaFoundationTheme {
                 AuthenticatedOwnerFlow(
+                    startWithConversation = false,
                     session =
                     Session(
                         ownerId = "owner-1",

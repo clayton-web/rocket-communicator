@@ -3,7 +3,6 @@ package com.aicommunication.assistant.ui.theme
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,12 +17,6 @@ import androidx.compose.ui.unit.dp
 
 /** BRAND.md / D175 minimum interactive height for filled buttons and TextButtons. */
 internal val AicaaMinButtonHeight = 44.dp
-
-internal val AicaaTextSelectionColors =
-    TextSelectionColors(
-        handleColor = AicaaColors.focus,
-        backgroundColor = AicaaColors.focus.copy(alpha = 0.4f)
-    )
 
 @Composable
 internal fun aicaaTextButtonColors() =

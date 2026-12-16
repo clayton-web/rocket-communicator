@@ -10,6 +10,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.aicommunication.assistant.auth.OwnerAuthViewModel
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
+import com.aicommunication.assistant.core.CoreOwnerRepository
+import com.aicommunication.assistant.core.conversation.ConversationViewModel
+import com.aicommunication.assistant.core.conversation.CoreConversationBackend
+import com.aicommunication.assistant.core.conversation.PreferencesConversationThreadStore
 import com.aicommunication.assistant.messages.AndroidMessagesNotificationAccess
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
@@ -21,6 +25,21 @@ import com.aicommunication.assistant.ui.OwnerKeyCheckHost
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
 
 class MainActivity : ComponentActivity() {
+    private val conversationViewModel: ConversationViewModel by viewModels {
+        val app = application as AicaaApplication
+        ConversationViewModel.Factory(
+            backend = CoreConversationBackend(CoreOwnerRepository(app.ownerApiExecutor)),
+            threadStore = PreferencesConversationThreadStore(
+                app.getSharedPreferences(
+                    PreferencesConversationThreadStore.PREFERENCES_NAME,
+                    MODE_PRIVATE
+                )
+            ),
+            onSessionInvalidated = authViewModel::notifySessionInvalidated,
+            attachmentsEnabled = BuildConfig.CONVERSATION_ATTACHMENTS
+        )
+    }
+
     private val authViewModel: OwnerAuthViewModel by viewModels {
         val app = application as AicaaApplication
         OwnerAuthViewModel.Factory(app, app.authRepository)
@@ -91,10 +110,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val darkScrim = Color.parseColor("#050506")
+        // rc4: bars follow the system light or dark setting, drawn edge to edge.
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(darkScrim),
-            navigationBarStyle = SystemBarStyle.dark(darkScrim)
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         if (BuildConfig.OWNER_TEST_MODE) {
             setContent {
@@ -116,7 +135,8 @@ class MainActivity : ComponentActivity() {
                     taskListViewModel = taskListViewModel,
                     taskDetailViewModel = taskDetailViewModel,
                     taskHandoffViewModel = taskHandoffViewModel,
-                    apiConfig = app.apiConfig
+                    apiConfig = app.apiConfig,
+                    conversationViewModel = conversationViewModel
                 )
             }
         }

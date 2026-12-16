@@ -3,7 +3,9 @@ package com.aicommunication.assistant.ui
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -13,6 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aicommunication.assistant.AicaaApplication
 import com.aicommunication.assistant.capture.CaptureUiState
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
@@ -20,6 +25,9 @@ import com.aicommunication.assistant.capture.returnsToSourceSurface
 import com.aicommunication.assistant.contracts.models.Session
 import com.aicommunication.assistant.core.CoreChatScreen
 import com.aicommunication.assistant.core.CoreOwnerRepository
+import com.aicommunication.assistant.core.conversation.ConversationBanner
+import com.aicommunication.assistant.core.conversation.ConversationUiState
+import com.aicommunication.assistant.core.conversation.ConversationViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
@@ -28,8 +36,13 @@ import com.aicommunication.assistant.tasks.GmailIntakeViewModel
 import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
 import com.aicommunication.assistant.tasks.TaskListViewModel
+import com.aicommunication.assistant.ui.conversation.ActivityScreen
+import com.aicommunication.assistant.ui.conversation.ConversationActions
+import com.aicommunication.assistant.ui.conversation.ConversationScreen
 
 private enum class AuthenticatedDestination {
+    Conversation,
+    Activity,
     Shell,
     Capture,
     GmailIntake,
@@ -52,9 +65,20 @@ fun AuthenticatedOwnerFlow(
     taskListViewModel: TaskListViewModel,
     taskDetailViewModel: TaskDetailViewModel,
     taskHandoffViewModel: TaskHandoffViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    conversationViewModel: ConversationViewModel? = null,
+    startWithConversation: Boolean = true
 ) {
-    var destination by rememberSaveable { mutableStateOf(AuthenticatedDestination.Shell) }
+    // rc4: the app opens straight into the conversation. The earlier menu is one tap away.
+    var destination by rememberSaveable {
+        mutableStateOf(
+            if (startWithConversation) {
+                AuthenticatedDestination.Conversation
+            } else {
+                AuthenticatedDestination.Shell
+            }
+        )
+    }
     var activeTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var detailReturn by rememberSaveable { mutableStateOf(AuthenticatedDestination.TaskList.name) }
     var assignReturn by rememberSaveable {
@@ -137,7 +161,69 @@ fun AuthenticatedOwnerFlow(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, conversationViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) conversationViewModel?.onResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(
+        enabled = destination == AuthenticatedDestination.Activity ||
+            destination == AuthenticatedDestination.Shell ||
+            destination == AuthenticatedDestination.CoreChat
+    ) {
+        destination = when (destination) {
+            AuthenticatedDestination.Shell, AuthenticatedDestination.CoreChat ->
+                AuthenticatedDestination.Activity
+            else -> AuthenticatedDestination.Conversation
+        }
+    }
+
     when (destination) {
+        AuthenticatedDestination.Conversation -> {
+            val activity = context as? Activity
+            if (conversationViewModel == null) {
+                ConversationScreen(
+                    state = ConversationUiState(banner = ConversationBanner.NotConfigured),
+                    actions = ConversationActions(
+                        onOpenActivity = { destination = AuthenticatedDestination.Activity }
+                    ),
+                    modifier = modifier
+                )
+            } else {
+                LaunchedEffect(conversationViewModel) { conversationViewModel.start() }
+                val conversationState by conversationViewModel.state.collectAsState()
+                ConversationScreen(
+                    state = conversationState,
+                    actions = conversationActions(conversationViewModel) {
+                        destination = AuthenticatedDestination.Activity
+                    },
+                    modifier = modifier,
+                    signer = activity?.let { DeviceOwnerSigner(it) }
+                )
+            }
+        }
+        AuthenticatedDestination.Activity -> {
+            val recent = conversationViewModel?.state?.collectAsState()?.value?.recent.orEmpty()
+            ActivityScreen(
+                recent = recent,
+                onBack = { destination = AuthenticatedDestination.Conversation },
+                onOpenRequest = { id ->
+                    conversationViewModel?.openThread(id)
+                    destination = AuthenticatedDestination.Conversation
+                },
+                onNewConversation = {
+                    conversationViewModel?.newConversation()
+                    destination = AuthenticatedDestination.Conversation
+                },
+                onOpenTools = { destination = AuthenticatedDestination.Shell },
+                onOpenDiagnostics = { destination = AuthenticatedDestination.CoreChat },
+                modifier = modifier
+            )
+        }
         AuthenticatedDestination.Shell ->
             AuthenticatedShellScreen(
                 session = session,
@@ -149,7 +235,7 @@ fun AuthenticatedOwnerFlow(
                 onGmail = { destination = AuthenticatedDestination.GmailIntake },
                 onMessages = { destination = AuthenticatedDestination.MessagesIntake },
                 onTasks = { destination = AuthenticatedDestination.TaskList },
-                onCore = { destination = AuthenticatedDestination.CoreChat },
+                onCore = { destination = AuthenticatedDestination.Conversation },
                 onSignOut = onSignOut,
                 ownerSpki = ownerSpki,
                 ownerKeyNotice = ownerKeyNotice,
@@ -178,7 +264,7 @@ fun AuthenticatedOwnerFlow(
                 val activity = context as? Activity
                 CoreChatScreen(
                     repository = CoreOwnerRepository(application.ownerApiExecutor),
-                    onBack = { destination = AuthenticatedDestination.Shell },
+                    onBack = { destination = AuthenticatedDestination.Activity },
                     modifier = modifier,
                     signer = activity?.let { DeviceOwnerSigner(it) }
                 )
@@ -328,3 +414,26 @@ fun AuthenticatedOwnerFlow(
             )
     }
 }
+
+private fun conversationActions(viewModel: ConversationViewModel, onOpenActivity: () -> Unit) =
+    ConversationActions(
+        onDraftChanged = viewModel::onDraftChanged,
+        onSend = viewModel::send,
+        onCancel = viewModel::cancel,
+        onRetry = viewModel::retry,
+        onDiscardUnsent = viewModel::discardUnsent,
+        onCorrect = viewModel::startCorrection,
+        onCancelCorrection = viewModel::cancelCorrection,
+        onCheckAgain = viewModel::refresh,
+        onLoadOlder = viewModel::loadOlder,
+        onReload = viewModel::load,
+        onNewConversation = viewModel::newConversation,
+        onOpenActivity = onOpenActivity,
+        onApprovalSigningStarted = viewModel::approvalSigningStarted,
+        onApprovalSigned = viewModel::confirmApproval,
+        onApprovalSigningFailed = viewModel::approvalSigningFailed,
+        onReject = viewModel::rejectApproval,
+        onAddAttachments = viewModel::addAttachments,
+        onRemoveAttachment = viewModel::removeAttachment,
+        onDismissBanner = viewModel::dismissBanner
+    )

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- rc4: light by default; values-night keeps the D175 dark window. Compose follows the system setting. -->
 <resources>
     <style name="Theme.Aicaa" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#050506</item>
-        <item name="android:statusBarColor">#050506</item>
-        <item name="android:navigationBarColor">#050506</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#FBF8F4</item>
+        <item name="android:statusBarColor">#FBF8F4</item>
+        <item name="android:navigationBarColor">#FBF8F4</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>
