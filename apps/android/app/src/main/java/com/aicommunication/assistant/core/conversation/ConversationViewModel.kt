@@ -170,6 +170,7 @@ class ConversationViewModel(
         val turn = _state.value.turns.firstOrNull { it.key == turnKey } ?: return
         val text = turn.message ?: return
         _state.update { it.copy(draft = text, correctingKey = turnKey) }
+        threadStore.setDraft(text)
     }
 
     fun cancelCorrection() {

@@ -144,6 +144,18 @@ class ConversationRobustnessTest {
     }
 
     @Test
+    fun correctionTextIsKeptForProcessDeath() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Success(payload("r1", "completed", answer = "A"))
+        val vm = viewModel()
+        vm.start()
+        vm.onDraftChanged("Frist")
+        vm.send()
+        advanceUntilIdle()
+        vm.startCorrection("r1")
+        assertEquals("Frist", store.draft())
+    }
+
+    @Test
     fun missingThreadIsNotTreatedAsAFailedLoad() = runTest(dispatcher) {
         store.setLatestRequestId("gone")
         backend.conversationResults +=

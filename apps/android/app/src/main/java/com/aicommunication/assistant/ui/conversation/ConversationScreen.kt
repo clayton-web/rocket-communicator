@@ -344,7 +344,15 @@ private fun TurnList(
     val listState = rememberLazyListState()
     val last = state.turns.lastOrNull()
     val lastOwnerKey = state.turns.lastOrNull { it.kind == TurnKind.Ask && it.message != null }?.key
+    // Follow the newest turn, unless the change only prepended earlier messages: then keep
+    // the reader where they were.
+    var previousLastKey by remember { mutableStateOf<String?>(null) }
+    var previousSize by remember { mutableStateOf(0) }
     LaunchedEffect(state.turns.size, last?.phase, last?.answer?.length) {
+        val prependedOnly = last?.key == previousLastKey && state.turns.size > previousSize
+        previousLastKey = last?.key
+        previousSize = state.turns.size
+        if (prependedOnly) return@LaunchedEffect
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.scrollToItem(count - 1)
     }
@@ -736,13 +744,13 @@ fun RichAnswer(text: String, modifier: Modifier = Modifier) {
                         label = stringResource(R.string.conversation_image),
                         name = block.alt.ifBlank { block.url.substringAfterLast('/') },
                         tag = "rich_image",
-                        onOpen = { uriHandler.openUri(block.url) }
+                        onOpen = { runCatching { uriHandler.openUri(block.url) } }
                     )
                     is RichBlock.Document -> AttachmentCard(
                         label = stringResource(R.string.conversation_document),
                         name = block.name,
                         tag = "rich_document",
-                        onOpen = { uriHandler.openUri(block.url) }
+                        onOpen = { runCatching { uriHandler.openUri(block.url) } }
                     )
                 }
             }
