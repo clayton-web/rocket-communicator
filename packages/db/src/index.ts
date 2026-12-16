@@ -534,6 +534,8 @@ export {
   type ReserveCoreSpendInput,
   type ReserveCoreSpendResult,
   type SettleCoreSpendInput,
+  reservationOverrun,
+  type ReservationOverrun,
 } from './core/agent1-repository.js';
 
 export {
@@ -541,6 +543,7 @@ export {
   heldConversationRequestIds,
   placeConversationHold,
   purgeExpiredConversationText,
+  purgeAllExpiredConversationText,
   REDACTED_ANSWER_PREFIX,
   redactedAnswerNote,
   releaseConversationHold,

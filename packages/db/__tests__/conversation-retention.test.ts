@@ -195,6 +195,7 @@ describe('conversation retention purge', () => {
         answersRedacted: 2,
         requestCount: 2,
         requestIdsSha256: first.requestIdsSha256,
+        queueRowsSkippedActive: 0,
       });
       expect(
         await verifyConversationPurge(db.prisma, {
