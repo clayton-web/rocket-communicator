@@ -25,7 +25,7 @@ of the latest message cancels a running request before the correction is sent.
   `aicaa.conversationAttachments` / `AICAA_CONVERSATION_ATTACHMENTS` (default `false`).
   There is no upload API, so picked files are never sent and block Send while attached.
 - Local preview images: `RC4_SCREENSHOTS_DIR=/some/dir ./gradlew testDebugUnitTest --tests
-  '*ConversationPreviewImages*'`. Skipped when the variable is unset (CI).
+'*ConversationPreviewImages*'`. Skipped when the variable is unset (CI).
 
 ## A9.3 Owner workflow & assignment
 
