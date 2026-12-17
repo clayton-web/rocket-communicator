@@ -2,6 +2,18 @@ import { coreErrorResponse, requireCoreOwner, withCoreRouteLog } from '@/lib/cor
 import { jsonErrorResponse } from '@/lib/auth/http';
 import { ASK_MESSAGE_MAX } from '@/lib/core/ask';
 import { performTurn, type TurnKind } from '@/lib/core/turn-service';
+import { getDb } from '@/lib/db/server';
+import {
+  attachmentErrorResponse,
+  isAttachmentId,
+  isAttachmentsEnabled,
+} from '@/lib/core/attachments/http';
+import { ATTACHMENTS_PER_TURN_MAX } from '@/lib/core/attachments/limits';
+import {
+  AttachmentError,
+  associateAttachments,
+  checkAttachmentsForTurn,
+} from '@/lib/core/attachments/service';
 
 const KINDS = new Set<TurnKind>(['run', 'report', 'cancel', 'ask']);
 const REQUEST_ID_MAX = 64;
@@ -26,6 +38,7 @@ async function handleTurn(request: Request): Promise<Response> {
     capabilityId?: unknown;
     objective?: unknown;
     message?: unknown;
+    attachmentIds?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -72,6 +85,37 @@ async function handleTurn(request: Request): Promise<Response> {
     }
   }
 
+  let attachmentIds: string[] = [];
+  if (body.attachmentIds !== undefined && body.attachmentIds !== null) {
+    if (kind !== 'ask') {
+      return jsonErrorResponse('VALIDATION_ERROR', 'attachmentIds are for ask turns only.', 400);
+    }
+    if (
+      !Array.isArray(body.attachmentIds) ||
+      body.attachmentIds.length > ATTACHMENTS_PER_TURN_MAX ||
+      !body.attachmentIds.every(isAttachmentId) ||
+      new Set(body.attachmentIds).size !== body.attachmentIds.length
+    ) {
+      return jsonErrorResponse(
+        'VALIDATION_ERROR',
+        `attachmentIds must be at most ${ATTACHMENTS_PER_TURN_MAX} distinct attachment ids.`,
+        400,
+      );
+    }
+    attachmentIds = body.attachmentIds as string[];
+  }
+  if (attachmentIds.length > 0) {
+    if (!isAttachmentsEnabled()) {
+      return jsonErrorResponse('FORBIDDEN', 'Attachments are off.', 403);
+    }
+    try {
+      await checkAttachmentsForTurn(await getDb(), owner, attachmentIds, body.idempotencyKey);
+    } catch (error) {
+      if (error instanceof AttachmentError) return attachmentErrorResponse(error);
+      return coreErrorResponse(error);
+    }
+  }
+
   try {
     const result = await performTurn({
       organizationId: owner.organizationId,
@@ -92,8 +136,12 @@ async function handleTurn(request: Request): Promise<Response> {
           : undefined,
       message: kind === 'ask' && typeof body.message === 'string' ? body.message : undefined,
     });
+    if (attachmentIds.length > 0) {
+      await associateAttachments(await getDb(), owner, result.requestId, attachmentIds);
+    }
     return Response.json(result, { status: result.created ? 201 : 200 });
   } catch (error) {
+    if (error instanceof AttachmentError) return attachmentErrorResponse(error);
     return coreErrorResponse(error);
   }
 }

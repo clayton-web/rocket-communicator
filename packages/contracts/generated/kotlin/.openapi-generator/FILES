@@ -16,6 +16,10 @@ docs/CompleteCapabilityTaskRequest.md
 docs/CompleteTaskRequest.md
 docs/ConfirmCoreTurnRequest.md
 docs/ConfirmedFactSummaryPoint.md
+docs/CoreAttachment.md
+docs/CoreAttachmentKind.md
+docs/CoreAttachmentList.md
+docs/CoreAttachmentOrigin.md
 docs/CoreConversationItem.md
 docs/CoreConversationPage.md
 docs/CorePendingApproval.md
@@ -143,6 +147,10 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteCapabilit
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmCoreTurnRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmedFactSummaryPoint.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachment.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentKind.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentList.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentOrigin.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationItem.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationPage.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CorePendingApproval.kt
