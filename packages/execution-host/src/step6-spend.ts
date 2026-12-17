@@ -1,6 +1,6 @@
 import type { SpendLimitConfig } from '@aicaa/rocket-core';
 
-/** Supervised validation ceiling. A worker.env value may replace it. */
+/** Supervised validation ceiling: default for both the per-task and the monthly limit. */
 export const STEP6_VALIDATION_LIMIT_USD = 2.4;
 /**
  * Output cap per call, reasoning tokens included. 1024 left a reasoning model
@@ -19,7 +19,10 @@ const MAX_LIMIT_USD = 1_000;
 export interface Step6SpendConfig {
   readonly ok: true;
   readonly maxOutputTokens: number;
+  /** The per-task limit (same as limits.taskLimitUsd). Kept for existing callers. */
   readonly limitUsd: number;
+  readonly taskLimitUsd: number;
+  readonly monthLimitUsd: number;
   readonly concurrency: number;
   readonly attempts: number;
   readonly limits: SpendLimitConfig;
@@ -35,6 +38,8 @@ export function defaultStep6Spend(): Step6SpendConfig {
     ok: true,
     maxOutputTokens: STEP6_DEFAULT_MAX_OUTPUT_TOKENS,
     limitUsd: STEP6_VALIDATION_LIMIT_USD,
+    taskLimitUsd: STEP6_VALIDATION_LIMIT_USD,
+    monthLimitUsd: STEP6_VALIDATION_LIMIT_USD,
     concurrency: STEP6_DEFAULT_CONCURRENCY,
     attempts: STEP6_DEFAULT_ATTEMPTS,
     limits: {
@@ -77,21 +82,35 @@ export function readStep6SpendConfig(
       : env.ROCKET_STEP6_CALL_RETRIES;
   const attempts = positiveInt(attemptSource, STEP6_DEFAULT_ATTEMPTS, MAX_ATTEMPTS);
   if (attempts === null) return { ok: false, reason: 'attempts' };
-  const rawLimit = env.ROCKET_STEP6_SPEND_LIMIT_USD;
-  let limitUsd = STEP6_VALIDATION_LIMIT_USD;
-  if (rawLimit !== undefined && rawLimit.trim() !== '') {
-    const parsed = Number(rawLimit.trim());
-    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_LIMIT_USD) {
-      return { ok: false, reason: 'spend_limit' };
-    }
-    limitUsd = parsed;
+  // Spend limits. Each specific variable wins for its own limit; otherwise the shared
+  // ROCKET_STEP6_SPEND_LIMIT_USD applies; otherwise the supervised default (2.40).
+  // A blank value counts as unset. Any non-blank malformed value refuses calls.
+  const shared = limitUsd(env.ROCKET_STEP6_SPEND_LIMIT_USD);
+  const task = limitUsd(env.ROCKET_STEP6_TASK_LIMIT_USD);
+  const month = limitUsd(env.ROCKET_STEP6_MONTHLY_LIMIT_USD);
+  if (shared === null || task === null || month === null) {
+    return { ok: false, reason: 'spend_limit' };
   }
+  const fallback = shared ?? STEP6_VALIDATION_LIMIT_USD;
+  const taskLimitUsd = task ?? fallback;
+  const monthLimitUsd = month ?? fallback;
   return {
     ok: true,
     maxOutputTokens,
-    limitUsd,
+    limitUsd: taskLimitUsd,
+    taskLimitUsd,
+    monthLimitUsd,
     concurrency,
     attempts,
-    limits: { taskLimitUsd: limitUsd, monthLimitUsd: limitUsd },
+    limits: { taskLimitUsd, monthLimitUsd },
   };
+}
+
+/** undefined = unset or blank; null = malformed (fail closed); otherwise the value. */
+function limitUsd(raw: string | undefined): number | null | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const text = raw.trim();
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_LIMIT_USD) return null;
+  return parsed;
 }
