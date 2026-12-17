@@ -280,6 +280,97 @@ describe.skipIf(!RAW_URL)('WP-AGENT-1 spend on real PostgreSQL', () => {
     expect(refused).toMatchObject({ outcome: 'refused', reason: 'organization_month' });
   });
 
+  it('applies a low per-task cap and a higher monthly cap independently (activation: task 2.40, month 40)', async () => {
+    await clearCommitments();
+    const db = client();
+    const stamp = `split-${Date.now()}`;
+    const org = `org-split-${stamp}`;
+    const limits = { taskLimitUsd: 2.4, monthLimitUsd: 40 };
+    const make = async (key: string) => {
+      const request = await createCoreRequest(db, {
+        organizationId: org,
+        actorId: 'owner',
+        source: 'owner',
+        derivedDescription: 'synthetic-ai-browse v1; objective split',
+        workflowId: 'synthetic-ai-browse',
+        workflowVersion: '1',
+        idempotencyKey: `${stamp}-${key}`,
+      });
+      const execution = await createCoreExecution(db, {
+        requestId: request.record.id,
+        organizationId: org,
+        method: 'browser-ai',
+        engine: 'mock-planner',
+        status: 'running',
+        attempt: 1,
+        isRetry: false,
+        startedAt: new Date(),
+      });
+      return { requestId: request.record.id, executionId: execution.id };
+    };
+    const seedCommitment = async (key: string, amount: number) => {
+      const seeded = await make(key);
+      await db.coreUsageRecord.create({
+        data: {
+          id: `cu_split_${stamp}_${key}`,
+          executionId: seeded.executionId,
+          organizationId: org,
+          kind: 'ai_cost_commitment',
+          quantity: null,
+          unit: 'usd',
+          costAmount: amount,
+          currency: 'USD',
+          pricingVersion: 's1-mock',
+          measurementClass: 'estimated',
+          commitmentState: 'outstanding',
+          callSequence: 1,
+          callClass: 'planning',
+        },
+      });
+    };
+    // One call above the per-task cap is refused even though the month has room.
+    const big = await make('big');
+    const overTask = await reserveCoreSpend(db, {
+      organizationId: org,
+      requestId: big.requestId,
+      executionId: big.executionId,
+      callSequence: 1,
+      callClass: 'planning',
+      reservationUsd: 2.5,
+      pricingVersion: 's1-mock',
+      limits,
+    });
+    expect(overTask).toMatchObject({ outcome: 'refused', reason: 'task' });
+    // Separate tasks under the per-task cap are allowed while the month total is under 40.
+    await seedCommitment('seed-a', 30);
+    const ok = await make('ok');
+    const withinMonth = await reserveCoreSpend(db, {
+      organizationId: org,
+      requestId: ok.requestId,
+      executionId: ok.executionId,
+      callSequence: 1,
+      callClass: 'planning',
+      reservationUsd: 2.0,
+      pricingVersion: 's1-mock',
+      limits,
+    });
+    expect(withinMonth.outcome).toBe('reserved');
+    // The monthly cap still binds across tasks: 38.4 + 2.0 would pass 40.
+    await seedCommitment('seed-b', 6.4);
+    const late = await make('late');
+    const overMonth = await reserveCoreSpend(db, {
+      organizationId: org,
+      requestId: late.requestId,
+      executionId: late.executionId,
+      callSequence: 1,
+      callClass: 'planning',
+      reservationUsd: 2.0,
+      pricingVersion: 's1-mock',
+      limits,
+    });
+    expect(overMonth).toMatchObject({ outcome: 'refused', reason: 'organization_month' });
+  });
+
   it('counts a settled actual, not its reservation, when two calls race near the month ceiling', async () => {
     await clearCommitments();
     const db = client();

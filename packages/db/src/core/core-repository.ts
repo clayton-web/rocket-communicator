@@ -47,6 +47,12 @@ export const CORE_MEASUREMENT_CLASSES = [
 export type CoreMeasurementClass = (typeof CORE_MEASUREMENT_CLASSES)[number];
 
 const NOTE_LIMIT = 2000;
+/**
+ * A worker answer (action step6_answer) may be up to 8,000 characters: conversation v2
+ * answers. core_audit_event.note is VARCHAR(8000) from migration
+ * 20261217120000_core_audit_note_answer_length. Every other note keeps the 2,000 limit.
+ */
+export const STEP6_ANSWER_NOTE_LIMIT = 8000;
 
 export interface CreateCoreRequestInput {
   organizationId: string;
@@ -128,12 +134,12 @@ function newId(prefix: string): string {
   return `${prefix}_${randomBytes(16).toString('hex')}`;
 }
 
-function boundedNote(note: string): string {
+function boundedNote(note: string, limit: number = NOTE_LIMIT): string {
   const trimmed = note.trim();
-  if (trimmed.length <= NOTE_LIMIT) {
+  if (trimmed.length <= limit) {
     return trimmed;
   }
-  return trimmed.slice(0, NOTE_LIMIT);
+  return trimmed.slice(0, limit);
 }
 
 function isUniqueConflict(error: unknown): boolean {
@@ -370,7 +376,10 @@ export async function createCoreAuditEvent(db: CoreDb, input: CreateCoreAuditInp
       requestId: input.requestId,
       executionId: input.executionId,
       correlationId: input.correlationId,
-      note: boundedNote(input.note),
+      note: boundedNote(
+        input.note,
+        input.action === 'step6_answer' ? STEP6_ANSWER_NOTE_LIMIT : NOTE_LIMIT,
+      ),
     },
   });
 }

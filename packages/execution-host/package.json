@@ -22,7 +22,8 @@
   "dependencies": {
     "@aicaa/db": "workspace:*",
     "@aicaa/rocket-core": "workspace:*",
-    "@aicaa/s2-action": "workspace:*"
+    "@aicaa/s2-action": "workspace:*",
+    "parse5": "7.3.0"
   },
   "devDependencies": {
     "@aicaa/eslint-config": "workspace:*",

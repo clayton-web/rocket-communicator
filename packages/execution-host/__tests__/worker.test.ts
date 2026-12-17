@@ -1566,6 +1566,8 @@ describe('host loop', () => {
         ok: true,
         maxOutputTokens: 1024,
         limitUsd: 0.001,
+        taskLimitUsd: 0.001,
+        monthLimitUsd: 0.001,
         concurrency: 1,
         attempts: 1,
         limits: { taskLimitUsd: 0.001, monthLimitUsd: 0.001 },
