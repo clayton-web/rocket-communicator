@@ -135,6 +135,7 @@ async function handleTurn(request: Request): Promise<Response> {
           ? body.objective
           : undefined,
       message: kind === 'ask' && typeof body.message === 'string' ? body.message : undefined,
+      attachmentIds,
     });
     if (attachmentIds.length > 0) {
       await associateAttachments(await getDb(), owner, result.requestId, attachmentIds);

@@ -41,6 +41,11 @@ const DEFAULT_MODEL = 'gpt-6.2-sol';
 const DEFAULT_BASE = 'https://api.openai.com/v1';
 const MAX_PAGE_CHARS = 4_000;
 const MAX_ANSWER_CHARS = 2_000;
+/**
+ * Objective clip. 3,000 so G1 asks may carry relevant instructions and context when the web
+ * sets CORE_G1_OBJECTIVE_CAP; the web never queues more than 2,000 otherwise. Answers stay 2,000.
+ */
+export const MAX_OBJECTIVE_CHARS = 3_000;
 const MAX_MODEL_CHARS = 32_000;
 /**
  * Whole-answer deadline: the model call plus at most one page read. Reasoning
@@ -170,7 +175,7 @@ export interface LivePlanner {
 
 /** Characters sent to the model: the system prompt plus the clipped objective. */
 export function step6ModelPromptChars(objective: string): number {
-  return systemPrompt().length + clip(objective.trim(), MAX_ANSWER_CHARS).length;
+  return systemPrompt().length + clip(objective.trim(), MAX_OBJECTIVE_CHARS).length;
 }
 
 /**
@@ -182,7 +187,7 @@ export const STEP6_REPLY_PRIMING_TOKENS = 3;
 
 export function step6ReservedInputTokens(objective: string): number {
   const system = systemPrompt();
-  const user = clip(objective.trim(), MAX_ANSWER_CHARS);
+  const user = clip(objective.trim(), MAX_OBJECTIVE_CHARS);
   const bytes = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(user, 'utf8');
   return bytes + 2 * STEP6_MESSAGE_OVERHEAD_TOKENS + STEP6_REPLY_PRIMING_TOKENS;
 }
@@ -959,7 +964,7 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
               reasoning_effort: STEP6_REASONING_EFFORT,
               messages: [
                 { role: 'system', content: systemPrompt() },
-                { role: 'user', content: clip(objective, MAX_ANSWER_CHARS) },
+                { role: 'user', content: clip(objective, MAX_OBJECTIVE_CHARS) },
               ],
             }),
             redirect: 'error',
