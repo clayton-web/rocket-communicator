@@ -911,6 +911,8 @@ describe('conversation v2 keeps the worker safeguards (Responses API)', () => {
               ok: true as const,
               maxOutputTokens: 4096,
               limitUsd: limit,
+              taskLimitUsd: limit,
+              monthLimitUsd: limit,
               concurrency: 1,
               attempts: 1,
               limits: { taskLimitUsd: limit, monthLimitUsd: limit },
