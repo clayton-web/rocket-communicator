@@ -29,6 +29,13 @@ import {
   type Step6TokenUsage,
 } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
+import {
+  conversationReservedInputTokens,
+  conversationSynthesisReservedInputTokens,
+  parseConversationPayload,
+  type ConversationConfig,
+  type ConversationPayload,
+} from './conversation.js';
 import { classifyDatabaseError } from './db-transient.js';
 import { TRANSIENT_FAILURE_LIMIT, type TransientFailureLog } from './transient-failures.js';
 
@@ -145,6 +152,11 @@ export interface ExecutionHostOptions {
   readonly livePlanner?: LivePlanner;
   /** Spend ceiling for Step 6. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
+  /**
+   * Conversation v2 for ask turns (CORE_CONVERSATION_V2). Omitted or disabled keeps the
+   * Step 6 JSON path for every row, including rows that carry a v2 payload.
+   */
+  readonly conversation?: ConversationConfig;
   /** Durable totals. A null result refuses the call. Omitted uses the in-memory ledger. */
   readonly readStep6Spend?: (
     taskId: string,
@@ -571,6 +583,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     remember(row.taskId, reason);
   }
 
+  /** A valid v2 payload on the row's first turn, only while v2 is enabled on this worker. */
+  function conversationPayloadOf(row: QueuedTask): ConversationPayload | null {
+    if (!options.conversation?.enabled) return null;
+    return parseConversationPayload(row.turns[0]?.signals.extractedData ?? null);
+  }
+
   async function answerStep6(row: QueuedTask): Promise<void> {
     const gate = await readLatch();
     if (gate !== 'clear' || !options.livePlanner) {
@@ -597,16 +615,42 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
     const objective = step6Objective(row);
     const model = options.livePlanner.model ?? 'gpt-6.2-sol';
+    const conversation = conversationPayloadOf(row);
+    const conversationConfig = options.conversation;
+    const conversationNowMs = options.now();
     let reservationNano = 0;
     try {
-      reservationNano = maxReservationNano({
-        provider: 'openai',
-        model,
-        inputTokens: step6ReservedInputTokens(objective),
-        maxOutputTokens: spend.maxOutputTokens,
-        concurrency: spend.concurrency,
-        retries: spend.attempts,
-      }).nano;
+      if (conversation && conversationConfig) {
+        // Worst case for v2: the first call plus one page-synthesis call, each at the v2
+        // output cap. Settlement uses the provider-reported usage of the calls made.
+        const first = maxReservationNano({
+          provider: 'openai',
+          model,
+          inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
+          maxOutputTokens: conversationConfig.maxOutputTokens,
+          concurrency: spend.concurrency,
+          retries: spend.attempts,
+        }).nano;
+        const second = maxReservationNano({
+          provider: 'openai',
+          model,
+          inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
+          maxOutputTokens: conversationConfig.maxOutputTokens,
+          concurrency: spend.concurrency,
+          retries: spend.attempts,
+        }).nano;
+        reservationNano = first + second;
+        if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
+      } else {
+        reservationNano = maxReservationNano({
+          provider: 'openai',
+          model,
+          inputTokens: step6ReservedInputTokens(objective),
+          maxOutputTokens: spend.maxOutputTokens,
+          concurrency: spend.concurrency,
+          retries: spend.attempts,
+        }).nano;
+      }
     } catch {
       refuseStep6(row, 'unpriced');
       await queue.finish(row.id, options.workerId, 'refused');
@@ -688,6 +732,16 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       outcome = await options.livePlanner.answer({
         objective,
         signal: stop.signal,
+        ...(conversation && conversationConfig
+          ? {
+              conversation: {
+                payload: conversation,
+                reasoning: conversationConfig.reasoning,
+                maxOutputTokens: conversationConfig.maxOutputTokens,
+                nowMs: conversationNowMs,
+              },
+            }
+          : {}),
       });
     } finally {
       clearInterval(watch);
@@ -697,7 +751,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       outcome.kind === 'answer'
         ? outcome.text
         : outcome.kind === 'browse'
-          ? outcome.excerpt
+          ? (outcome.answer ?? outcome.excerpt)
           : outcome.kind === 'needs_gate'
             ? outcome.summary
             : outcome.kind === 'refused'

@@ -299,8 +299,9 @@ export async function recentConversationTurns(
   ports: ChainPorts,
   owner: { organizationId: string; actorId: string },
   parentId: string | null,
+  limits: { turns: number; walk: number } = { turns: ASK_CONTEXT_TURNS, walk: ASK_ANCESTOR_WALK },
 ): Promise<ContextTurn[]> {
-  const { records } = await walkChain(db, ports, owner, parentId, ASK_ANCESTOR_WALK);
+  const { records } = await walkChain(db, ports, owner, parentId, limits.walk);
   const now = new Date();
   const candidates = records.filter((record) => {
     const kind = turnKindOf(record);
@@ -313,7 +314,7 @@ export async function recentConversationTurns(
   );
   const turns = candidates
     .filter((record) => conversationTextRetained(record, held.has(record.id), now))
-    .slice(0, ASK_CONTEXT_TURNS);
+    .slice(0, limits.turns);
   const ids = turns.map((record) => record.id);
   const [prompts, answers] = await Promise.all([
     queuedPrompts(db, owner.organizationId, ids),
