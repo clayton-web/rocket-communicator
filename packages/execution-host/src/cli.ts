@@ -17,6 +17,7 @@ import {
   readLivePlannerConfig,
 } from './live-planner.js';
 import { readStep6SpendConfig } from './step6-spend.js';
+import { readConversationConfig } from './conversation.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
@@ -151,6 +152,7 @@ export async function runHost(
   });
   const plannerConfig = readLivePlannerConfig(workerEnv);
   const step6Spend = readStep6SpendConfig(workerEnv);
+  const conversation = readConversationConfig(workerEnv);
   const livePlanner =
     plannerConfig.enabled && plannerConfig.apiKey
       ? createLivePlanner({
@@ -198,6 +200,7 @@ export async function runHost(
       fileLatch: fileStopLatch(),
       livePlanner,
       step6Spend,
+      conversation,
       transientFailures: fileTransientFailureLog(defaultTransientFailureFile(env)),
     });
   } finally {

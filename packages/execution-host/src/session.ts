@@ -24,6 +24,7 @@ import {
 } from '@aicaa/rocket-core';
 
 import { createWakeLock, type WakeLock } from './caffeinate.js';
+import { STEP6_ANSWER_NOTE_MAX, type ConversationConfig } from './conversation.js';
 import { createSlotLauncher, type SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
 import { claimHostApproval } from './approval-claim.js';
@@ -59,6 +60,8 @@ export interface SessionOptions {
   readonly livePlanner?: LivePlanner;
   /** Step 6 expenditure ceiling. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
+  /** Conversation v2 (CORE_CONVERSATION_V2). Omitted keeps the Step 6 path. */
+  readonly conversation?: ConversationConfig;
   /** Sleep/wake correction: repeated transient-failure log. Absent: every loop error keeps the stop path. */
   readonly transientFailures?: TransientFailureLog;
 }
@@ -282,7 +285,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         requestId: taskId,
         executionId: execution?.id ?? null,
         correlationId: null,
-        note: text.slice(0, 2000),
+        note: text.slice(0, STEP6_ANSWER_NOTE_MAX),
       });
     }
   }
@@ -319,6 +322,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     reconnectDatabase: () => db.$disconnect(),
     livePlanner: options.livePlanner,
     step6Spend,
+    ...(options.conversation ? { conversation: options.conversation } : {}),
     readStep6Spend: async (taskId, nowMs) => {
       const month = utcMonthWindow(new Date(nowMs));
       const executionId = accounting.executionId(taskId);

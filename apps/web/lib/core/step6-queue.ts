@@ -31,14 +31,14 @@ export function step6ConversationPrompt(objective: string, priorAnswer: string |
   return `${head}${priorAnswer.trim().slice(0, room)}`;
 }
 
-function turn(domText: string) {
+function turn(domText: string, extractedData: string | null = null) {
   return {
     action: null,
     signals: {
       url: null,
       domText,
       networkResponseIds: [],
-      extractedData: null,
+      extractedData,
       statedSubGoal: null,
       pendingNetwork: false,
       loadingIndicator: false,
@@ -84,7 +84,14 @@ export async function insertStep6Task(
  */
 export async function insertStep6Prompt(
   db: Pick<DbClient, '$executeRawUnsafe'>,
-  input: { organizationId: string; requestId: string; prompt: string; now: Date },
+  input: {
+    organizationId: string;
+    requestId: string;
+    prompt: string;
+    now: Date;
+    /** Conversation v2 payload (JSON). The legacy prompt stays the worker's fallback. */
+    conversation?: string | null;
+  },
 ): Promise<void> {
   if (input.prompt.length > STEP6_OBJECTIVE_CAP) {
     throw new Error('step6 objective too long');
@@ -106,7 +113,7 @@ export async function insertStep6Prompt(
     STEP6_CONVERSATION_CAPABILITY,
     GPT_62_SOL_PRICING.provider,
     GPT_62_SOL_PRICING.model,
-    JSON.stringify([turn(input.prompt)]),
+    JSON.stringify([turn(input.prompt, input.conversation ?? null)]),
     input.now.toISOString(),
   );
 }

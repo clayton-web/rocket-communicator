@@ -38,6 +38,12 @@ import {
   type ConversationPage,
 } from './ask';
 import {
+  CONVERSATION_V2_ANCESTOR_WALK,
+  CONVERSATION_V2_CONTEXT_TURNS,
+  assembleConversationV2,
+  conversationV2Enabled,
+} from './conversation-v2';
+import {
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
   insertStep6Prompt,
@@ -947,9 +953,29 @@ async function performAsk(
   const record = created.record;
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
-    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null);
+    const v2 = conversationV2Enabled();
+    const recent = await recentConversationTurns(
+      db,
+      chainPorts,
+      owner,
+      record.parentId ?? null,
+      v2
+        ? { turns: CONVERSATION_V2_CONTEXT_TURNS, walk: CONVERSATION_V2_ANCESTOR_WALK }
+        : undefined,
+    );
+    // The legacy prompt is always queued: it is the worker's fallback when v2 is off there.
     const assembled = assembleAskPrompt(message, recent);
-    const contextDigest = sha256Hex(assembled.prompt);
+    const conversation = v2 ? assembleConversationV2(message, recent) : null;
+    const contextDigest = sha256Hex(
+      conversation
+        ? `${assembled.prompt}
+${conversation.json}`
+        : assembled.prompt,
+    );
+    // Every request whose text is copied into this row, for retention (F4) and holds.
+    const copied = conversation
+      ? [...new Set([...conversation.included, ...assembled.included])]
+      : assembled.included;
     try {
       await db.$transaction(async (tx) => {
         const running = await runtime.markCoreRequestStatus(
@@ -973,13 +999,21 @@ async function performAsk(
           modelProvider: ASK_MODEL.provider,
           modelId: ASK_MODEL.model,
           contextDigest,
-          contextRefs: { conversationRequestIds: assembled.included },
+          contextRefs: conversation
+            ? {
+                conversationRequestIds: copied,
+                conversationVersion: 2,
+                historyTurns: conversation.included.length,
+                contextTokensEstimate: conversation.contextTokens,
+              }
+            : { conversationRequestIds: assembled.included },
         });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
           requestId: record.id,
           prompt: assembled.prompt,
           now: startedAt,
+          conversation: conversation?.json ?? null,
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,
@@ -990,9 +1024,13 @@ async function performAsk(
           requestId: record.id,
           executionId: execution.id,
           correlationId,
-          note:
-            `Ask queued for one read-only worker answer. Context: ${assembled.included.length} ` +
-            `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`,
+          note: conversation
+            ? `Ask queued for one read-only worker answer (conversation v2). Context: ` +
+              `${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} ` +
+              `tokens; legacy fallback ${assembled.included.length} turn(s), ` +
+              `${assembled.prompt.length} characters; digest ${contextDigest}.`
+            : `Ask queued for one read-only worker answer. Context: ${assembled.included.length} ` +
+              `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`,
         });
       });
     } catch (error) {
