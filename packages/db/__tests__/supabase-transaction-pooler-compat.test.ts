@@ -5,7 +5,7 @@ import {
 } from '../src/client/create-prisma-client.js';
 
 // All URLs below are synthetic. Credentials are placeholders, never real.
-const TX = 'aws-0-ca-central-1.pooler.supabase.com:6543';
+const TX = 'synthetic-pooler.pooler.supabase.com:6543';
 
 describe('withSupabaseTransactionPoolerCompat', () => {
   it('adds pgbouncer=true to a transaction pooler URL without parameters', () => {
@@ -31,7 +31,7 @@ describe('withSupabaseTransactionPoolerCompat', () => {
   });
 
   it('matches the pooler hostname and scheme case-insensitively', () => {
-    const url = 'POSTGRESQL://postgres.ref:pw@AWS-0-CA-CENTRAL-1.POOLER.SUPABASE.COM:6543/postgres';
+    const url = 'POSTGRESQL://postgres.ref:pw@SYNTHETIC-POOLER.POOLER.SUPABASE.COM:6543/postgres';
     expect(withSupabaseTransactionPoolerCompat(url)).toBe(`${url}?pgbouncer=true`);
   });
 
@@ -56,19 +56,19 @@ describe('withSupabaseTransactionPoolerCompat', () => {
 
   it('leaves session pooler connections (port 5432) unchanged', () => {
     const url =
-      'postgresql://postgres.ref:pw@aws-0-ca-central-1.pooler.supabase.com:5432/postgres?schema=public';
+      'postgresql://postgres.ref:pw@synthetic-pooler.pooler.supabase.com:5432/postgres?schema=public';
     expect(withSupabaseTransactionPoolerCompat(url)).toBe(url);
   });
 
   it('leaves pooler hostnames without an explicit port unchanged', () => {
-    const url = 'postgresql://postgres.ref:pw@aws-0-ca-central-1.pooler.supabase.com/postgres';
+    const url = 'postgresql://postgres.ref:pw@synthetic-pooler.pooler.supabase.com/postgres';
     expect(withSupabaseTransactionPoolerCompat(url)).toBe(url);
   });
 
   it('leaves direct Supabase connections unchanged', () => {
     for (const url of [
-      'postgresql://postgres:pw@db.abcdefghijklmnopqrst.supabase.co:5432/postgres',
-      'postgresql://postgres:pw@db.abcdefghijklmnopqrst.supabase.co:6543/postgres',
+      'postgresql://postgres:pw@db.exampleref.supabase.co:5432/postgres',
+      'postgresql://postgres:pw@db.exampleref.supabase.co:6543/postgres',
     ]) {
       expect(withSupabaseTransactionPoolerCompat(url)).toBe(url);
     }
@@ -113,7 +113,7 @@ describe('withSupabaseTransactionPoolerCompat', () => {
     ['prisma-style file url', 'file:./dev.db'],
     [
       'invalid port',
-      `postgresql://postgres.ref:pw@aws-0-ca-central-1.pooler.supabase.com:65x3/postgres`,
+      `postgresql://postgres.ref:pw@synthetic-pooler.pooler.supabase.com:65x3/postgres`,
     ],
   ])('returns an unparseable or unrecognized string unchanged (%s)', (_label, input) => {
     expect(() => withSupabaseTransactionPoolerCompat(input)).not.toThrow();
@@ -137,8 +137,8 @@ describe('createPrismaClient', () => {
   it('constructs a client for transaction pooler, session pooler and direct URLs', async () => {
     for (const url of [
       `postgresql://postgres.ref:pw@${TX}/postgres`,
-      'postgresql://postgres.ref:pw@aws-0-ca-central-1.pooler.supabase.com:5432/postgres',
-      'postgresql://postgres:pw@db.abcdefghijklmnopqrst.supabase.co:5432/postgres',
+      'postgresql://postgres.ref:pw@synthetic-pooler.pooler.supabase.com:5432/postgres',
+      'postgresql://postgres:pw@db.exampleref.supabase.co:5432/postgres',
     ]) {
       const client = createPrismaClient(url);
       expect(client).toBeDefined();
