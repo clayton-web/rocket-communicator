@@ -55,6 +55,23 @@ describe('Email Intelligence recognition and attention', () => {
     });
   });
 
+  it('treats an unfamiliar non-bulk sender as professionally relevant', () => {
+    expect(
+      recognizeProfessionalEmail({
+        fromAddress: 'new.client@example.com',
+        subject: 'Showing request',
+        snippet: 'Can we see the unit Saturday?',
+        labelIds: ['INBOX'],
+        contacts: [],
+        excludedSenders: [],
+      }),
+    ).toMatchObject({
+      professional: true,
+      category: 'office_industry',
+      attentionLevel: 'relevant',
+    });
+  });
+
   it('treats excluded and bulk senders as other, and treats injection text as data', () => {
     expect(
       recognizeProfessionalEmail({

@@ -97,6 +97,16 @@ data class EmailIntelligenceDecisionRequestWire(
 )
 
 @JsonClass(generateAdapter = false)
+data class EmailIntelligenceCorrectionRequestWire(
+    @Json(name = "communicationEventId")
+    val communicationEventId: String,
+    @Json(name = "category")
+    val category: String,
+    @Json(name = "attentionLevel")
+    val attentionLevel: String
+)
+
+@JsonClass(generateAdapter = false)
 data class EmailIntelligenceDecisionResponseWire(
     @Json(name = "id")
     val id: String,

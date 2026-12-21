@@ -184,6 +184,9 @@
     <string name="gmail_ei_keep">Keep</string>
     <string name="gmail_ei_later">Later</string>
     <string name="gmail_ei_dismiss">Dismiss</string>
+    <string name="gmail_ei_correct_category">Correct category</string>
+    <string name="gmail_ei_correct_level">Correct urgency</string>
+    <string name="gmail_ei_correction_error">Could not save that correction. Try again.</string>
     <string name="gmail_ei_history">Conversation</string>
     <string name="gmail_ei_attachments">Attachments</string>
     <string name="gmail_ei_level_urgent">Urgent</string>

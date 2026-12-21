@@ -117,6 +117,7 @@ const REQUIRED_EXPORTS = [
   'markEmailAttentionShown',
   'correctEmailAttentionClassification',
   'getEmailIntelligenceSendByIdempotencyKey',
+  'findUnresolvedEmailIntelligenceSend',
   'createEmailIntelligenceSend',
   'settleEmailIntelligenceSend',
   'listGmailExcludedSenderAddresses',

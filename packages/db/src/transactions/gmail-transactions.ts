@@ -235,6 +235,17 @@ export async function persistGmailHistoryPageTransaction(input: {
             recognizedAt: input.syncedAt,
           });
           recognitionIndex += 1;
+          const priorRecognition = await tx.auditEvent.findFirst({
+            where: {
+              organizationId: input.organizationId,
+              communicationEventId: event.id,
+              action: 'email_intelligence.attention_recognized',
+            },
+            select: { id: true },
+          });
+          if (priorRecognition) {
+            continue;
+          }
           await createAuditEvent(tx, {
             id: `aei_${input.ingestRunId}_${recognitionIndex}`.slice(0, 64),
             organizationId: input.organizationId,

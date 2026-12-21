@@ -21,6 +21,8 @@ class GmailOwnerRepository(
         ownerApiMoshi().adapter(CreateGmailSenderExclusionRequestWire::class.java)
     private val decisionRequestAdapter =
         ownerApiMoshi().adapter(EmailIntelligenceDecisionRequestWire::class.java)
+    private val correctionRequestAdapter =
+        ownerApiMoshi().adapter(EmailIntelligenceCorrectionRequestWire::class.java)
     private val instructionRequestAdapter =
         ownerApiMoshi().adapter(EmailIntelligenceInstructionRequestWire::class.java)
     private val replyRequestAdapter =
@@ -116,6 +118,25 @@ class GmailOwnerRepository(
                 communicationEventId = communicationEventId,
                 decision = decision,
                 laterUntil = laterUntil
+            )
+        ),
+        headers = mapOf("Content-Type" to "application/json")
+    )
+
+    suspend fun correctEmailIntelligenceClassification(
+        communicationEventId: String,
+        category: String,
+        attentionLevel: String
+    ): OwnerApiResult<EmailIntelligenceDecisionResponseWire> = send(
+        method = OwnerApiRequest.Method.POST,
+        path = "/api/v1/gmail/intelligence/corrections",
+        clazz = EmailIntelligenceDecisionResponseWire::class.java,
+        jsonBody =
+        correctionRequestAdapter.toJson(
+            EmailIntelligenceCorrectionRequestWire(
+                communicationEventId = communicationEventId,
+                category = category,
+                attentionLevel = attentionLevel
             )
         ),
         headers = mapOf("Content-Type" to "application/json")

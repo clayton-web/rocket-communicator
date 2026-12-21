@@ -39,6 +39,8 @@ class GmailIntakeViewModel(
      */
     private var pendingAttempt: GmailReviewAttempt? = null
     private var reviewGuard = false
+    private val sendKeys =
+        application.getSharedPreferences("gmail_ei_send_keys", android.content.Context.MODE_PRIVATE)
 
     fun load() {
         if ((_uiState.value as? GmailIntakeUiState.Ready)?.reviewing == true) return
@@ -158,9 +160,11 @@ class GmailIntakeViewModel(
                 accountingRecipient = null,
                 forwardRecipient = "",
                 forwardIntro = "",
+                forwardIntroOriginal = "",
                 forwardPreview = null,
                 forwardKind = "forward",
-                sendMessage = null
+                sendMessage = null,
+                drafting = false
             )
         if (current.emailIntelligenceEnabled) {
             loadSelectedConversation(id)
@@ -190,15 +194,23 @@ class GmailIntakeViewModel(
     fun suggestReply() {
         val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
         val selectedId = current.selectedId ?: return
-        if (!current.emailIntelligenceEnabled) return
+        if (!current.emailIntelligenceEnabled || current.drafting) return
+        _uiState.value = current.copy(drafting = true, errorMessage = null)
         viewModelScope.launch {
             when (val result = repository.getEmailIntelligenceSuggestedReply(selectedId)) {
                 is OwnerApiResult.Success -> applySuggestedReply(selectedId, result.value)
-                OwnerApiResult.Unauthorized -> onSessionInvalidated()
+                OwnerApiResult.Unauthorized -> {
+                    onSessionInvalidated()
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value = ready.copy(drafting = false)
+                }
                 else -> {
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
                     _uiState.value =
-                        ready.copy(errorMessage = string(R.string.gmail_ei_reply_error))
+                        ready.copy(
+                            drafting = false,
+                            errorMessage = string(R.string.gmail_ei_reply_error)
+                        )
                 }
             }
         }
@@ -207,7 +219,8 @@ class GmailIntakeViewModel(
     fun regenerateSuggestedReply() {
         val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
         val selectedId = current.selectedId ?: return
-        if (!current.emailIntelligenceEnabled) return
+        if (!current.emailIntelligenceEnabled || current.drafting) return
+        _uiState.value = current.copy(drafting = true, errorMessage = null)
         viewModelScope.launch {
             when (
                 val result =
@@ -217,11 +230,18 @@ class GmailIntakeViewModel(
                     )
             ) {
                 is OwnerApiResult.Success -> applySuggestedReply(selectedId, result.value)
-                OwnerApiResult.Unauthorized -> onSessionInvalidated()
+                OwnerApiResult.Unauthorized -> {
+                    onSessionInvalidated()
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value = ready.copy(drafting = false)
+                }
                 else -> {
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
                     _uiState.value =
-                        ready.copy(errorMessage = string(R.string.gmail_ei_reply_error))
+                        ready.copy(
+                            drafting = false,
+                            errorMessage = string(R.string.gmail_ei_reply_error)
+                        )
                 }
             }
         }
@@ -239,10 +259,16 @@ class GmailIntakeViewModel(
                         communicationEventId = selectedId,
                         body = current.suggestedReply,
                         suggestedBody = current.suggestedReplyOriginal,
-                        idempotencyKey = GmailOwnerRepository.newSendIdempotencyKey()
+                        idempotencyKey =
+                        sendAttemptKey(
+                            selectedId,
+                            "reply",
+                            current.suggestedReply
+                        )
                     )
             ) {
                 is OwnerApiResult.Success -> {
+                    clearSendAttemptKey(selectedId, "reply", current.suggestedReply)
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
                     _uiState.value =
                         ready.copy(
@@ -294,6 +320,7 @@ class GmailIntakeViewModel(
                                     result.value.accountingRecipient.orEmpty()
                                 },
                             forwardIntro = result.value.ownerIntro,
+                            forwardIntroOriginal = result.value.ownerIntro,
                             forwardPreview = result.value.previewText,
                             invoiceLikely = result.value.invoiceLikely,
                             accountingRecipient = result.value.accountingRecipient
@@ -322,11 +349,21 @@ class GmailIntakeViewModel(
                         kind = current.forwardKind,
                         recipientEmail = current.forwardRecipient,
                         ownerIntro = current.forwardIntro,
-                        suggestedIntro = current.forwardIntro,
-                        idempotencyKey = GmailOwnerRepository.newSendIdempotencyKey()
+                        suggestedIntro = current.forwardIntroOriginal,
+                        idempotencyKey =
+                        sendAttemptKey(
+                            selectedId,
+                            current.forwardKind,
+                            "${current.forwardRecipient}\n${current.forwardIntro}"
+                        )
                     )
             ) {
                 is OwnerApiResult.Success -> {
+                    clearSendAttemptKey(
+                        selectedId,
+                        current.forwardKind,
+                        "${current.forwardRecipient}\n${current.forwardIntro}"
+                    )
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
                     _uiState.value =
                         ready.copy(
@@ -755,6 +792,7 @@ class GmailIntakeViewModel(
                 suggestedReply = value.suggestedBody,
                 suggestedReplyOriginal = value.suggestedBody,
                 suggestionSource = value.suggestionSource,
+                drafting = false,
                 invoiceLikely = value.invoiceLikely,
                 accountingRecipient = value.accountingRecipient,
                 forwardRecipient =
@@ -792,6 +830,59 @@ class GmailIntakeViewModel(
                 }
             }
         }
+    }
+
+    fun correctSelected(category: String, attentionLevel: String) {
+        val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
+        val selectedId = current.selectedId ?: return
+        if (!current.emailIntelligenceEnabled) return
+        viewModelScope.launch {
+            when (
+                val result =
+                    repository.correctEmailIntelligenceClassification(
+                        selectedId,
+                        category,
+                        attentionLevel
+                    )
+            ) {
+                is OwnerApiResult.Success -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value =
+                        ready.copy(
+                            items =
+                            ready.items.map { item ->
+                                if (item.id == selectedId) {
+                                    item.copy(
+                                        category = result.value.category,
+                                        attentionLevel = result.value.attentionLevel
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                        )
+                }
+                OwnerApiResult.Unauthorized -> onSessionInvalidated()
+                else -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value =
+                        ready.copy(errorMessage = string(R.string.gmail_ei_correction_error))
+                }
+            }
+        }
+    }
+
+    private fun sendAttemptKey(eventId: String, kind: String, fingerprint: String): String {
+        val slot = "$eventId|$kind|$fingerprint"
+        val existing = sendKeys.getString(slot, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = GmailOwnerRepository.newSendIdempotencyKey()
+        sendKeys.edit().putString(slot, created).apply()
+        return created
+    }
+
+    private fun clearSendAttemptKey(eventId: String, kind: String, fingerprint: String) {
+        sendKeys.edit().remove("$eventId|$kind|$fingerprint").apply()
     }
 
     private fun string(@StringRes id: Int): String = getApplication<Application>().getString(id)

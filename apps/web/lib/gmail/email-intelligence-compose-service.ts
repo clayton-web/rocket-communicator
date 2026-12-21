@@ -68,6 +68,67 @@ async function loadLiveExcerpt(
   return excerpt.content;
 }
 
+function headerAddress(
+  source: { payload?: { headers?: Array<{ name?: string; value?: string }> } },
+  name: string,
+): string | null {
+  const target = name.toLowerCase();
+  for (const header of source.payload?.headers ?? []) {
+    if ((header.name ?? '').toLowerCase() !== target || !header.value) {
+      continue;
+    }
+    const match = header.value.match(/<([^>]+)>/);
+    const raw = (match?.[1] ?? header.value).trim().toLowerCase();
+    return raw.includes('@') ? raw : null;
+  }
+  return null;
+}
+
+async function latestInboundEvent(
+  ctx: OwnerEmailIntelligenceContext,
+  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
+): Promise<Awaited<ReturnType<typeof loadAuthorizedEvent>>> {
+  const runtime = await loadDbRuntime();
+  const account = await runtime.getCommunicationAccountByOrganization(
+    ctx.db,
+    ctx.owner.organizationId,
+  );
+  const ownerEmail = account?.emailAddress.trim().toLowerCase() ?? '';
+  const threadEvents = await runtime.listCommunicationEventsByProviderThreadId(
+    ctx.db,
+    ctx.owner.organizationId,
+    event.providerThreadId,
+  );
+  for (let index = threadEvents.length - 1; index >= 0; index -= 1) {
+    const candidate = threadEvents[index]!;
+    if (candidate.fromAddress.trim().toLowerCase() !== ownerEmail) {
+      return candidate;
+    }
+  }
+  if (event.fromAddress.trim().toLowerCase() !== ownerEmail) {
+    return event;
+  }
+  throw new GmailRequestError('validation', 'No inbound reply recipient is available.');
+}
+
+async function resolveReplyRecipient(
+  ctx: OwnerEmailIntelligenceContext,
+  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
+  replyTo?: string | null,
+): Promise<string> {
+  const runtime = await loadDbRuntime();
+  const account = await runtime.getCommunicationAccountByOrganization(
+    ctx.db,
+    ctx.owner.organizationId,
+  );
+  const ownerEmail = account?.emailAddress.trim().toLowerCase() ?? '';
+  if (replyTo && replyTo !== ownerEmail) {
+    return replyTo;
+  }
+  const inbound = await latestInboundEvent(ctx, event);
+  return inbound.fromAddress;
+}
+
 async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promise<{
   accessToken: string;
   accountId: string;
@@ -144,7 +205,7 @@ export async function prepareOwnerEmailIntelligenceReply(
     : '';
   if (instruction) {
     await runtime.createAuditEvent(ctx.db, {
-      id: `aei_ins_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      id: `aei_ins_${randomBytes(12).toString('hex')}`.slice(0, 64),
       organizationId: ctx.owner.organizationId,
       actorKind: 'owner',
       ownerId: ctx.owner.ownerId,
@@ -230,7 +291,7 @@ export async function prepareOwnerEmailIntelligenceReply(
   });
   return {
     communicationEventId: event.id,
-    toAddress: event.fromAddress,
+    toAddress: await resolveReplyRecipient(ctx, event),
     subject: event.subject ? `Re: ${event.subject.replace(/^(Re:\s*)+/i, '')}` : 'Re: (no subject)',
     suggestedBody,
     suggestedHash,
@@ -319,7 +380,7 @@ async function recordDraftEditAudit(
   const suggestedHash = sha256Hex(input.suggested);
   const finalHash = sha256Hex(input.finalText);
   await runtime.createAuditEvent(ctx.db, {
-    id: `aei_dft_${input.eventId}_${Date.parse(ctx.now)}`.slice(0, 64),
+    id: `aei_dft_${randomBytes(12).toString('hex')}`.slice(0, 64),
     organizationId: ctx.owner.organizationId,
     actorKind: 'owner',
     ownerId: ctx.owner.ownerId,
@@ -413,13 +474,14 @@ export async function sendOwnerEmailIntelligenceReply(
     },
     deps,
     async ({ event, fromEmail, accessToken }) => {
+      const inbound = await latestInboundEvent(ctx, event);
       const source = await (deps?.getMessage ?? getMessage)({
         accessToken,
-        messageId: event.providerMessageId,
+        messageId: inbound.providerMessageId,
       });
       const built = buildGmailReply({
         from: { email: fromEmail },
-        to: { email: event.fromAddress },
+        to: { email: await resolveReplyRecipient(ctx, event, headerAddress(source, 'Reply-To')) },
         textBody: body,
         source,
       });
@@ -565,6 +627,17 @@ async function executeOwnerSend(
   const fingerprint = sha256Hex(
     `${ctx.owner.organizationId}:${event.id}:${input.kind}:${input.fingerprintSource}`,
   );
+  const unresolved = await runtime.findUnresolvedEmailIntelligenceSend(ctx.db, {
+    organizationId: ctx.owner.organizationId,
+    communicationEventId: event.id,
+    kind: input.kind,
+  });
+  if (unresolved) {
+    throw new GmailRequestError(
+      'conflict',
+      'This send is awaiting reconciliation and will not be retried automatically.',
+    );
+  }
   const existing = await runtime.getEmailIntelligenceSendByIdempotencyKey(
     ctx.db,
     ctx.owner.organizationId,

@@ -34,9 +34,11 @@ sealed class GmailIntakeUiState {
         val accountingRecipient: String? = null,
         val forwardRecipient: String = "",
         val forwardIntro: String = "",
+        val forwardIntroOriginal: String = "",
         val forwardPreview: String? = null,
         val forwardKind: String = "forward",
         val sending: Boolean = false,
+        val drafting: Boolean = false,
         val sendMessage: String? = null
     ) : GmailIntakeUiState() {
         val canReview: Boolean

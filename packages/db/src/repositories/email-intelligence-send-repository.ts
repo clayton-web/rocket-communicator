@@ -77,6 +77,29 @@ export async function getEmailIntelligenceSendByIdempotencyKey(
   return row ? mapSend(row) : null;
 }
 
+export async function findUnresolvedEmailIntelligenceSend(
+  db: Client,
+  input: {
+    organizationId: string;
+    communicationEventId: string;
+    kind: EmailIntelligenceSendKind;
+  },
+): Promise<EmailIntelligenceSendRecord | null> {
+  if (!isEmailIntelligenceSendKind(input.kind)) {
+    throw persistenceValidation('EmailIntelligenceSend kind is invalid.');
+  }
+  const row = await db.emailIntelligenceSend.findFirst({
+    where: {
+      organizationId: input.organizationId,
+      communicationEventId: input.communicationEventId,
+      kind: input.kind,
+      status: { in: ['pending', 'ambiguous'] },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  return row ? mapSend(row) : null;
+}
+
 export async function createEmailIntelligenceSend(
   db: Client,
   input: {

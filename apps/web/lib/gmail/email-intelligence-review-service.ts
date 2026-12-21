@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import {
   buildEmailAttentionAuditNote,
   buildEmailIntelligenceCorrectionAuditNote,
@@ -183,15 +184,6 @@ export async function listOwnerEmailIntelligenceReview(
     if (!eventIsProfessionalReview(event, contacts, excludedAddresses)) {
       continue;
     }
-    const excerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
-      ctx.db,
-      ctx.owner.organizationId,
-      event.id,
-    );
-    if (!isExcerptCurrentlyAvailable(excerpt, ctx.now)) {
-      continue;
-    }
-
     const threadEvents = (
       await runtime.listCommunicationEventsByProviderThreadId(
         ctx.db,
@@ -228,16 +220,6 @@ export async function listOwnerEmailIntelligenceReview(
       seenThreads.add(attention.providerThreadId);
       continue;
     }
-    const headExcerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
-      ctx.db,
-      ctx.owner.organizationId,
-      head.id,
-    );
-    if (!isExcerptCurrentlyAvailable(headExcerpt, ctx.now)) {
-      seenThreads.add(attention.providerThreadId);
-      continue;
-    }
-
     seenThreads.add(attention.providerThreadId);
     surfaced.push({
       event: head,
@@ -313,7 +295,7 @@ export async function recordOwnerEmailIntelligenceDecision(
       decidedAt: ctx.now,
     });
     await runtime.createAuditEvent(tx, {
-      id: `aei_dec_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      id: `aei_dec_${randomBytes(12).toString('hex')}`.slice(0, 64),
       organizationId: ctx.owner.organizationId,
       actorKind: 'owner',
       ownerId: ctx.owner.ownerId,
@@ -327,7 +309,9 @@ export async function recordOwnerEmailIntelligenceDecision(
         providerThreadId: event.providerThreadId,
         category: attention.category,
         attentionLevel: attention.attentionLevel,
+        previousState: existing.state,
         state: attention.state,
+        laterUntil: attention.laterUntil,
       }),
       requestId: ctx.requestId,
       recordedAt: ctx.now,
@@ -366,7 +350,7 @@ export async function correctOwnerEmailIntelligenceClassification(
       attentionLevel: input.attentionLevel,
     });
     await runtime.createAuditEvent(tx, {
-      id: `aei_cor_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      id: `aei_cor_${randomBytes(12).toString('hex')}`.slice(0, 64),
       organizationId: ctx.owner.organizationId,
       actorKind: 'owner',
       ownerId: ctx.owner.ownerId,

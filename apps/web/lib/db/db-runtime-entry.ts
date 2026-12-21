@@ -140,6 +140,7 @@ export type TracedRuntimeModule = {
   markEmailAttentionShown: typeof TracedRuntimeBindings.markEmailAttentionShown;
   correctEmailAttentionClassification: typeof TracedRuntimeBindings.correctEmailAttentionClassification;
   getEmailIntelligenceSendByIdempotencyKey: typeof TracedRuntimeBindings.getEmailIntelligenceSendByIdempotencyKey;
+  findUnresolvedEmailIntelligenceSend: typeof TracedRuntimeBindings.findUnresolvedEmailIntelligenceSend;
   createEmailIntelligenceSend: typeof TracedRuntimeBindings.createEmailIntelligenceSend;
   settleEmailIntelligenceSend: typeof TracedRuntimeBindings.settleEmailIntelligenceSend;
   listGmailExcludedSenderAddresses: typeof TracedRuntimeBindings.listGmailExcludedSenderAddresses;
@@ -287,6 +288,7 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     correctEmailAttentionClassification: tracedRuntime.correctEmailAttentionClassification,
     getEmailIntelligenceSendByIdempotencyKey:
       tracedRuntime.getEmailIntelligenceSendByIdempotencyKey,
+    findUnresolvedEmailIntelligenceSend: tracedRuntime.findUnresolvedEmailIntelligenceSend,
     createEmailIntelligenceSend: tracedRuntime.createEmailIntelligenceSend,
     settleEmailIntelligenceSend: tracedRuntime.settleEmailIntelligenceSend,
     listGmailExcludedSenderAddresses: tracedRuntime.listGmailExcludedSenderAddresses,

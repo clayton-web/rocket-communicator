@@ -294,9 +294,9 @@ export function recognizeProfessionalEmail(input: EmailRecognitionInput): EmailR
 
   reasonCodes.push('unmatched_sender');
   return {
-    professional: false,
+    professional: true,
     category: 'office_industry',
-    attentionLevel: 'other',
+    attentionLevel: 'relevant',
     reasonCodes,
   };
 }
@@ -376,6 +376,8 @@ export function buildEmailAttentionAuditNote(input: {
   category: EmailAttentionCategory;
   attentionLevel: EmailAttentionLevel;
   state: EmailAttentionState;
+  previousState?: EmailAttentionState | null;
+  laterUntil?: string | null;
   reasonCodes?: readonly string[];
 }): string {
   const note = JSON.stringify({
@@ -385,7 +387,9 @@ export function buildEmailAttentionAuditNote(input: {
     threadId: input.providerThreadId,
     category: input.category,
     level: input.attentionLevel,
+    previousState: input.previousState ?? null,
     state: input.state,
+    laterUntil: input.laterUntil ?? null,
     reasons: input.reasonCodes ?? [],
   });
   return note.length <= 2000 ? note : note.slice(0, 2000);

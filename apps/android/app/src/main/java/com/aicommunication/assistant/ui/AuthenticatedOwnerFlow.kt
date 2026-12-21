@@ -377,6 +377,7 @@ fun AuthenticatedOwnerFlow(
                 onKeep = gmailIntakeViewModel::keepSelected,
                 onLater = gmailIntakeViewModel::laterSelected,
                 onDismiss = gmailIntakeViewModel::dismissSelected,
+                onCorrect = gmailIntakeViewModel::correctSelected,
                 onOpenAttachment = gmailIntakeViewModel::openAttachment,
                 onSuggestedReplyChange = gmailIntakeViewModel::updateSuggestedReply,
                 onInstructionChange = gmailIntakeViewModel::updateReplyInstruction,

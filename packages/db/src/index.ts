@@ -349,6 +349,7 @@ export {
 } from './repositories/email-attention-repository.js';
 export {
   getEmailIntelligenceSendByIdempotencyKey,
+  findUnresolvedEmailIntelligenceSend,
   createEmailIntelligenceSend,
   settleEmailIntelligenceSend,
   type EmailIntelligenceSendRecord,

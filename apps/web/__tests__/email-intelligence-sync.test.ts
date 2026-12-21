@@ -180,6 +180,45 @@ describe('Email Intelligence sync foundation', () => {
     ).toBe(0);
   });
 
+  it('writes one recognition audit when the same message is synced again', async () => {
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    process.env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV] = 'Label_craigslist';
+    const client = historyClient('msg_resync', ['INBOX']);
+    await runOwnerGmailSync(ctx('req_ei_resync_1'), {
+      gmailClient: client,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '2100', historyState: 'valid' },
+    });
+    await runOwnerGmailSync(ctx('req_ei_resync_2'), {
+      gmailClient: {
+        ...client,
+        listHistory: vi.fn(async () => ({
+          historyId: '2200',
+          history: [
+            {
+              id: '2150',
+              labelsAdded: [{ message: { id: 'msg_resync' }, labelIds: ['INBOX'] }],
+            },
+          ],
+        })),
+      },
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    const event = await getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_resync');
+    expect(
+      await db.prisma.auditEvent.count({
+        where: {
+          organizationId: org,
+          communicationEventId: event!.id,
+          action: 'email_intelligence.attention_recognized',
+        },
+      }),
+    ).toBe(1);
+  });
+
   it('syncs a message when an allow-listed label is added after arrival', async () => {
     process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
     process.env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV] = 'Label_craigslist';

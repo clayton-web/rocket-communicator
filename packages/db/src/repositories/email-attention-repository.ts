@@ -23,7 +23,7 @@ export async function listEmailAttentionByOrganization(
   organizationId: string,
 ): Promise<EmailAttentionRecord[]> {
   const rows = await db.emailAttention.findMany({
-    where: { organizationId },
+    where: { organizationId, state: { not: 'dismiss' } },
     orderBy: [{ recognizedAt: 'desc' }, { id: 'desc' }],
   });
   return rows.map(mapEmailAttention);
@@ -91,13 +91,24 @@ export async function upsertEmailAttentionRecognition(
   });
 
   if (existing) {
+    const ownerCorrection = await db.auditEvent.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        communicationEventId: input.communicationEventId,
+        action: 'email_intelligence.correction',
+      },
+      select: { id: true },
+    });
+    const preserveOwnerClassification = existing.state !== 'open' || ownerCorrection != null;
     const row = await db.emailAttention.update({
       where: { id: existing.id },
       data: {
         providerThreadId: input.providerThreadId,
         communicationAccountId: input.communicationAccountId ?? existing.communicationAccountId,
-        category: existing.state === 'open' ? input.category : existing.category,
-        attentionLevel: existing.state === 'open' ? input.attentionLevel : existing.attentionLevel,
+        category: preserveOwnerClassification ? existing.category : input.category,
+        attentionLevel: preserveOwnerClassification
+          ? existing.attentionLevel
+          : input.attentionLevel,
         recognizedAt,
       },
     });

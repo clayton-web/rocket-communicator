@@ -666,10 +666,156 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       ),
     ).rejects.toMatchObject({ code: 'conflict' });
     expect(sendRaw).toHaveBeenCalledTimes(1);
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_amb3' },
+        {
+          communicationEventId: 'evt_amb',
+          body: 'Hello',
+          idempotencyKey: 'ei-reply-amb-2',
+        },
+        {
+          getAccessToken: async () => 'token',
+          getMessage: async () => sourceMessage(),
+          sendRaw,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(sendRaw).toHaveBeenCalledTimes(1);
     const row = await db.prisma.emailIntelligenceSend.findFirst({
       where: { organizationId: ORG },
     });
     expect(row?.status).toBe('ambiguous');
+  });
+
+  it('blocks a new-key forward retry after an ambiguous send', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_amb_fwd',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi.fn().mockRejectedValue(new GmailSendRawError('timeout'));
+    await expect(
+      sendOwnerEmailIntelligenceForward(
+        { owner, db: db.prisma, now, requestId: 'req_amb_fwd' },
+        {
+          communicationEventId: 'evt_amb_fwd',
+          kind: 'forward',
+          recipientEmail: 'books@example.com',
+          ownerIntro: 'Please file this.',
+          idempotencyKey: 'ei-fwd-amb-1',
+        },
+        {
+          getAccessToken: async () => 'token',
+          getMessage: async () => sourceMessage(),
+          getAttachment: async () => ({ data: '', size: 0 }),
+          sendRaw,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    await expect(
+      sendOwnerEmailIntelligenceForward(
+        { owner, db: db.prisma, now, requestId: 'req_amb_fwd2' },
+        {
+          communicationEventId: 'evt_amb_fwd',
+          kind: 'forward',
+          recipientEmail: 'books@example.com',
+          ownerIntro: 'Please file this.',
+          idempotencyKey: 'ei-fwd-amb-2',
+        },
+        {
+          getAccessToken: async () => 'token',
+          getMessage: async () => sourceMessage(),
+          getAttachment: async () => ({ data: '', size: 0 }),
+          sendRaw,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('addresses a reply to the latest inbound counterpart when the newest message is the Owner', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_in',
+      providerMessageId: 'msg_in',
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_out',
+      providerMessageId: 'msg_out',
+    });
+    await db.prisma.communicationEvent.update({
+      where: { id: 'evt_out' },
+      data: {
+        fromAddress: `${ORG}@acme.example`,
+        receivedAt: new Date(Date.parse(now) + 5_000),
+      },
+    });
+    const prepared = await prepareOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_reply_to' },
+      { communicationEventId: 'evt_out' },
+    );
+    expect(prepared.toAddress).toBe('pat@example.com');
+  });
+
+  it('uses a valid Reply-To and threads against the latest inbound message', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_in_rt',
+      providerMessageId: 'msg_in_rt',
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_out_rt',
+      providerMessageId: 'msg_out_rt',
+    });
+    await db.prisma.communicationEvent.update({
+      where: { id: 'evt_out_rt' },
+      data: {
+        fromAddress: `${ORG}@acme.example`,
+        receivedAt: new Date(Date.parse(now) + 5_000),
+      },
+    });
+    const sendRaw = vi.fn().mockResolvedValue({
+      status: 200,
+      id: 'gmail_reply_rt',
+      threadId: 'thread_ei_compose',
+    });
+    const getMessage = vi.fn(async ({ messageId }: { messageId: string }) => {
+      expect(messageId).toBe('msg_in_rt');
+      return {
+        ...sourceMessage(),
+        id: 'msg_in_rt',
+        payload: {
+          ...sourceMessage().payload,
+          headers: [
+            ...(sourceMessage().payload?.headers ?? []),
+            { name: 'Reply-To', value: 'Desk <desk@example.com>' },
+          ],
+        },
+      };
+    });
+    await sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_reply_to_hdr' },
+      {
+        communicationEventId: 'evt_out_rt',
+        body: 'Saturday works.',
+        idempotencyKey: 'ei-reply-rt-1',
+      },
+      { getAccessToken: async () => 'token', getMessage, sendRaw },
+    );
+    const raw = Buffer.from(
+      sendRaw.mock.calls[0][0].raw.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64',
+    ).toString('utf8');
+    expect(raw).toContain('To: desk@example.com');
+    expect(raw).not.toContain(`To: ${ORG}@acme.example`);
   });
 
   it('requires Idempotency-Key for reply send', async () => {

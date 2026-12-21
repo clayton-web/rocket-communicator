@@ -180,6 +180,7 @@ export {
 } from './repositories/email-attention-repository.js';
 export {
   getEmailIntelligenceSendByIdempotencyKey,
+  findUnresolvedEmailIntelligenceSend,
   createEmailIntelligenceSend,
   settleEmailIntelligenceSend,
 } from './repositories/email-intelligence-send-repository.js';

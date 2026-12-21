@@ -49,6 +49,7 @@ fun GmailIntakeScreen(
     onKeep: () -> Unit = {},
     onLater: () -> Unit = {},
     onDismiss: () -> Unit = {},
+    onCorrect: (String, String) -> Unit = { _, _ -> },
     onOpenAttachment: (String) -> Unit = {},
     onSuggestedReplyChange: (String) -> Unit = {},
     onInstructionChange: (String) -> Unit = {},
@@ -124,6 +125,7 @@ fun GmailIntakeScreen(
                     onKeep = onKeep,
                     onLater = onLater,
                     onDismiss = onDismiss,
+                    onCorrect = onCorrect,
                     onOpenAttachment = onOpenAttachment,
                     onSuggestedReplyChange = onSuggestedReplyChange,
                     onInstructionChange = onInstructionChange,
@@ -156,6 +158,7 @@ private fun ColumnScope.ReadyIntakeContent(
     onKeep: () -> Unit,
     onLater: () -> Unit,
     onDismiss: () -> Unit,
+    onCorrect: (String, String) -> Unit,
     onOpenAttachment: (String) -> Unit,
     onSuggestedReplyChange: (String) -> Unit,
     onInstructionChange: (String) -> Unit,
@@ -205,6 +208,38 @@ private fun ColumnScope.ReadyIntakeContent(
             ) {
                 Text(text = stringResource(R.string.gmail_ei_dismiss))
             }
+            val selected = state.items.firstOrNull { it.id == state.selectedId }
+            AicaaTextButton(
+                onClick = {
+                    val next =
+                        when (selected?.category) {
+                            "clients" -> "tenants"
+                            "tenants" -> "vendors"
+                            "vendors" -> "office_industry"
+                            else -> "clients"
+                        }
+                    onCorrect(next, selected?.attentionLevel ?: "relevant")
+                },
+                enabled = state.canDecide,
+                modifier = Modifier.fillMaxWidth().testTag("gmail_ei_correct_category")
+            ) {
+                Text(text = stringResource(R.string.gmail_ei_correct_category))
+            }
+            AicaaTextButton(
+                onClick = {
+                    val next =
+                        when (selected?.attentionLevel) {
+                            "urgent" -> "relevant"
+                            "relevant" -> "other"
+                            else -> "urgent"
+                        }
+                    onCorrect(selected?.category ?: "office_industry", next)
+                },
+                enabled = state.canDecide,
+                modifier = Modifier.fillMaxWidth().testTag("gmail_ei_correct_level")
+            ) {
+                Text(text = stringResource(R.string.gmail_ei_correct_level))
+            }
             Text(
                 text = stringResource(R.string.gmail_ei_suggested_reply),
                 color = AicaaColors.ink,
@@ -212,6 +247,7 @@ private fun ColumnScope.ReadyIntakeContent(
             )
             AicaaTextButton(
                 onClick = onSuggestReply,
+                enabled = !state.drafting,
                 modifier = Modifier.fillMaxWidth().testTag("gmail_ei_suggest_reply")
             ) {
                 Text(text = stringResource(R.string.gmail_ei_suggest_reply))
@@ -242,6 +278,7 @@ private fun ColumnScope.ReadyIntakeContent(
             )
             AicaaTextButton(
                 onClick = onRegenerateReply,
+                enabled = !state.drafting,
                 modifier = Modifier.fillMaxWidth().testTag("gmail_ei_regenerate_reply")
             ) {
                 Text(text = stringResource(R.string.gmail_ei_regenerate_reply))

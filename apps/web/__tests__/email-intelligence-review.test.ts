@@ -26,6 +26,7 @@ import { getAuthenticatedOwner } from '@/lib/auth/require-owner';
 import { GET as listGmailIntake } from '@/app/api/v1/gmail/intake/route';
 import { GET as listEiReview } from '@/app/api/v1/gmail/intelligence/review/route';
 import { POST as createEiDecision } from '@/app/api/v1/gmail/intelligence/decisions/route';
+import { POST as correctClassification } from '@/app/api/v1/gmail/intelligence/corrections/route';
 import { GET as listEiHistory } from '@/app/api/v1/gmail/intelligence/review/[eventId]/history/route';
 import { GET as listEiAttachments } from '@/app/api/v1/gmail/intelligence/review/[eventId]/attachments/route';
 import { GET as streamEiAttachment } from '@/app/api/v1/gmail/intelligence/review/[eventId]/attachments/[attachmentId]/route';
@@ -544,6 +545,42 @@ describe('Email Intelligence review surfaces', () => {
     expect(body.items.map((item) => item.id).sort()).toEqual(['evt_later_old', 'evt_open_old']);
   });
 
+  it('keeps outstanding and Later items visible after the excerpt purge', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_purged_open',
+      providerMessageId: 'msg_purged_open',
+      extras: { providerThreadId: 'thread_purged_open', subject: 'Still outstanding' },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_purged_later',
+      providerMessageId: 'msg_purged_later',
+      extras: { providerThreadId: 'thread_purged_later', subject: 'Still deferred' },
+    });
+    await db.prisma.emailAttention.update({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_purged_later',
+        },
+      },
+      data: { state: 'later', laterUntil: new Date(Date.now() - 1_000) },
+    });
+    await purgeTemporaryCommunicationExcerpt(db.prisma, ORG, 'evt_purged_open', now);
+    await purgeTemporaryCommunicationExcerpt(db.prisma, ORG, 'evt_purged_later', now);
+    const listed = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect(listed.status).toBe(200);
+    const ids = ((await listed.json()) as { items: Array<{ id: string }> }).items.map(
+      (item) => item.id,
+    );
+    expect(ids.sort()).toEqual(['evt_purged_later', 'evt_purged_open']);
+  });
+
   it('records Keep with a minimized audit note and no subject or snippet', async () => {
     await seedEvent({
       organizationId: ORG,
@@ -564,8 +601,73 @@ describe('Email Intelligence review surfaces', () => {
     });
     expect(audits).toHaveLength(1);
     expect(audits[0]?.note).toContain('ei_attention');
+    expect(audits[0]?.note).toContain('"previousState":"open"');
     expect(audits[0]?.note).not.toContain('Lease renewal');
     expect(audits[0]?.note).not.toContain('Please review');
+  });
+
+  it('records Later previous state and laterUntil without message text', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_later_audit',
+      providerMessageId: 'msg_later_audit',
+    });
+    const laterUntil = new Date(Date.now() + 60_000).toISOString();
+    const res = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          communicationEventId: 'evt_later_audit',
+          decision: 'later',
+          laterUntil,
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const audit = await db.prisma.auditEvent.findFirst({
+      where: { organizationId: ORG, action: 'email_intelligence.attention_later' },
+    });
+    expect(audit?.note).toContain('"previousState":"open"');
+    expect(audit?.note).toContain(laterUntil);
+    expect(audit?.note).not.toContain('Lease renewal');
+  });
+
+  it('keeps an Owner category correction across later re-recognition', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_corr_keep',
+      providerMessageId: 'msg_corr_keep',
+    });
+    const corrected = await correctClassification(
+      new Request('http://localhost/api/v1/gmail/intelligence/corrections', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          communicationEventId: 'evt_corr_keep',
+          category: 'clients',
+          attentionLevel: 'urgent',
+        }),
+      }),
+    );
+    expect(corrected.status).toBe(200);
+    await upsertEmailAttentionRecognition(db.prisma, {
+      organizationId: ORG,
+      communicationEventId: 'evt_corr_keep',
+      communicationAccountId: 'acct_ei_review',
+      providerThreadId: 'thread_ei_review',
+      category: 'tenants',
+      attentionLevel: 'relevant',
+      recognizedAt: new Date().toISOString(),
+    });
+    const row = await db.prisma.emailAttention.findFirst({
+      where: { organizationId: ORG, communicationEventId: 'evt_corr_keep' },
+    });
+    expect(row?.category).toBe('clients');
+    expect(row?.attentionLevel).toBe('urgent');
+    expect(row?.state).toBe('open');
   });
 
   it('returns stored thread history and omits purged excerpt bodies', async () => {
