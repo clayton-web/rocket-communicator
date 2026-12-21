@@ -5674,6 +5674,11 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CursorPage"] & {
+                        /** @description True only when ENABLE_EMAIL_INTELLIGENCE_SEND is exactly "true".
+                         *     Review, history, attachments, decisions, and drafts stay available
+                         *     when this is false.
+                         *      */
+                        sendingEnabled?: boolean;
                         items?: components["schemas"]["EmailIntelligenceReviewItem"][];
                     };
                 };

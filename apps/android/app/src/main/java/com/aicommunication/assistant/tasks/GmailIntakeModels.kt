@@ -48,7 +48,9 @@ data class GmailIntakePageWire(
     @Json(name = "items")
     val items: List<GmailIntakeItemWire> = emptyList(),
     @Json(name = "nextCursor")
-    val nextCursor: String? = null
+    val nextCursor: String? = null,
+    @Json(name = "sendingEnabled")
+    val sendingEnabled: Boolean? = null
 )
 
 @JsonClass(generateAdapter = false)

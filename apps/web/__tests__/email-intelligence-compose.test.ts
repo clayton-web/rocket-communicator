@@ -29,7 +29,10 @@ import { POST as sendReply } from '@/app/api/v1/gmail/intelligence/review/[event
 import { POST as prepareForward } from '@/app/api/v1/gmail/intelligence/review/[eventId]/forward/prepare/route';
 import { POST as sendForward } from '@/app/api/v1/gmail/intelligence/review/[eventId]/forward/route';
 import { POST as correctClassification } from '@/app/api/v1/gmail/intelligence/corrections/route';
-import { ENABLE_EMAIL_INTELLIGENCE_ENV } from '@/lib/gmail/email-intelligence-config';
+import {
+  ENABLE_EMAIL_INTELLIGENCE_ENV,
+  ENABLE_EMAIL_INTELLIGENCE_SEND_ENV,
+} from '@/lib/gmail/email-intelligence-config';
 import {
   prepareOwnerEmailIntelligenceForward,
   prepareOwnerEmailIntelligenceReply,
@@ -191,6 +194,7 @@ function sourceMessage(): GmailMessage {
 
 describe('Email Intelligence replies, forwards, and audit', () => {
   const originalEi = process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+  const originalSend = process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV];
   const originalAccounting = process.env.EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT;
 
   beforeAll(async () => {
@@ -202,6 +206,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
   afterAll(async () => {
     if (originalEi === undefined) delete process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
     else process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = originalEi;
+    if (originalSend === undefined) delete process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV];
+    else process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV] = originalSend;
     if (originalAccounting === undefined)
       delete process.env.EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT;
     else process.env.EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT = originalAccounting;
@@ -210,6 +216,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
 
   beforeEach(async () => {
     process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV] = 'true';
     installDbTestRuntime(db.prisma);
     setCoreIndexForTests(dbIndex);
     vi.mocked(getAuthenticatedOwner).mockReset();
@@ -1064,4 +1071,165 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     expect(rejected).toHaveLength(1);
     expect(sendRaw).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['recipient changed', 'pat@example.com', 'pat@example.com', 'conflict'],
+    ['invalid recipient', 'not-an-email', 'pat@example.com', 'validation'],
+    ['owner address', `${ORG}@acme.example`, 'pat@example.com', 'validation'],
+  ] as const)(
+    'does not leave a pending reply when %s, then a valid retry sends once',
+    async (_label, toAddress, preparedToAddress, code) => {
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_compose',
+        eventId: `evt_c1_${code}`,
+        providerMessageId: 'msg_compose',
+      });
+      const replyToMessage =
+        _label === 'recipient changed'
+          ? {
+              ...sourceMessage(),
+              payload: {
+                ...sourceMessage().payload,
+                headers: [
+                  ...(sourceMessage().payload?.headers ?? []),
+                  { name: 'Reply-To', value: 'Desk <desk@example.com>' },
+                ],
+              },
+            }
+          : sourceMessage();
+      const sendRaw = vi
+        .fn()
+        .mockResolvedValue({ status: 200, id: 'gmail_c1', threadId: 'thread_ei_compose' });
+      await expect(
+        sendOwnerEmailIntelligenceReply(
+          { owner, db: db.prisma, now, requestId: `req_c1_${code}` },
+          replySend({
+            communicationEventId: `evt_c1_${code}`,
+            body: 'Hello',
+            toAddress,
+            preparedToAddress,
+            idempotencyKey: `ei-c1-${code}`,
+          }),
+          { ...gmailReadDeps(replyToMessage), sendRaw },
+        ),
+      ).rejects.toMatchObject({ code });
+      expect(
+        await db.prisma.emailIntelligenceSend.count({
+          where: { organizationId: ORG, status: 'pending' },
+        }),
+      ).toBe(0);
+      expect(sendRaw).not.toHaveBeenCalled();
+      const retried = await sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: `req_c1_ok_${code}` },
+        replySend({
+          communicationEventId: `evt_c1_${code}`,
+          body: 'Hello',
+          toAddress: _label === 'recipient changed' ? 'desk@example.com' : 'pat@example.com',
+          preparedToAddress:
+            _label === 'recipient changed' ? 'desk@example.com' : 'pat@example.com',
+          idempotencyKey: `ei-c1-ok-${code}`,
+        }),
+        { ...gmailReadDeps(replyToMessage), sendRaw },
+      );
+      expect(retried.status).toBe('accepted');
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not leave a pending reply when the source message cannot be read', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_c1_source',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi
+      .fn()
+      .mockResolvedValue({ status: 200, id: 'gmail_c1_source', threadId: 'thread_ei_compose' });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_c1_source' },
+        replySend({
+          communicationEventId: 'evt_c1_source',
+          body: 'Hello',
+          idempotencyKey: 'ei-c1-source',
+        }),
+        {
+          getAccessToken: async () => 'token',
+          getMessage: async () => {
+            throw new Error('gmail read failed');
+          },
+          sendRaw,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'validation' });
+    expect(
+      await db.prisma.emailIntelligenceSend.count({
+        where: { organizationId: ORG, status: 'pending' },
+      }),
+    ).toBe(0);
+    const retried = await sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_c1_source_ok' },
+      replySend({
+        communicationEventId: 'evt_c1_source',
+        body: 'Hello',
+        idempotencyKey: 'ei-c1-source-ok',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    expect(retried.status).toBe('accepted');
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, 'false', 'TRUE', '1'] as const)(
+    'refuses both send routes when ENABLE_EMAIL_INTELLIGENCE_SEND is %s',
+    async (value) => {
+      if (value === undefined) delete process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV];
+      else process.env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV] = value;
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_compose',
+        eventId: 'evt_send_off',
+        providerMessageId: 'msg_compose',
+      });
+      const prepared = await prepareOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_send_off_prep' },
+        { communicationEventId: 'evt_send_off' },
+        gmailReadDeps(),
+      );
+      expect(prepared.suggestedBody.length).toBeGreaterThan(0);
+      const listed = await listEiReview(
+        new Request('http://localhost/api/v1/gmail/intelligence/review'),
+      );
+      expect(listed.status).toBe(200);
+      expect(((await listed.json()) as { sendingEnabled: boolean }).sendingEnabled).toBe(false);
+      const reply = await sendReply(
+        new Request('http://localhost/api/v1/gmail/intelligence/review/evt_send_off/reply', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': 'ei-send-off-reply', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            body: 'Hello',
+            toAddress: 'pat@example.com',
+            preparedToAddress: 'pat@example.com',
+          }),
+        }),
+        { params: Promise.resolve({ eventId: 'evt_send_off' }) },
+      );
+      const forward = await sendForward(
+        new Request('http://localhost/api/v1/gmail/intelligence/review/evt_send_off/forward', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': 'ei-send-off-forward', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: 'books@example.com',
+            ownerIntro: 'Please file this.',
+          }),
+        }),
+        { params: Promise.resolve({ eventId: 'evt_send_off' }) },
+      );
+      expect(reply.status).toBe(403);
+      expect(forward.status).toBe(403);
+      expect(await db.prisma.emailIntelligenceSend.count()).toBe(0);
+    },
+  );
 });

@@ -26,6 +26,7 @@ import java.io.Serializable
  *
  * @param items 
  * @param nextCursor Opaque cursor for the next page, or null when exhausted. For task lists, encodes composite order `updatedAt` DESC, `id` DESC. 
+ * @param sendingEnabled True only when ENABLE_EMAIL_INTELLIGENCE_SEND is exactly \"true\". Review, history, attachments, decisions, and drafts stay available when this is false. 
  */
 
 
@@ -36,7 +37,11 @@ data class ListEmailIntelligenceReview200Response (
 
     /* Opaque cursor for the next page, or null when exhausted. For task lists, encodes composite order `updatedAt` DESC, `id` DESC.  */
     @Json(name = "nextCursor")
-    val nextCursor: kotlin.String? = null
+    val nextCursor: kotlin.String? = null,
+
+    /* True only when ENABLE_EMAIL_INTELLIGENCE_SEND is exactly \"true\". Review, history, attachments, decisions, and drafts stay available when this is false.  */
+    @Json(name = "sendingEnabled")
+    val sendingEnabled: kotlin.Boolean? = null
 
 ) : Serializable {
     companion object {

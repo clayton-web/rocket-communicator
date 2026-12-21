@@ -4,7 +4,9 @@ import { asProcessEnv } from './helpers/process-env';
 import {
   EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV,
   ENABLE_EMAIL_INTELLIGENCE_ENV,
+  ENABLE_EMAIL_INTELLIGENCE_SEND_ENV,
   isEmailIntelligenceEnabled,
+  isEmailIntelligenceSendEnabled,
   resolveGmailPersistPolicy,
   resolveEmailIntelligenceAccountingRecipient,
 } from '@/lib/gmail/email-intelligence-config';
@@ -44,6 +46,33 @@ describe('ENABLE_EMAIL_INTELLIGENCE is opt-in by exact string', () => {
         }),
       ),
     ).toEqual({ additionalLabelIds: ['Label_craigslist', 'Label_realtyninja'] });
+  });
+
+  it.each([undefined, 'false', 'TRUE', '1', ' true'] as const)(
+    'leaves EI sending disabled unless the send flag is exactly true (%s)',
+    (value) => {
+      const env = asProcessEnv({
+        [ENABLE_EMAIL_INTELLIGENCE_ENV]: 'true',
+        ...(value === undefined ? {} : { [ENABLE_EMAIL_INTELLIGENCE_SEND_ENV]: value }),
+      });
+      expect(isEmailIntelligenceSendEnabled(env)).toBe(false);
+    },
+  );
+
+  it('enables EI sending only when both flags are exactly true', () => {
+    expect(
+      isEmailIntelligenceSendEnabled(
+        asProcessEnv({
+          [ENABLE_EMAIL_INTELLIGENCE_ENV]: 'true',
+          [ENABLE_EMAIL_INTELLIGENCE_SEND_ENV]: 'true',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isEmailIntelligenceSendEnabled(
+        asProcessEnv({ [ENABLE_EMAIL_INTELLIGENCE_SEND_ENV]: 'true' }),
+      ),
+    ).toBe(false);
   });
 
   it('surfaces a configured accounting recipient only when EI is on', () => {

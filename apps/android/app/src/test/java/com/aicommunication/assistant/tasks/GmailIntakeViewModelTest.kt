@@ -213,6 +213,24 @@ class GmailIntakeViewModelTest {
             "Send status is unknown. Check Gmail Sent before trying again.",
             ready.errorMessage
         )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody(
+                    """
+                    {"error":{"code":"DOMAIN_CONFLICT","message":"The reply recipient changed. Review the recipient again before sending.","requestId":"r"}}
+                    """.trimIndent()
+                )
+        )
+        vm.sendSuggestedReply()
+        vm.awaitSettled()
+        ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals(null, ready.sendMessage)
+        assertEquals(
+            "The reply recipient changed. Review the recipient again before sending.",
+            ready.errorMessage
+        )
     }
 
     @Test

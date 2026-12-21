@@ -208,6 +208,7 @@
     <string name="gmail_ei_reply_error">Could not send that reply. Try again.</string>
     <string name="gmail_ei_reply_failed">The reply was not sent.</string>
     <string name="gmail_ei_send_pending">Send status is unknown. Check Gmail Sent before trying again.</string>
+    <string name="gmail_ei_sending_off">Sending is turned off. You can still review and prepare a reply.</string>
     <string name="gmail_ei_forward_recipient">Forward recipient</string>
     <string name="gmail_ei_forward_intro">Forward note</string>
     <string name="gmail_ei_prepare_forward">Review forward</string>

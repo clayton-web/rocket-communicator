@@ -20,7 +20,10 @@ import {
   loadOwnerGmailAccessToken,
   type OwnerEmailIntelligenceContext,
 } from './email-intelligence-review-service';
-import { resolveEmailIntelligenceAccountingRecipient } from './email-intelligence-config';
+import {
+  isEmailIntelligenceSendEnabled,
+  resolveEmailIntelligenceAccountingRecipient,
+} from './email-intelligence-config';
 import { getAttachment, getMessage } from './gmail-api-client';
 import { getGmailAccessToken } from './access-token';
 import { createGmailTransport, type GmailRawSender } from './transport/gmail-transport';
@@ -489,6 +492,36 @@ async function recordSendAudit(
   });
 }
 
+async function prepareReplySubmission(
+  ctx: OwnerEmailIntelligenceContext,
+  input: { communicationEventId: string; toAddress: string; preparedToAddress: string },
+  deps?: EmailIntelligenceComposeDeps,
+): Promise<{ recipient: string; source: Awaited<ReturnType<typeof getMessage>> }> {
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  await requireSendCapability(ctx);
+  const inbound = await latestInboundEvent(ctx, event);
+  const accessToken = await resolveAccessToken(ctx, deps);
+  let source: Awaited<ReturnType<typeof getMessage>>;
+  try {
+    source = await (deps?.getMessage ?? getMessage)({
+      accessToken,
+      messageId: inbound.providerMessageId,
+    });
+  } catch (error) {
+    if (error instanceof GmailRequestError) {
+      throw error;
+    }
+    throw new GmailRequestError('validation', 'The source message could not be read.');
+  }
+  const recipient = await approvedReplyRecipient(
+    ctx,
+    event,
+    { toAddress: input.toAddress, preparedToAddress: input.preparedToAddress },
+    headerAddress(source, 'Reply-To'),
+  );
+  return { recipient, source };
+}
+
 export async function sendOwnerEmailIntelligenceReply(
   ctx: OwnerEmailIntelligenceContext,
   input: {
@@ -506,43 +539,36 @@ export async function sendOwnerEmailIntelligenceReply(
   providerMessageId: string | null;
   providerThreadId: string | null;
 }> {
+  if (!isEmailIntelligenceSendEnabled()) {
+    throw new GmailRequestError('configuration_error', 'Email sending is turned off.');
+  }
   const body = sanitizeEmailIntelligenceOwnerText(input.body, MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH);
   if (!body) {
     throw new GmailRequestError('validation', 'Reply body is required.');
   }
+  const prepared = await prepareReplySubmission(ctx, input, deps);
   return executeOwnerSend(
     ctx,
     {
       communicationEventId: input.communicationEventId,
       kind: 'reply',
       idempotencyKey: input.idempotencyKey,
-      fingerprintSource: `reply:${input.toAddress.trim().toLowerCase()}:${body}`,
+      fingerprintSource: `reply:${prepared.recipient}:${body}`,
       suggested: input.suggestedBody ?? '',
       finalText: body,
     },
     deps,
-    async ({ event, fromEmail, accessToken }) => {
-      const inbound = await latestInboundEvent(ctx, event);
-      const source = await (deps?.getMessage ?? getMessage)({
-        accessToken,
-        messageId: inbound.providerMessageId,
-      });
+    async ({ fromEmail, accessToken, markSubmitted }) => {
       const built = buildGmailReply({
         from: { email: fromEmail },
-        to: {
-          email: await approvedReplyRecipient(
-            ctx,
-            event,
-            { toAddress: input.toAddress, preparedToAddress: input.preparedToAddress },
-            headerAddress(source, 'Reply-To'),
-          ),
-        },
+        to: { email: prepared.recipient },
         textBody: body,
-        source,
+        source: prepared.source,
       });
       if (!built.ok) {
         return { ok: false as const, failureCode: built.failure.code, ambiguous: false };
       }
+      markSubmitted();
       const transport = createGmailTransport({ sendRaw: deps?.sendRaw });
       const sent = await transport.send({
         accessToken,
@@ -583,6 +609,9 @@ export async function sendOwnerEmailIntelligenceForward(
   providerMessageId: string | null;
   providerThreadId: string | null;
 }> {
+  if (!isEmailIntelligenceSendEnabled()) {
+    throw new GmailRequestError('configuration_error', 'Email sending is turned off.');
+  }
   let recipientEmail: string;
   try {
     recipientEmail = assertValidAddressSpec(input.recipientEmail, 'recipient');
@@ -604,7 +633,7 @@ export async function sendOwnerEmailIntelligenceForward(
       finalText: ownerIntro,
     },
     deps,
-    async ({ event, fromEmail, accessToken, accountId }) => {
+    async ({ event, fromEmail, accessToken, accountId, markSubmitted }) => {
       const built = await buildOwnerGmailForward(
         {
           from: { email: fromEmail },
@@ -625,6 +654,7 @@ export async function sendOwnerEmailIntelligenceForward(
       if (!built.ok) {
         return { ok: false as const, failureCode: built.failure.code, ambiguous: false };
       }
+      markSubmitted();
       const transport = createGmailTransport({ sendRaw: deps?.sendRaw });
       const sent = await transport.send({
         accessToken,
@@ -663,6 +693,7 @@ async function executeOwnerSend(
     fromEmail: string;
     accessToken: string;
     accountId: string;
+    markSubmitted: () => void;
   }) => Promise<
     | { ok: true; providerMessageId: string; providerThreadId: string | null }
     | { ok: false; failureCode: string; ambiguous: boolean }
@@ -737,12 +768,40 @@ async function executeOwnerSend(
   const created = claim.send;
 
   const accessToken = await resolveAccessToken(ctx, deps);
-  const result = await send({
-    event,
-    fromEmail: ready.fromEmail,
-    accessToken,
-    accountId: ready.accountId,
-  });
+  let submitted = false;
+  let result: Awaited<ReturnType<typeof send>>;
+  try {
+    result = await send({
+      event,
+      fromEmail: ready.fromEmail,
+      accessToken,
+      accountId: ready.accountId,
+      markSubmitted: () => {
+        submitted = true;
+      },
+    });
+  } catch (error) {
+    if (!submitted) {
+      await runtime.settleEmailIntelligenceSend(ctx.db, {
+        organizationId: ctx.owner.organizationId,
+        id: created.id,
+        status: 'failed',
+        failureCode: 'pre_send',
+        updatedAt: ctx.now,
+      });
+      await recordSendAudit(ctx, {
+        eventId: event.id,
+        accountId: event.accountId,
+        threadId: event.providerThreadId,
+        sendKind: input.kind,
+        status: 'failed',
+        sendId: created.id,
+        failureCode: 'pre_send',
+        outcome: 'failed',
+      });
+    }
+    throw error;
+  }
 
   if (result.ok) {
     const settled = await runtime.settleEmailIntelligenceSend(ctx.db, {

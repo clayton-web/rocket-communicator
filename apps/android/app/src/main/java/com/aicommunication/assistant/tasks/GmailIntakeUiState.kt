@@ -22,6 +22,7 @@ sealed class GmailIntakeUiState {
         val errorMessage: String? = null,
         val connectivityIssue: Boolean = false,
         val emailIntelligenceEnabled: Boolean = false,
+        val sendingEnabled: Boolean = true,
         val history: List<EmailIntelligenceHistoryMessageWire> = emptyList(),
         val attachments: List<EmailIntelligenceAttachmentItemWire> = emptyList(),
         val attachmentPreview: String? = null,
@@ -75,6 +76,7 @@ sealed class GmailIntakeUiState {
         val canSendReply: Boolean
             get() =
                 emailIntelligenceEnabled &&
+                    sendingEnabled &&
                     selectedId != null &&
                     suggestedReply.isNotBlank() &&
                     replyRecipient.isNotBlank() &&
@@ -95,6 +97,7 @@ sealed class GmailIntakeUiState {
         val canSendForward: Boolean
             get() =
                 canPrepareForward &&
+                    sendingEnabled &&
                     forwardPreview != null &&
                     forwardRecipient.isNotBlank()
     }

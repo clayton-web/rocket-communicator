@@ -75,6 +75,7 @@ class GmailIntakeViewModel(
                             errorMessage = null,
                             connectivityIssue = false,
                             emailIntelligenceEnabled = result.emailIntelligenceEnabled,
+                            sendingEnabled = result.sendingEnabled,
                             history = emptyList(),
                             attachments = emptyList(),
                             attachmentPreview = null
@@ -307,14 +308,24 @@ class GmailIntakeViewModel(
                 }
                 else -> {
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
-                    applySendOutcome(
-                        ready = ready,
-                        eventId = selectedId,
-                        kind = "reply",
-                        fingerprint = "${current.replyRecipient}\n${current.suggestedReply}",
-                        definiteFailure = isDefiniteSendFailure(result),
-                        failedMessage = string(R.string.gmail_ei_reply_failed)
-                    )
+                    val fingerprint = "${current.replyRecipient}\n${current.suggestedReply}"
+                    if (isRecipientReviewFailure(result)) {
+                        clearSendAttemptKey(selectedId, "reply", fingerprint)
+                        _uiState.value =
+                            ready.copy(
+                                sending = false,
+                                errorMessage = (result as OwnerApiResult.HttpError).message
+                            )
+                    } else {
+                        applySendOutcome(
+                            ready = ready,
+                            eventId = selectedId,
+                            kind = "reply",
+                            fingerprint = fingerprint,
+                            definiteFailure = isDefiniteSendFailure(result),
+                            failedMessage = string(R.string.gmail_ei_reply_failed)
+                        )
+                    }
                 }
             }
         }
@@ -619,7 +630,8 @@ class GmailIntakeViewModel(
                         excludeSuccessMessage = current.excludeSuccessMessage,
                         refreshing = false,
                         errorMessage = null,
-                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled,
+                        sendingEnabled = result.sendingEnabled
                     )
             }
             ReviewPage.Unauthorized -> onSessionInvalidated()
@@ -649,7 +661,8 @@ class GmailIntakeViewModel(
                         excluding = false,
                         refreshing = false,
                         errorMessage = null,
-                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled,
+                        sendingEnabled = result.sendingEnabled
                     )
             }
             ReviewPage.Unauthorized -> onSessionInvalidated()
@@ -746,7 +759,8 @@ class GmailIntakeViewModel(
                     return ReviewPage.Ready(
                         items = ei.value.items,
                         nextCursor = ei.value.nextCursor,
-                        emailIntelligenceEnabled = true
+                        emailIntelligenceEnabled = true,
+                        sendingEnabled = ei.value.sendingEnabled != false
                     )
                 OwnerApiResult.Unauthorized -> return ReviewPage.Unauthorized
                 OwnerApiResult.Connectivity -> {
@@ -788,7 +802,8 @@ class GmailIntakeViewModel(
                     GmailIntakeUiState.Ready(
                         items = result.items,
                         nextCursor = result.nextCursor,
-                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled,
+                        sendingEnabled = result.sendingEnabled
                     )
             ReviewPage.Unauthorized -> {
                 _uiState.value =
@@ -920,6 +935,11 @@ class GmailIntakeViewModel(
             result.httpStatus in 400..499 &&
             result.httpStatus != 409
 
+    private fun isRecipientReviewFailure(result: OwnerApiResult<*>): Boolean =
+        result is OwnerApiResult.HttpError &&
+            result.httpStatus == 409 &&
+            result.message.contains("recipient changed", ignoreCase = true)
+
     private fun applySendOutcome(
         ready: GmailIntakeUiState.Ready,
         eventId: String,
@@ -983,7 +1003,8 @@ private sealed class ReviewPage {
     data class Ready(
         val items: List<GmailIntakeItemWire>,
         val nextCursor: String?,
-        val emailIntelligenceEnabled: Boolean
+        val emailIntelligenceEnabled: Boolean,
+        val sendingEnabled: Boolean = true
     ) : ReviewPage()
 
     data object Unauthorized : ReviewPage()

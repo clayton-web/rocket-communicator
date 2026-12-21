@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { runOwnerGmailRoute } from '@/lib/gmail/route-context';
 import { sendOwnerEmailIntelligenceReply } from '@/lib/gmail/email-intelligence-compose-service';
 import {
+  emailIntelligenceSendDisabledResponse,
   emailIntelligenceUnavailableResponse,
   isEmailIntelligenceEnabled,
+  isEmailIntelligenceSendEnabled,
 } from '@/lib/gmail/email-intelligence-config';
 import { GmailRequestError } from '@/lib/gmail/errors';
 import { parseIdempotencyKey } from '@/lib/http/request';
@@ -20,6 +22,9 @@ const NO_STORE = { 'Cache-Control': 'no-store' } as const;
 export async function POST(request: Request, context: { params: Promise<{ eventId: string }> }) {
   if (!isEmailIntelligenceEnabled()) {
     return emailIntelligenceUnavailableResponse();
+  }
+  if (!isEmailIntelligenceSendEnabled()) {
+    return emailIntelligenceSendDisabledResponse();
   }
   const idempotency = parseIdempotencyKey(request);
   if (!idempotency.ok) {

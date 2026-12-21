@@ -16,12 +16,27 @@ import { jsonErrorResponse } from '@/lib/auth/http';
  */
 
 export const ENABLE_EMAIL_INTELLIGENCE_ENV = 'ENABLE_EMAIL_INTELLIGENCE' as const;
+export const ENABLE_EMAIL_INTELLIGENCE_SEND_ENV = 'ENABLE_EMAIL_INTELLIGENCE_SEND' as const;
 export const EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV = 'EMAIL_INTELLIGENCE_LABEL_ALLOWLIST' as const;
 export const EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT_ENV =
   'EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT' as const;
 
 export function isEmailIntelligenceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[ENABLE_EMAIL_INTELLIGENCE_ENV] === 'true';
+}
+
+/**
+ * Live EI reply and forward sends. Independent of review, history, attachments,
+ * attention decisions, and draft preparation. Exact string `"true"` only.
+ */
+export function isEmailIntelligenceSendEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isEmailIntelligenceEnabled(env) && env[ENABLE_EMAIL_INTELLIGENCE_SEND_ENV] === 'true';
+}
+
+export function emailIntelligenceSendDisabledResponse() {
+  const response = jsonErrorResponse('FORBIDDEN', 'Email sending is turned off.', 403);
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }
 
 /**

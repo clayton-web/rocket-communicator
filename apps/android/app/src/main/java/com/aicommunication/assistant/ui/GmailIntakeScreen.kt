@@ -294,6 +294,13 @@ private fun ColumnScope.ReadyIntakeContent(
             ) {
                 Text(text = stringResource(R.string.gmail_ei_regenerate_reply))
             }
+            if (!state.sendingEnabled) {
+                Text(
+                    text = stringResource(R.string.gmail_ei_sending_off),
+                    color = AicaaColors.muted,
+                    modifier = Modifier.testTag("gmail_ei_sending_off")
+                )
+            }
             AicaaFilledButton(
                 onClick = onSendReply,
                 enabled = state.canSendReply,
