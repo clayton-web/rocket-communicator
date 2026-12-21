@@ -41,6 +41,7 @@ export {
   prepareFailedHandoffRetry,
   resolveHandoffIdempotency,
   inspectGmailOAuthState,
+  listActiveRecipients,
   listActiveRecipientsPage,
   listEligibleGmailAccountsForPoll,
   listGmailSyncRuns,

@@ -66,6 +66,7 @@ export type TracedRuntimeModule = {
   createRecipient: typeof TracedRuntimeBindings.createRecipient;
   updateRecipient: typeof TracedRuntimeBindings.updateRecipient;
   deactivateRecipient: typeof TracedRuntimeBindings.deactivateRecipient;
+  listActiveRecipients: typeof TracedRuntimeBindings.listActiveRecipients;
   listActiveRecipientsPage: typeof TracedRuntimeBindings.listActiveRecipientsPage;
   createAuditEvent: typeof TracedRuntimeBindings.createAuditEvent;
   beginInitialHandoff: typeof TracedRuntimeBindings.beginInitialHandoff;
@@ -209,6 +210,7 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     createRecipient: tracedRuntime.createRecipient,
     updateRecipient: tracedRuntime.updateRecipient,
     deactivateRecipient: tracedRuntime.deactivateRecipient,
+    listActiveRecipients: tracedRuntime.listActiveRecipients,
     listActiveRecipientsPage: tracedRuntime.listActiveRecipientsPage,
     createAuditEvent: tracedRuntime.createAuditEvent,
     beginInitialHandoff: tracedRuntime.beginInitialHandoff,

@@ -13,6 +13,7 @@ const REQUIRED_EXPORTS = [
   'createRecipient',
   'updateRecipient',
   'deactivateRecipient',
+  'listActiveRecipients',
   'listActiveRecipientsPage',
   'createAuditEvent',
   'persistOwnerTaskMutation',

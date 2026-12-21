@@ -7,11 +7,13 @@ import {
   asCommunicationEventId,
   asOrganizationId,
   asOwnerId,
+  asRecipientId,
   ownerActor,
   type ParsedGmailMessageFixture,
 } from '@aicaa/domain';
 import {
   createOrUpdatePendingCommunicationAccount,
+  createRecipient,
   persistConnectedCommunicationAccount,
   purgeTemporaryCommunicationExcerpt,
   upsertCommunicationEvent,
@@ -144,6 +146,16 @@ describe('Email Intelligence review surfaces', () => {
     db = await createTestDatabase();
     await seedAccount(ORG, 'acct_ei_review');
     await seedAccount(OTHER_ORG, 'acct_ei_review_other');
+    await createRecipient(db.prisma, {
+      organizationId: ORG,
+      recipient: {
+        id: asRecipientId('rcp_ei_review'),
+        displayName: 'Pat Client',
+        email: 'pat@example.com',
+        relationshipLabel: 'tenant',
+        active: true,
+      },
+    });
   });
 
   afterAll(async () => {
@@ -313,6 +325,105 @@ describe('Email Intelligence review surfaces', () => {
     );
     expect((await resurfaced.json()).items.map((item: { id: string }) => item.id)).toEqual([
       'evt_dup',
+    ]);
+  });
+
+  it('hides non-professional Other mail from the main review list and keeps the stored record', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_professional',
+      providerMessageId: 'msg_professional',
+      extras: { providerThreadId: 'thread_professional' },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_newsletter',
+      providerMessageId: 'msg_newsletter',
+      extras: {
+        providerThreadId: 'thread_newsletter',
+        fromAddress: 'news@example.net',
+        subject: 'Weekly digest',
+        snippet: 'This week in the neighborhood',
+        labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'],
+      },
+      category: 'office_industry',
+      attentionLevel: 'other',
+    });
+    await db.prisma.emailAttention.update({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_professional',
+        },
+      },
+      data: { attentionLevel: 'other' },
+    });
+
+    const res = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual(['evt_professional']);
+    expect(body.items[0].attentionLevel).toBe('other');
+    const stored = await db.prisma.emailAttention.findUnique({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_newsletter',
+        },
+      },
+    });
+    expect(stored?.attentionLevel).toBe('other');
+    expect(stored?.state).toBe('open');
+  });
+
+  it('resurfaces a Later conversation when a newer thread message arrives before laterUntil', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_later_old',
+      providerMessageId: 'msg_later_old',
+      extras: { providerThreadId: 'thread_later_new' },
+    });
+    await listEiReview(new Request('http://localhost/api/v1/gmail/intelligence/review'));
+    const laterUntil = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const later = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          communicationEventId: 'evt_later_old',
+          decision: 'later',
+          laterUntil,
+        }),
+      }),
+    );
+    expect(later.status).toBe(200);
+    const hidden = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await hidden.json()).items).toHaveLength(0);
+
+    const newer = new Date(Date.now() + 5_000).toISOString();
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_later_new',
+      providerMessageId: 'msg_later_new',
+      extras: {
+        providerThreadId: 'thread_later_new',
+        receivedAt: newer,
+        internalDate: newer,
+      },
+    });
+    const resurfaced = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await resurfaced.json()).items.map((item: { id: string }) => item.id)).toEqual([
+      'evt_later_new',
     ]);
   });
 

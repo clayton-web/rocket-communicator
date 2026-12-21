@@ -3,6 +3,8 @@ import {
   buildEmailAttentionAuditNote,
   isGmailInboxEligible,
   isGmailPersistEligible,
+  normalizeEmailIntelligenceSender,
+  recognizeProfessionalEmail,
   shouldSurfaceEmailAttention,
   type CommunicationEvent,
   type EmailAttentionRecord,
@@ -98,10 +100,27 @@ async function loadAuthorizedEvent(
   return event;
 }
 
+function eventIsProfessionalReview(
+  event: CommunicationEvent,
+  contacts: Array<{ emailNormalized: string; relationshipLabel: string | null }>,
+  excludedSenders: readonly string[],
+): boolean {
+  return recognizeProfessionalEmail({
+    fromAddress: event.fromAddress,
+    subject: event.subject,
+    snippet: event.snippet,
+    labelIds: event.labelIds,
+    contacts,
+    excludedSenders,
+  }).professional;
+}
+
 /**
  * Conversation-first EI review list. Includes Inbox and allow-listed non-Inbox mail that EI
- * persisted. Duplicate prevention uses shown markers; Later resurfaces after laterUntil; a newer
- * stored thread message resurfaces the conversation. Dismiss stays hidden.
+ * persisted. The main list keeps professional communications, including Urgent, Relevant, and
+ * Other. Non-professional Other records stay stored and are omitted from this list. Duplicate
+ * prevention uses shown markers; Later resurfaces after laterUntil or a newer stored thread
+ * message. Dismiss stays hidden.
  */
 export async function listOwnerEmailIntelligenceReview(
   ctx: OwnerEmailIntelligenceContext,
@@ -110,8 +129,18 @@ export async function listOwnerEmailIntelligenceReview(
   const runtime = await loadDbRuntime();
   const limit = Math.min(Math.max(query.limit ?? 25, 1), 100);
   const offset = decodeOffsetCursor(query.cursor);
-  const excluded = new Set(
-    await runtime.listGmailExcludedSenderAddresses(ctx.db, ctx.owner.organizationId),
+  const excludedAddresses = await runtime.listGmailExcludedSenderAddresses(
+    ctx.db,
+    ctx.owner.organizationId,
+  );
+  const excluded = new Set(excludedAddresses);
+  const contacts = (await runtime.listActiveRecipients(ctx.db, ctx.owner.organizationId)).flatMap(
+    (recipient) => {
+      const emailNormalized = normalizeEmailIntelligenceSender(recipient.email);
+      return emailNormalized
+        ? [{ emailNormalized, relationshipLabel: recipient.relationshipLabel ?? null }]
+        : [];
+    },
   );
   const attentionRows = await runtime.listEmailAttentionByOrganization(
     ctx.db,
@@ -145,6 +174,9 @@ export async function listOwnerEmailIntelligenceReview(
     if (!eventIsReviewEligible(event, excluded)) {
       continue;
     }
+    if (!eventIsProfessionalReview(event, contacts, excludedAddresses)) {
+      continue;
+    }
     const excerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
       ctx.db,
       ctx.owner.organizationId,
@@ -165,6 +197,10 @@ export async function listOwnerEmailIntelligenceReview(
       continue;
     }
     const head = threadEvents[threadEvents.length - 1]!;
+    if (!eventIsProfessionalReview(head, contacts, excludedAddresses)) {
+      seenThreads.add(attention.providerThreadId);
+      continue;
+    }
     const headAttention =
       (await runtime.getEmailAttentionByEventId(ctx.db, ctx.owner.organizationId, head.id)) ??
       attention;
