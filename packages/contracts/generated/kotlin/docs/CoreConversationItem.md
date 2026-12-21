@@ -15,6 +15,8 @@
 | **answer** | **kotlin.String** |  |  [optional] |
 | **outcomeKind** | **kotlin.String** |  |  [optional] |
 | **errorClass** | **kotlin.String** |  |  [optional] |
+| **attachments** | [**kotlin.collections.List&lt;CoreAttachment&gt;**](CoreAttachment.md) | Attachments sent with this turn. Omitted when there are none. |  [optional] |
+| **resultAttachments** | [**kotlin.collections.List&lt;CoreAttachment&gt;**](CoreAttachment.md) | Files the shared assistant produced for this turn (edited photos, drafts), also listed in attachments with origin assistant_result. Omitted when there are none. |  [optional] |
 
 
 <a id="Kind"></a>

@@ -57,6 +57,8 @@ const coreIndexRouteTraceFiles = [
   `${dbWorkspaceDependencies}/rocket-core/dist/**/*.js`,
   `${dbWorkspaceDependencies}/s2-action/package.json`,
   `${dbWorkspaceDependencies}/s2-action/dist/**/*.js`,
+  // G1 instruction folders, read at runtime by lib/core/g1/folders.ts.
+  './lib/core/g1/instructions/*.md',
 ];
 /** Narrow AI include for the suggestion process route only (A6.3). */
 const suggestionProcessRouteTraceFiles = [

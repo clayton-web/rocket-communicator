@@ -2,6 +2,8 @@ import { getDb } from '@/lib/db/server';
 import { jsonErrorResponse } from '@/lib/auth/http';
 import { coreErrorResponse, requireCoreOwner, withCoreRouteLog } from '@/lib/core/http';
 import { readConversationPage } from '@/lib/core/turn-service';
+import { isAttachmentsEnabled } from '@/lib/core/attachments/http';
+import { attachmentsByRequest } from '@/lib/core/attachments/service';
 
 const ID = /^[A-Za-z0-9_.:~-]{1,64}$/;
 
@@ -35,7 +37,26 @@ export async function GET(request: Request) {
       if (!page) {
         return jsonErrorResponse('NOT_FOUND', 'Core request was not found.', 404);
       }
-      return Response.json(page);
+      if (!isAttachmentsEnabled()) {
+        return Response.json(page);
+      }
+      // Additive: items with attachments gain an attachments array; others are unchanged.
+      const byRequest = await attachmentsByRequest(
+        db,
+        owner,
+        page.items.map((item) => item.requestId),
+      );
+      return Response.json({
+        ...page,
+        items: page.items.map((item) => {
+          const attachments = byRequest.get(item.requestId);
+          if (!attachments) return item;
+          const results = attachments.filter((a) => a.origin === 'assistant_result');
+          return results.length > 0
+            ? { ...item, attachments, resultAttachments: results }
+            : { ...item, attachments };
+        }),
+      });
     } catch (error) {
       return coreErrorResponse(error);
     }

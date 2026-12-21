@@ -26,6 +26,7 @@ async function coreRuntime() {
 
 import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import {
+  ASK_ANCESTOR_WALK,
   ASK_MODEL,
   askDescription,
   assembleAskPrompt,
@@ -38,6 +39,18 @@ import {
   type ConversationPage,
 } from './ask';
 import {
+  CONVERSATION_V2_ANCESTOR_WALK,
+  CONVERSATION_V2_CONTEXT_TURNS,
+  assembleConversationV2,
+  conversationV2Enabled,
+} from './conversation-v2';
+import {
+  assembleG1AskPrompt,
+  G1_CONTEXT_CANDIDATES,
+  g1AuditNote,
+  isG1UnifiedEnabled,
+} from './g1/assemble';
+import {
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
   insertStep6Prompt,
@@ -48,6 +61,16 @@ import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
+import { isRelayEnabled } from './relay/access';
+import {
+  handleRelayCallback,
+  planRelay,
+  RELAY_ENGINE,
+  startRelayTurn,
+  sweepOrganization,
+  type CallbackResult,
+} from './relay/service';
+import { routeTurn } from './g1/policy';
 import {
   AI_BROWSER_BUDGET,
   buildCoreReport,
@@ -79,6 +102,8 @@ export interface TurnCommand {
   to?: string;
   /** Owner's free-form message. Required for kind ask. */
   message?: string;
+  /** Attachments named by this ask; associated before a relay job is sent so it can list them. */
+  attachmentIds?: readonly string[];
 }
 
 export interface TurnPresentation {
@@ -178,8 +203,15 @@ async function present(
   result: TurnPresentation['result'],
 ): Promise<TurnPresentation> {
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
-  const request = await getCoreRequest(db, organizationId, requestId);
-  const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+  let request = await getCoreRequest(db, organizationId, requestId);
+  let execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+  if (execution?.engine === RELAY_ENGINE && execution.status === 'running') {
+    // Relay jobs without a callback in time are closed when the owner next looks.
+    if ((await sweepOrganization(db, await coreRuntime(), organizationId)) > 0) {
+      request = await getCoreRequest(db, organizationId, requestId);
+      execution = await getCoreExecutionForRequest(db, organizationId, requestId);
+    }
+  }
   const approval =
     request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
       ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
@@ -221,10 +253,48 @@ async function present(
     const askSpend = execution
       ? await (await loadCoreIndex()).summarizeCoreSpend(db, organizationId, execution.id)
       : null;
-    return {
+    const askPresentation = {
       ...base,
       parentRequestId: request.parentId ?? null,
       ...(askSpend ? { spend: askSpend } : {}),
+    };
+    // An ask (or a delegated step6 turn in the same thread) that is waiting for the owner
+    // still carries its pending approval, so clients can show and reject it inline.
+    if (!visibility.waitingForApproval) {
+      return askPresentation;
+    }
+    const askPending = await (
+      await loadCoreIndex()
+    ).findPendingApproval(db, organizationId, requestId);
+    if (!askPending) {
+      return askPresentation;
+    }
+    const askPrepared = await loadPreparedOwnerCopy(db, organizationId, requestId);
+    return {
+      ...askPresentation,
+      pendingApproval: {
+        approvalId: askPending.id,
+        summary: askPending.summary,
+        expiresAt: askPending.expiresAt.toISOString(),
+        actionHash: askPending.actionHash,
+        ...(askPrepared
+          ? {
+              s2: {
+                actionId: askPrepared.actionId,
+                method: askPrepared.method,
+                url: askPrepared.url,
+                host: askPrepared.host,
+                bodySha256: askPrepared.bodySha256,
+                contentType: askPrepared.contentType,
+                cookieSha256: askPrepared.cookieSha256,
+                cost: askPrepared.cost,
+                digest: askPrepared.digest,
+                expiresAtEpochMs: askPrepared.expiresAtEpochMs,
+                nonce: askPrepared.nonce,
+              },
+            }
+          : {}),
+      },
     };
   }
   if (request.workflowId !== 'synthetic-ai-browse' && !visibility.waitingForApproval) {
@@ -884,6 +954,14 @@ async function refuseCancelOfFinishedRequest(
  * A request left pending by a crash before that transaction is finished by the
  * replay of the same idempotency key.
  */
+/** G1 relay callback (routine -> Rocket); see relay/service.ts. */
+export async function receiveRelayCallback(
+  db: DbClient,
+  input: { raw: string; secretHeader: string | null },
+): Promise<CallbackResult> {
+  return handleRelayCallback(db, await coreRuntime(), input);
+}
+
 async function performAsk(
   db: DbClient,
   runtime: Awaited<ReturnType<typeof coreRuntime>>,
@@ -909,9 +987,76 @@ async function performAsk(
   const record = created.record;
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
-    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null);
-    const assembled = assembleAskPrompt(message, recent);
-    const contextDigest = sha256Hex(assembled.prompt);
+    const v2 = conversationV2Enabled();
+    // G1 unified core (default off): relevant folder excerpts and relevant earlier turns.
+    const g1On = isG1UnifiedEnabled();
+    const recent = await recentConversationTurns(
+      db,
+      chainPorts,
+      owner,
+      record.parentId ?? null,
+      v2
+        ? { turns: CONVERSATION_V2_CONTEXT_TURNS, walk: CONVERSATION_V2_ANCESTOR_WALK }
+        : g1On
+          ? { turns: G1_CONTEXT_CANDIDATES, walk: ASK_ANCESTOR_WALK }
+          : undefined,
+    );
+    // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
+    // webhook; anything not fully configured, allowed and within limits stays with Core.
+    // The relay branch is unchanged and runs before any Core prompt is assembled.
+    const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
+    if (isRelayEnabled()) {
+      const plan = await planRelay(db, runtime, {
+        organizationId: command.organizationId,
+        message,
+        decision: g1?.decision ?? routeTurn(message),
+        // performAsk is reached only through requireCoreOwner routes.
+        ownerAuthenticated: true,
+      });
+      if (plan.kind === 'relay') {
+        if (command.attachmentIds && command.attachmentIds.length > 0) {
+          const { associateAttachments } = await import('./attachments/service');
+          await associateAttachments(
+            db,
+            { organizationId: command.organizationId, actorId: command.actorId },
+            record.id,
+            command.attachmentIds,
+          );
+        }
+        try {
+          await startRelayTurn(db, runtime, {
+            organizationId: command.organizationId,
+            actorId: command.actorId,
+            requestId: record.id,
+            correlationId,
+            message,
+            recent,
+            plan,
+            capabilities: (() => {
+              const d = g1?.decision ?? routeTurn(message);
+              return d.route === 'assistant' ? d.capabilities : [];
+            })(),
+          });
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+        }
+        return present(db, command.organizationId, record.id, created.created, null);
+      }
+    }
+    // The legacy prompt is always queued: it is the worker's fallback when v2 is off there.
+    // With G1 unified on, that fallback is the G1 prompt, as on the relay branch.
+    const assembled = g1 ?? assembleAskPrompt(message, recent);
+    const conversation = v2 ? assembleConversationV2(message, recent) : null;
+    const contextDigest = sha256Hex(
+      conversation
+        ? `${assembled.prompt}
+${conversation.json}`
+        : assembled.prompt,
+    );
+    // Every request whose text is copied into this row, for retention (F4) and holds.
+    const copied = conversation
+      ? [...new Set([...conversation.included, ...assembled.included])]
+      : assembled.included;
     try {
       await db.$transaction(async (tx) => {
         const running = await runtime.markCoreRequestStatus(
@@ -935,13 +1080,31 @@ async function performAsk(
           modelProvider: ASK_MODEL.provider,
           modelId: ASK_MODEL.model,
           contextDigest,
-          contextRefs: { conversationRequestIds: assembled.included },
+          contextRefs: conversation
+            ? {
+                conversationRequestIds: copied,
+                conversationVersion: 2,
+                historyTurns: conversation.included.length,
+                contextTokensEstimate: conversation.contextTokens,
+                ...(g1
+                  ? { instructionExcerpts: [...g1.sections], g1Route: g1.decision.route }
+                  : {}),
+              }
+            : g1
+              ? {
+                  conversationRequestIds: assembled.included,
+                  instructionExcerpts: [...g1.sections],
+                  g1Route: g1.decision.route,
+                }
+              : { conversationRequestIds: assembled.included },
         });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
           requestId: record.id,
           prompt: assembled.prompt,
           now: startedAt,
+          conversation: conversation?.json ?? null,
+          ...(g1 ? { cap: g1.cap } : {}),
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,
@@ -953,8 +1116,10 @@ async function performAsk(
           executionId: execution.id,
           correlationId,
           note:
-            `Ask queued for one read-only worker answer. Context: ${assembled.included.length} ` +
-            `earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`,
+            (conversation
+              ? `Ask queued for one read-only worker answer (conversation v2). Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; legacy fallback ${assembled.included.length} turn(s), ${assembled.prompt.length} characters; digest ${contextDigest}.`
+              : `Ask queued for one read-only worker answer. Context: ${assembled.included.length} earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`) +
+            (g1 ? ` ${g1AuditNote(g1)}` : ''),
         });
       });
     } catch (error) {
