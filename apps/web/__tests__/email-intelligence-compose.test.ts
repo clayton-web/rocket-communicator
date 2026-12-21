@@ -282,9 +282,9 @@ describe('Email Intelligence replies, forwards, and audit', () => {
               seen.push(JSON.stringify(input));
               expect(input.excerptContent).toContain('Saturday morning');
               expect(input.ownerInstruction).toBe('Offer Saturday at 10am.');
-              expect(input.threadHistory.some((item) => item.excerpt?.includes('Friday at 3pm'))).toBe(
-                true,
-              );
+              expect(
+                input.threadHistory.some((item) => item.excerpt?.includes('Friday at 3pm')),
+              ).toBe(true);
               expect(input.sharedKnowledge ?? '').toMatch(/Drafts only|draft only/i);
               return {
                 draftBody:

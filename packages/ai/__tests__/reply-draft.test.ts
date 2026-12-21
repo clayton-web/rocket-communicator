@@ -32,7 +32,9 @@ describe('email reply draft provider', () => {
         return new Response(
           JSON.stringify({
             model: 'gpt-4o-mini',
-            choices: [{ message: { content: JSON.stringify({ draftBody: 'Saturday at 10am works.' }) } }],
+            choices: [
+              { message: { content: JSON.stringify({ draftBody: 'Saturday at 10am works.' }) } },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );

@@ -67,7 +67,11 @@ function sharedKnowledgeFor(input: EmailIntelligenceDraftContext): string | null
   }
 }
 
-async function organizationMonthSpendUsd(db: DbClient, organizationId: string, now: string): Promise<number> {
+async function organizationMonthSpendUsd(
+  db: DbClient,
+  organizationId: string,
+  now: string,
+): Promise<number> {
   const at = new Date(now);
   const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
   const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1));
@@ -192,7 +196,9 @@ export async function draftOwnerEmailIntelligenceReply(input: {
       assertSuggestionAiConfigured(readSuggestionAiEnvConfig());
     } catch (error) {
       const reason =
-        isAiProviderError(error) && error.code === 'AI_DISABLED' ? 'ai_disabled' : 'ai_unconfigured';
+        isAiProviderError(error) && error.code === 'AI_DISABLED'
+          ? 'ai_disabled'
+          : 'ai_unconfigured';
       return fallbackDraft(input.context, reason, knowledgeUsed);
     }
   }

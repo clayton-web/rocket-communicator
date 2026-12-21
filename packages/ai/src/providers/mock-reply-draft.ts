@@ -9,9 +9,7 @@ import { DEFAULT_EMAIL_REPLY_DRAFT_POLICY_VERSION } from '../types.js';
 export interface MockEmailReplyDraftProviderOptions {
   result?: EmailReplyDraftResult;
   error?: AiProviderError;
-  handler?: (
-    input: EmailReplyDraftInput,
-  ) => Promise<EmailReplyDraftResult> | EmailReplyDraftResult;
+  handler?: (input: EmailReplyDraftInput) => Promise<EmailReplyDraftResult> | EmailReplyDraftResult;
 }
 
 /** Deterministic test seam for EI reply drafting — no network. */

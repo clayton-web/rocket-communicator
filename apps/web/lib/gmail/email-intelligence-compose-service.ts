@@ -173,9 +173,7 @@ export async function prepareOwnerEmailIntelligenceReply(
     ctx.owner.organizationId,
     priorEvents.map((threadEvent) => threadEvent.id),
   );
-  const excerptByEvent = new Map(
-    priorExcerpts.map((row) => [row.communicationEventId, row]),
-  );
+  const excerptByEvent = new Map(priorExcerpts.map((row) => [row.communicationEventId, row]));
   const threadHistory = priorEvents.map((threadEvent) => {
     const prior = excerptByEvent.get(threadEvent.id) ?? null;
     const available =

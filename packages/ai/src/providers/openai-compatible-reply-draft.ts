@@ -49,8 +49,7 @@ export class OpenAiCompatibleEmailReplyDraftProvider implements EmailReplyDraftP
     const { parsed, modelVersion } = await completeOpenAiCompatibleJsonObject({
       config: this.config,
       systemContent:
-        'You draft an editable email reply for the Owner. ' +
-        EMAIL_REPLY_DRAFT_SCHEMA_INSTRUCTION,
+        'You draft an editable email reply for the Owner. ' + EMAIL_REPLY_DRAFT_SCHEMA_INSTRUCTION,
       userContent: JSON.stringify({
         untrustedEmail: {
           fromAddress: input.fromAddress,
