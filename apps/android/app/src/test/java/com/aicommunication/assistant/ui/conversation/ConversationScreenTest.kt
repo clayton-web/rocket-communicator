@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -103,6 +104,61 @@ class ConversationScreenTest {
         composeRule.onNodeWithTag("composer_send").assertIsNotEnabled()
         composeRule.onNodeWithTag("turn_cancel").performClick()
         assertEquals("r2", cancelled)
+    }
+
+    @Test
+    fun waitingTurnExplainsReconnectAndKeepsCancel() {
+        show(
+            ConversationUiState(
+                turns = listOf(
+                    turn("r4", "Draft a reply", null, TurnPhase.Working).copy(
+                        executionAvailability =
+                        com.aicommunication.assistant.core.CoreExecutionAvailability(
+                            state = "waiting",
+                            title = "Waiting for execution computer",
+                            detail = "This request is waiting for the execution " +
+                                "computer to reconnect. You can cancel it."
+                        )
+                    )
+                )
+            )
+        )
+        composeRule.onAllNodesWithText("Waiting for execution computer")
+            .fetchSemanticsNodes()
+            .also { assertEquals(2, it.size) }
+        composeRule.onNodeWithText(
+            "This request is waiting for the execution computer to reconnect. " +
+                "You can cancel it."
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag("turn_cancel").assertIsDisplayed()
+        composeRule.onNodeWithText("Working on it…").assertDoesNotExist()
+    }
+
+    @Test
+    fun stoppedTurnDoesNotPromiseReconnect() {
+        show(
+            ConversationUiState(
+                turns = listOf(
+                    turn("r5", "Draft a reply", null, TurnPhase.Working).copy(
+                        executionAvailability =
+                        com.aicommunication.assistant.core.CoreExecutionAvailability(
+                            state = "stopped",
+                            title = "Execution computer is stopped",
+                            detail = "The execution computer was stopped. This request " +
+                                "will not resume on its own. You can cancel it."
+                        )
+                    )
+                )
+            )
+        )
+        composeRule.onAllNodesWithText("Execution computer is stopped")
+            .fetchSemanticsNodes()
+            .also { assertEquals(2, it.size) }
+        composeRule.onNodeWithText(
+            "The execution computer was stopped. This request will not resume " +
+                "on its own. You can cancel it."
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("Waiting for execution computer").assertDoesNotExist()
     }
 
     @Test

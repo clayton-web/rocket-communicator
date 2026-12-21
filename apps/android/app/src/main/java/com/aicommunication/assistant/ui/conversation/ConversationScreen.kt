@@ -223,6 +223,8 @@ private fun topBarSubtitle(state: ConversationUiState): String? {
             R.string.conversation_offline_short
         )
         active?.phase == TurnPhase.Sending -> stringResource(R.string.conversation_sending)
+        active?.executionAvailability?.title?.isNotBlank() == true ->
+            active.executionAvailability?.title
         active != null -> stringResource(R.string.conversation_working)
         state.turns.any { it.phase == TurnPhase.NeedsApproval } ->
             stringResource(R.string.conversation_needs_approval)
@@ -508,28 +510,40 @@ private fun AssistantPart(
             )
             TurnPhase.NotSent -> Unit
             TurnPhase.Queued, TurnPhase.Working -> {
-                val label = if (turn.phase == TurnPhase.Queued) {
-                    stringResource(R.string.conversation_ack)
-                } else {
-                    stringResource(R.string.conversation_working)
+                val availability = turn.executionAvailability
+                val label = when {
+                    !availability?.title.isNullOrBlank() -> availability?.title.orEmpty()
+                    turn.phase == TurnPhase.Queued -> stringResource(R.string.conversation_ack)
+                    else -> stringResource(R.string.conversation_working)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusLine(
-                        label,
-                        progress = !turn.stillChecking,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (turn.stillChecking) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusLine(
+                            label,
+                            progress = !turn.stillChecking,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (turn.stillChecking) {
+                            AicaaTextButton(
+                                onClick = { turn.requestId?.let(actions.onCheckAgain) },
+                                modifier = Modifier.testTag("turn_check_again")
+                            ) { Text(stringResource(R.string.conversation_check_again)) }
+                        }
                         AicaaTextButton(
-                            onClick = { turn.requestId?.let(actions.onCheckAgain) },
-                            modifier = Modifier.testTag("turn_check_again")
-                        ) { Text(stringResource(R.string.conversation_check_again)) }
+                            onClick = { actions.onCancel(turn.key) },
+                            enabled = !busy && turn.requestId != null,
+                            modifier = Modifier.testTag("turn_cancel")
+                        ) { Text(stringResource(R.string.core_chat_cancel)) }
                     }
-                    AicaaTextButton(
-                        onClick = { actions.onCancel(turn.key) },
-                        enabled = !busy && turn.requestId != null,
-                        modifier = Modifier.testTag("turn_cancel")
-                    ) { Text(stringResource(R.string.core_chat_cancel)) }
+                    val detail = availability?.detail
+                    if (!detail.isNullOrBlank()) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("turn_availability_detail")
+                        )
+                    }
                 }
             }
             TurnPhase.NeedsApproval -> ApprovalCard(turn, busy, actions, signer)

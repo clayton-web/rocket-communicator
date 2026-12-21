@@ -91,27 +91,35 @@ class CoreTurnPollingTest {
     }
 
     @Test
-    fun isBoundedInTimeAndBacksOff() = runTest {
+    fun backsOffThenKeepsReadingSlowlyUntilTheAnswerArrives() = runTest {
         var now = 0L
         var reads = 0
+        var slowed = 0
         val waits = mutableListOf<Long>()
         val end = CoreTurnPolling.follow(
             read = {
                 reads += 1
-                payload("running")
+                if (now > CoreTurnPolling.MAX_POLL_DURATION_MS + CoreTurnPolling.SLOW_POLL_MS) {
+                    payload("completed", answer = "Late answer.")
+                } else {
+                    payload("running")
+                }
             },
             onUpdate = {},
             sleep = {
                 waits += it
                 now += it
             },
-            clock = { now }
+            clock = { now },
+            onSlow = { slowed += 1 }
         )
-        assertEquals(CoreTurnPolling.End.TimedOut, end)
-        assertTrue(now <= CoreTurnPolling.MAX_POLL_DURATION_MS)
+        assertEquals(CoreTurnPolling.End.Settled, end)
         assertEquals(1_000L, waits.first())
-        assertEquals(5_000L, waits.last())
-        assertTrue(reads < 60)
+        assertTrue(waits.contains(5_000L))
+        assertEquals(CoreTurnPolling.SLOW_POLL_MS, waits.last())
+        assertEquals(1, slowed)
+        assertTrue(now > CoreTurnPolling.MAX_POLL_DURATION_MS)
+        assertTrue(reads > 10)
     }
 
     @Test

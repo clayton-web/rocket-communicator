@@ -133,7 +133,11 @@ describe('G1 relay: owner -> Rocket -> Grok Bot webhook -> callback -> Rocket (l
       new Request('http://127.0.0.1/api/v1/core/state?requestId=' + requestId),
     );
     expect(response.status).toBe(200);
-    return (await response.json()) as { status: string; result?: unknown };
+    return (await response.json()) as {
+      status: string;
+      result?: unknown;
+      executionAvailability?: unknown;
+    };
   }
 
   async function execution(requestId: string) {
@@ -175,7 +179,9 @@ describe('G1 relay: owner -> Rocket -> Grok Bot webhook -> callback -> Rocket (l
       state: 'submitted',
       submit: 'accepted',
     });
-    expect((await readState(comps.requestId)).status).toBe('running');
+    const relayState = await readState(comps.requestId);
+    expect(relayState.status).toBe('running');
+    expect(relayState).not.toHaveProperty('executionAvailability');
 
     const cid = comps.requestId + '.1';
     expect((await send({ correlation_id: cid, event: 'started', seq: 1 })).body.outcome).toBe(

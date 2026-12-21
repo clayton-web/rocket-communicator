@@ -579,7 +579,7 @@ class ConversationViewModel(
     private fun follow(requestId: String) {
         follows[requestId]?.cancel()
         follows[requestId] = viewModelScope.launch {
-            val end = CoreTurnPolling.follow(
+            CoreTurnPolling.follow(
                 read = { backend.state(requestId) },
                 onUpdate = { update ->
                     if (update is OwnerApiResult.Success) {
@@ -590,11 +590,9 @@ class ConversationViewModel(
                         _state.update { it.copy(banner = bannerFor(update)) }
                         if (update == OwnerApiResult.Unauthorized) onSessionInvalidated()
                     }
-                }
+                },
+                onSlow = { replaceTurnById(requestId) { it.copy(stillChecking = true) } }
             )
-            if (end == CoreTurnPolling.End.TimedOut) {
-                replaceTurnById(requestId) { it.copy(stillChecking = true) }
-            }
             follows.remove(requestId)
         }
     }
