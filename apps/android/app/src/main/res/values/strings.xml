@@ -202,9 +202,12 @@
     <string name="gmail_ei_suggestion_source_ai">Contextual suggestion</string>
     <string name="gmail_ei_instruction">Instruction</string>
     <string name="gmail_ei_regenerate_reply">Update suggested reply</string>
+    <string name="gmail_ei_reply_recipient">Reply recipient</string>
     <string name="gmail_ei_send_reply">Send reply</string>
     <string name="gmail_ei_reply_sent">Reply sent.</string>
     <string name="gmail_ei_reply_error">Could not send that reply. Try again.</string>
+    <string name="gmail_ei_reply_failed">The reply was not sent.</string>
+    <string name="gmail_ei_send_pending">Send status is unknown. Check Gmail Sent before trying again.</string>
     <string name="gmail_ei_forward_recipient">Forward recipient</string>
     <string name="gmail_ei_forward_intro">Forward note</string>
     <string name="gmail_ei_prepare_forward">Review forward</string>
@@ -212,6 +215,7 @@
     <string name="gmail_ei_send_forward">Send forward</string>
     <string name="gmail_ei_forward_sent">Forward sent.</string>
     <string name="gmail_ei_forward_error">Could not prepare or send that forward. Try again.</string>
+    <string name="gmail_ei_forward_failed">The forward was not sent.</string>
     <string name="gmail_ei_accounting_recipient">Configured accounting recipient</string>
     <string name="gmail_review_action">Review with Rocket</string>
     <string name="gmail_reviewing">Reviewing…</string>

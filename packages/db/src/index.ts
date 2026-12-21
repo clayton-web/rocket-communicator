@@ -350,8 +350,10 @@ export {
 export {
   getEmailIntelligenceSendByIdempotencyKey,
   findUnresolvedEmailIntelligenceSend,
+  claimEmailIntelligenceSend,
   createEmailIntelligenceSend,
   settleEmailIntelligenceSend,
+  type EmailIntelligenceSendClaim,
   type EmailIntelligenceSendRecord,
 } from './repositories/email-intelligence-send-repository.js';
 export {

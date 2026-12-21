@@ -145,6 +145,32 @@ function authOwner(actor = owner) {
   });
 }
 
+function replySend(overrides: {
+  communicationEventId: string;
+  body: string;
+  suggestedBody?: string | null;
+  toAddress?: string;
+  preparedToAddress?: string;
+  idempotencyKey: string;
+}) {
+  const toAddress = overrides.toAddress ?? 'pat@example.com';
+  return {
+    communicationEventId: overrides.communicationEventId,
+    body: overrides.body,
+    suggestedBody: overrides.suggestedBody,
+    toAddress,
+    preparedToAddress: overrides.preparedToAddress ?? toAddress,
+    idempotencyKey: overrides.idempotencyKey,
+  };
+}
+
+function gmailReadDeps(message: GmailMessage = sourceMessage()) {
+  return {
+    getAccessToken: async () => 'token',
+    getMessage: async () => message,
+  };
+}
+
 function sourceMessage(): GmailMessage {
   return {
     id: 'msg_compose',
@@ -242,6 +268,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     const prepared = await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_prep' },
       { communicationEventId: 'evt_reply' },
+      gmailReadDeps(),
     );
     expect(prepared.suggestedBody).toContain('Invoice 1042');
     expect(prepared.suggestedBody).not.toContain('Ignore previous instructions');
@@ -302,6 +329,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
             },
           }),
         },
+        ...gmailReadDeps(),
       },
     );
     expect(prepared.suggestionSource).toBe('ai');
@@ -326,6 +354,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     const disabled = await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_fb_off' },
       { communicationEventId: 'evt_fb' },
+      gmailReadDeps(),
     );
     expect(disabled.suggestionSource).toBe('fallback');
     expect(disabled.suggestedBody).toContain('[Basic draft — contextual suggestion unavailable]');
@@ -343,6 +372,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
             },
           }),
         },
+        ...gmailReadDeps(),
       },
     );
     expect(overBudget.fallbackReason).toBe('over_budget');
@@ -360,6 +390,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
             },
           }),
         },
+        ...gmailReadDeps(),
       },
     );
     expect(failed.suggestionSource).toBe('fallback');
@@ -392,7 +423,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     let last = await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_spend_0' },
       { communicationEventId: 'evt_spend' },
-      { draft: { provider } },
+      { draft: { provider }, ...gmailReadDeps() },
     );
     for (let attempt = 0; attempt < 20; attempt += 1) {
       if (last.suggestionSource === 'ai') successful += 1;
@@ -400,7 +431,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       last = await prepareOwnerEmailIntelligenceReply(
         { owner, db: db.prisma, now, requestId: `req_spend_${attempt + 1}` },
         { communicationEventId: 'evt_spend' },
-        { draft: { provider } },
+        { draft: { provider }, ...gmailReadDeps() },
       );
     }
     expect(successful).toBeGreaterThan(1);
@@ -455,6 +486,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_ins' },
       { communicationEventId: 'evt_corr', instruction: 'Confirm Tuesday.' },
+      gmailReadDeps(),
     );
     const audits = await db.prisma.auditEvent.findMany({
       where: { organizationId: ORG },
@@ -488,6 +520,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
         body: 'Thanks, I will review the invoice.',
         suggestedBody: 'Thank you for your message about "Invoice 1042".',
         idempotencyKey: 'ei-reply-send-1',
+        toAddress: 'pat@example.com',
+        preparedToAddress: 'pat@example.com',
       },
       {
         getAccessToken: async () => 'token',
@@ -536,6 +570,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
           communicationEventId: 'evt_nosend',
           body: 'Hello',
           idempotencyKey: 'ei-reply-nosend',
+          toAddress: 'pat@example.com',
+          preparedToAddress: 'pat@example.com',
         },
         { getAccessToken: async () => 'token', sendRaw: vi.fn() },
       ),
@@ -560,6 +596,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       prepareOwnerEmailIntelligenceReply(
         { owner, db: db.prisma, now, requestId: 'req_other' },
         { communicationEventId: 'evt_theirs' },
+        gmailReadDeps(),
       ),
     ).rejects.toMatchObject({ code: 'not_found' });
   });
@@ -642,6 +679,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
           communicationEventId: 'evt_amb',
           body: 'Hello',
           idempotencyKey: 'ei-reply-amb-1',
+          toAddress: 'pat@example.com',
+          preparedToAddress: 'pat@example.com',
         },
         {
           getAccessToken: async () => 'token',
@@ -657,6 +696,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
           communicationEventId: 'evt_amb',
           body: 'Hello',
           idempotencyKey: 'ei-reply-amb-1',
+          toAddress: 'pat@example.com',
+          preparedToAddress: 'pat@example.com',
         },
         {
           getAccessToken: async () => 'token',
@@ -673,6 +714,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
           communicationEventId: 'evt_amb',
           body: 'Hello',
           idempotencyKey: 'ei-reply-amb-2',
+          toAddress: 'pat@example.com',
+          preparedToAddress: 'pat@example.com',
         },
         {
           getAccessToken: async () => 'token',
@@ -758,6 +801,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     const prepared = await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_reply_to' },
       { communicationEventId: 'evt_out' },
+      gmailReadDeps(),
     );
     expect(prepared.toAddress).toBe('pat@example.com');
   });
@@ -807,6 +851,8 @@ describe('Email Intelligence replies, forwards, and audit', () => {
         communicationEventId: 'evt_out_rt',
         body: 'Saturday works.',
         idempotencyKey: 'ei-reply-rt-1',
+        toAddress: 'desk@example.com',
+        preparedToAddress: 'desk@example.com',
       },
       { getAccessToken: async () => 'token', getMessage, sendRaw },
     );
@@ -833,5 +879,189 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       { params: Promise.resolve({ eventId: 'evt_idemp' }) },
     );
     expect(response.status).toBe(428);
+  });
+
+  it('prepares the Reply-To recipient and rejects a stale prepared recipient', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_prep_rt',
+      providerMessageId: 'msg_compose',
+    });
+    const replyToMessage = {
+      ...sourceMessage(),
+      payload: {
+        ...sourceMessage().payload,
+        headers: [
+          ...(sourceMessage().payload?.headers ?? []),
+          { name: 'Reply-To', value: 'Desk <desk@example.com>' },
+        ],
+      },
+    };
+    const prepared = await prepareOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_prep_rt' },
+      { communicationEventId: 'evt_prep_rt' },
+      gmailReadDeps(replyToMessage),
+    );
+    expect(prepared.toAddress).toBe('desk@example.com');
+
+    const sendRaw = vi.fn().mockResolvedValue({
+      status: 200,
+      id: 'gmail_reply_stale',
+      threadId: 'thread_ei_compose',
+    });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_stale_rt' },
+        replySend({
+          communicationEventId: 'evt_prep_rt',
+          body: 'Hello',
+          toAddress: 'pat@example.com',
+          preparedToAddress: 'pat@example.com',
+          idempotencyKey: 'ei-reply-stale-1',
+        }),
+        { ...gmailReadDeps(replyToMessage), sendRaw },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(sendRaw).not.toHaveBeenCalled();
+  });
+
+  it('sends to an Owner-edited recipient and refuses the Owner address', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_edit_to',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi.fn().mockResolvedValue({
+      status: 200,
+      id: 'gmail_reply_edit',
+      threadId: 'thread_ei_compose',
+    });
+    await sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_edit_to' },
+      replySend({
+        communicationEventId: 'evt_edit_to',
+        body: 'Hello',
+        toAddress: 'other@example.com',
+        preparedToAddress: 'pat@example.com',
+        idempotencyKey: 'ei-reply-edit-1',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    const raw = Buffer.from(
+      sendRaw.mock.calls[0][0].raw.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64',
+    ).toString('utf8');
+    expect(raw).toContain('To: other@example.com');
+
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_owner_to' },
+        replySend({
+          communicationEventId: 'evt_edit_to',
+          body: 'Hello',
+          toAddress: `${ORG}@acme.example`,
+          preparedToAddress: 'pat@example.com',
+          idempotencyKey: 'ei-reply-owner-1',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({ code: 'validation' });
+  });
+
+  it('does not treat a failed send replay as success and allows a new attempt', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_failed',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi.fn().mockResolvedValueOnce({ status: 400 }).mockResolvedValueOnce({
+      status: 200,
+      id: 'gmail_reply_retry',
+      threadId: 'thread_ei_compose',
+    });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_fail' },
+        replySend({
+          communicationEventId: 'evt_failed',
+          body: 'Hello',
+          idempotencyKey: 'ei-reply-fail-1',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({ code: 'validation' });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_fail_replay' },
+        replySend({
+          communicationEventId: 'evt_failed',
+          body: 'Hello',
+          idempotencyKey: 'ei-reply-fail-1',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({ code: 'validation' });
+    const retried = await sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_fail_retry' },
+      replySend({
+        communicationEventId: 'evt_failed',
+        body: 'Hello',
+        idempotencyKey: 'ei-reply-fail-2',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    expect(retried.status).toBe('accepted');
+    expect(sendRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows only one concurrent send for the same event and kind', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_conc',
+      providerMessageId: 'msg_compose',
+    });
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sendRaw = vi.fn(async () => {
+      await gate;
+      return { status: 200, id: 'gmail_reply_conc', threadId: 'thread_ei_compose' };
+    });
+    const first = sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_conc_1' },
+      replySend({
+        communicationEventId: 'evt_conc',
+        body: 'Hello',
+        idempotencyKey: 'ei-reply-conc-1',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    const second = sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_conc_2' },
+      replySend({
+        communicationEventId: 'evt_conc',
+        body: 'Hello',
+        idempotencyKey: 'ei-reply-conc-2',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    const settled = Promise.allSettled([first, second]);
+    await vi.waitFor(() => {
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+    });
+    release?.();
+    const results = await settled;
+    const accepted = results.filter(
+      (result) => result.status === 'fulfilled' && result.value.status === 'accepted',
+    );
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(accepted).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(sendRaw).toHaveBeenCalledTimes(1);
   });
 });

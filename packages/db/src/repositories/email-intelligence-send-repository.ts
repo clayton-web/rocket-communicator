@@ -5,6 +5,7 @@ import {
   type EmailIntelligenceSendStatus,
 } from '../../../domain/dist/index.js';
 import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
+import { Prisma } from '../client/create-prisma-client.js';
 import { fromIso, toIso } from '../mappers/domain-mappers.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
 
@@ -98,6 +99,54 @@ export async function findUnresolvedEmailIntelligenceSend(
     orderBy: { createdAt: 'desc' },
   });
   return row ? mapSend(row) : null;
+}
+
+export type EmailIntelligenceSendClaim =
+  | { outcome: 'created'; send: EmailIntelligenceSendRecord }
+  | { outcome: 'existing'; send: EmailIntelligenceSendRecord }
+  | { outcome: 'unresolved'; send: EmailIntelligenceSendRecord };
+
+/**
+ * Serialize send claims for one organization, event, and kind, then insert a pending row.
+ * The advisory lock covers the unresolved check and the insert, so two requests with
+ * different Idempotency-Keys cannot both start a send.
+ */
+export async function claimEmailIntelligenceSend(
+  db: DbClient,
+  input: {
+    id: string;
+    organizationId: string;
+    communicationEventId: string;
+    communicationAccountId: string;
+    kind: EmailIntelligenceSendKind;
+    idempotencyKey: string;
+    requestFingerprint: string;
+    createdAt: string;
+  },
+): Promise<EmailIntelligenceSendClaim> {
+  return db.$transaction(async (tx) => {
+    await tx.$executeRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${`${input.communicationEventId}:${input.kind}`}))`,
+    );
+    const unresolved = await findUnresolvedEmailIntelligenceSend(tx, {
+      organizationId: input.organizationId,
+      communicationEventId: input.communicationEventId,
+      kind: input.kind,
+    });
+    if (unresolved) {
+      return { outcome: 'unresolved', send: unresolved };
+    }
+    const existing = await getEmailIntelligenceSendByIdempotencyKey(
+      tx,
+      input.organizationId,
+      input.idempotencyKey,
+    );
+    if (existing) {
+      return { outcome: 'existing', send: existing };
+    }
+    const send = await createEmailIntelligenceSend(tx, input);
+    return { outcome: 'created', send };
+  });
 }
 
 export async function createEmailIntelligenceSend(

@@ -191,6 +191,8 @@ class GmailOwnerRepository(
         communicationEventId: String,
         body: String,
         suggestedBody: String?,
+        toAddress: String,
+        preparedToAddress: String,
         idempotencyKey: String
     ): OwnerApiResult<EmailIntelligenceSendResponseWire> = send(
         method = OwnerApiRequest.Method.POST,
@@ -198,13 +200,19 @@ class GmailOwnerRepository(
         clazz = EmailIntelligenceSendResponseWire::class.java,
         jsonBody =
         replyRequestAdapter.toJson(
-            EmailIntelligenceReplyRequestWire(body = body, suggestedBody = suggestedBody)
+            EmailIntelligenceReplyRequestWire(
+                body = body,
+                suggestedBody = suggestedBody,
+                toAddress = toAddress,
+                preparedToAddress = preparedToAddress
+            )
         ),
         headers =
         mapOf(
             "Content-Type" to "application/json",
             "Idempotency-Key" to idempotencyKey
-        )
+        ),
+        readTimeoutSeconds = EI_SEND_READ_TIMEOUT_SECONDS
     )
 
     suspend fun prepareEmailIntelligenceForward(
@@ -251,11 +259,15 @@ class GmailOwnerRepository(
         mapOf(
             "Content-Type" to "application/json",
             "Idempotency-Key" to idempotencyKey
-        )
+        ),
+        readTimeoutSeconds = EI_SEND_READ_TIMEOUT_SECONDS
     )
 
     companion object {
         const val DEFAULT_INTAKE_LIMIT = 25
+
+        /** Longer than the 30 s Gmail send timeout so the client can observe the server outcome. */
+        const val EI_SEND_READ_TIMEOUT_SECONDS = 45L
 
         /** Gmail-review-specific namespace; satisfies the contracted Idempotency-Key format. */
         fun newIdempotencyKey(): String = "gmail-review-${UUID.randomUUID()}"

@@ -575,10 +575,28 @@ describe('Email Intelligence review surfaces', () => {
       new Request('http://localhost/api/v1/gmail/intelligence/review'),
     );
     expect(listed.status).toBe(200);
-    const ids = ((await listed.json()) as { items: Array<{ id: string }> }).items.map(
-      (item) => item.id,
-    );
-    expect(ids.sort()).toEqual(['evt_purged_later', 'evt_purged_open']);
+    const body = (await listed.json()) as {
+      items: Array<{
+        id: string;
+        fromAddress: string;
+        subject: string | null;
+        snippet: string | null;
+        state: string;
+      }>;
+    };
+    expect(body.items.map((item) => item.id).sort()).toEqual([
+      'evt_purged_later',
+      'evt_purged_open',
+    ]);
+    const open = body.items.find((item) => item.id === 'evt_purged_open');
+    expect(open?.fromAddress).toBe('pat@example.com');
+    expect(open?.subject).toBe('Still outstanding');
+    expect(open?.snippet).toBe('Please review');
+    expect(open?.state).toBe('open');
+    const stored = await db.prisma.emailAttention.findFirst({
+      where: { organizationId: ORG, communicationEventId: 'evt_purged_open' },
+    });
+    expect(stored?.state).toBe('open');
   });
 
   it('records Keep with a minimized audit note and no subject or snippet', async () => {

@@ -24,6 +24,8 @@ import java.io.Serializable
  * 
  *
  * @param body 
+ * @param toAddress 
+ * @param preparedToAddress 
  * @param suggestedBody 
  */
 
@@ -32,6 +34,12 @@ data class SendEmailIntelligenceReplyRequest (
 
     @Json(name = "body")
     val body: kotlin.String,
+
+    @Json(name = "toAddress")
+    val toAddress: kotlin.String,
+
+    @Json(name = "preparedToAddress")
+    val preparedToAddress: kotlin.String,
 
     @Json(name = "suggestedBody")
     val suggestedBody: kotlin.String? = null

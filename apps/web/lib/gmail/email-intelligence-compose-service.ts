@@ -111,22 +111,68 @@ async function latestInboundEvent(
   throw new GmailRequestError('validation', 'No inbound reply recipient is available.');
 }
 
-async function resolveReplyRecipient(
-  ctx: OwnerEmailIntelligenceContext,
-  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
-  replyTo?: string | null,
-): Promise<string> {
+async function ownerEmailAddress(ctx: OwnerEmailIntelligenceContext): Promise<string> {
   const runtime = await loadDbRuntime();
   const account = await runtime.getCommunicationAccountByOrganization(
     ctx.db,
     ctx.owner.organizationId,
   );
-  const ownerEmail = account?.emailAddress.trim().toLowerCase() ?? '';
+  return account?.emailAddress.trim().toLowerCase() ?? '';
+}
+
+async function resolveReplyRecipient(
+  ctx: OwnerEmailIntelligenceContext,
+  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
+  replyTo?: string | null,
+): Promise<string> {
+  const ownerEmail = await ownerEmailAddress(ctx);
   if (replyTo && replyTo !== ownerEmail) {
     return replyTo;
   }
   const inbound = await latestInboundEvent(ctx, event);
-  return inbound.fromAddress;
+  return inbound.fromAddress.trim().toLowerCase();
+}
+
+async function resolvePreparedReplyRecipient(
+  ctx: OwnerEmailIntelligenceContext,
+  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
+  deps?: EmailIntelligenceComposeDeps,
+): Promise<string> {
+  const inbound = await latestInboundEvent(ctx, event);
+  const accessToken = await resolveAccessToken(ctx, deps);
+  const source = await (deps?.getMessage ?? getMessage)({
+    accessToken,
+    messageId: inbound.providerMessageId,
+  });
+  return resolveReplyRecipient(ctx, event, headerAddress(source, 'Reply-To'));
+}
+
+async function approvedReplyRecipient(
+  ctx: OwnerEmailIntelligenceContext,
+  event: Awaited<ReturnType<typeof loadAuthorizedEvent>>,
+  input: { toAddress: string; preparedToAddress: string },
+  replyTo?: string | null,
+): Promise<string> {
+  let approved: string;
+  let prepared: string;
+  try {
+    approved = assertValidAddressSpec(input.toAddress, 'recipient').toLowerCase();
+    prepared = assertValidAddressSpec(input.preparedToAddress, 'recipient').toLowerCase();
+  } catch {
+    throw new GmailRequestError('validation', 'Reply recipient is invalid.');
+  }
+  const ownerEmail = await ownerEmailAddress(ctx);
+  if (approved === ownerEmail || prepared === ownerEmail) {
+    throw new GmailRequestError('validation', 'A reply cannot be addressed to the Owner.');
+  }
+  const current = (await resolveReplyRecipient(ctx, event, replyTo)).trim().toLowerCase();
+  if (approved === prepared && current !== prepared) {
+    throw new GmailRequestError(
+      'conflict',
+      'The reply recipient changed. Review the recipient again before sending.',
+    );
+  }
+  return approved;
 }
 
 async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promise<{
@@ -291,7 +337,7 @@ export async function prepareOwnerEmailIntelligenceReply(
   });
   return {
     communicationEventId: event.id,
-    toAddress: await resolveReplyRecipient(ctx, event),
+    toAddress: await resolvePreparedReplyRecipient(ctx, event, deps),
     subject: event.subject ? `Re: ${event.subject.replace(/^(Re:\s*)+/i, '')}` : 'Re: (no subject)',
     suggestedBody,
     suggestedHash,
@@ -449,6 +495,8 @@ export async function sendOwnerEmailIntelligenceReply(
     communicationEventId: string;
     body: string;
     suggestedBody?: string | null;
+    toAddress: string;
+    preparedToAddress: string;
     idempotencyKey: string;
   },
   deps?: EmailIntelligenceComposeDeps,
@@ -468,7 +516,7 @@ export async function sendOwnerEmailIntelligenceReply(
       communicationEventId: input.communicationEventId,
       kind: 'reply',
       idempotencyKey: input.idempotencyKey,
-      fingerprintSource: `reply:${body}`,
+      fingerprintSource: `reply:${input.toAddress.trim().toLowerCase()}:${body}`,
       suggested: input.suggestedBody ?? '',
       finalText: body,
     },
@@ -481,7 +529,14 @@ export async function sendOwnerEmailIntelligenceReply(
       });
       const built = buildGmailReply({
         from: { email: fromEmail },
-        to: { email: await resolveReplyRecipient(ctx, event, headerAddress(source, 'Reply-To')) },
+        to: {
+          email: await approvedReplyRecipient(
+            ctx,
+            event,
+            { toAddress: input.toAddress, preparedToAddress: input.preparedToAddress },
+            headerAddress(source, 'Reply-To'),
+          ),
+        },
         textBody: body,
         source,
       });
@@ -627,23 +682,24 @@ async function executeOwnerSend(
   const fingerprint = sha256Hex(
     `${ctx.owner.organizationId}:${event.id}:${input.kind}:${input.fingerprintSource}`,
   );
-  const unresolved = await runtime.findUnresolvedEmailIntelligenceSend(ctx.db, {
+  const claim = await runtime.claimEmailIntelligenceSend(ctx.db, {
+    id: sendId(),
     organizationId: ctx.owner.organizationId,
     communicationEventId: event.id,
+    communicationAccountId: ready.accountId,
     kind: input.kind,
+    idempotencyKey: input.idempotencyKey,
+    requestFingerprint: fingerprint,
+    createdAt: ctx.now,
   });
-  if (unresolved) {
+  if (claim.outcome === 'unresolved') {
     throw new GmailRequestError(
       'conflict',
       'This send is awaiting reconciliation and will not be retried automatically.',
     );
   }
-  const existing = await runtime.getEmailIntelligenceSendByIdempotencyKey(
-    ctx.db,
-    ctx.owner.organizationId,
-    input.idempotencyKey,
-  );
-  if (existing) {
+  if (claim.outcome === 'existing') {
+    const existing = claim.send;
     if (existing.requestFingerprint !== fingerprint) {
       throw new GmailRequestError(
         'conflict',
@@ -654,6 +710,12 @@ async function executeOwnerSend(
       throw new GmailRequestError(
         'conflict',
         'This send is awaiting reconciliation and will not be retried automatically.',
+      );
+    }
+    if (existing.status === 'failed') {
+      throw new GmailRequestError(
+        'validation',
+        'The previous send failed. Start a new send attempt to retry.',
       );
     }
     return {
@@ -672,16 +734,7 @@ async function executeOwnerSend(
     finalText: input.finalText,
   });
 
-  const created = await runtime.createEmailIntelligenceSend(ctx.db, {
-    id: sendId(),
-    organizationId: ctx.owner.organizationId,
-    communicationEventId: event.id,
-    communicationAccountId: ready.accountId,
-    kind: input.kind,
-    idempotencyKey: input.idempotencyKey,
-    requestFingerprint: fingerprint,
-    createdAt: ctx.now,
-  });
+  const created = claim.send;
 
   const accessToken = await resolveAccessToken(ctx, deps);
   const result = await send({

@@ -154,6 +154,8 @@ class GmailIntakeViewModel(
                 attachmentPreview = null,
                 suggestedReply = "",
                 suggestedReplyOriginal = "",
+                replyRecipient = "",
+                preparedReplyRecipient = "",
                 suggestionSource = "",
                 replyInstruction = "",
                 invoiceLikely = false,
@@ -174,6 +176,11 @@ class GmailIntakeViewModel(
     fun updateSuggestedReply(value: String) {
         val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
         _uiState.value = current.copy(suggestedReply = value)
+    }
+
+    fun updateReplyRecipient(value: String) {
+        val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
+        _uiState.value = current.copy(replyRecipient = value)
     }
 
     fun updateReplyInstruction(value: String) {
@@ -259,22 +266,39 @@ class GmailIntakeViewModel(
                         communicationEventId = selectedId,
                         body = current.suggestedReply,
                         suggestedBody = current.suggestedReplyOriginal,
+                        toAddress = current.replyRecipient,
+                        preparedToAddress = current.preparedReplyRecipient,
                         idempotencyKey =
                         sendAttemptKey(
                             selectedId,
                             "reply",
-                            current.suggestedReply
+                            "${current.replyRecipient}\n${current.suggestedReply}"
                         )
                     )
             ) {
                 is OwnerApiResult.Success -> {
-                    clearSendAttemptKey(selectedId, "reply", current.suggestedReply)
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
-                    _uiState.value =
-                        ready.copy(
-                            sending = false,
-                            sendMessage = string(R.string.gmail_ei_reply_sent)
+                    if (result.value.status == "accepted") {
+                        clearSendAttemptKey(
+                            selectedId,
+                            "reply",
+                            "${current.replyRecipient}\n${current.suggestedReply}"
                         )
+                        _uiState.value =
+                            ready.copy(
+                                sending = false,
+                                sendMessage = string(R.string.gmail_ei_reply_sent)
+                            )
+                    } else {
+                        applySendOutcome(
+                            ready = ready,
+                            eventId = selectedId,
+                            kind = "reply",
+                            fingerprint = "${current.replyRecipient}\n${current.suggestedReply}",
+                            definiteFailure = result.value.status == "failed",
+                            failedMessage = string(R.string.gmail_ei_reply_failed)
+                        )
+                    }
                 }
                 OwnerApiResult.Unauthorized -> {
                     onSessionInvalidated()
@@ -283,11 +307,14 @@ class GmailIntakeViewModel(
                 }
                 else -> {
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
-                    _uiState.value =
-                        ready.copy(
-                            sending = false,
-                            errorMessage = string(R.string.gmail_ei_reply_error)
-                        )
+                    applySendOutcome(
+                        ready = ready,
+                        eventId = selectedId,
+                        kind = "reply",
+                        fingerprint = "${current.replyRecipient}\n${current.suggestedReply}",
+                        definiteFailure = isDefiniteSendFailure(result),
+                        failedMessage = string(R.string.gmail_ei_reply_failed)
+                    )
                 }
             }
         }
@@ -359,17 +386,28 @@ class GmailIntakeViewModel(
                     )
             ) {
                 is OwnerApiResult.Success -> {
-                    clearSendAttemptKey(
-                        selectedId,
-                        current.forwardKind,
-                        "${current.forwardRecipient}\n${current.forwardIntro}"
-                    )
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
-                    _uiState.value =
-                        ready.copy(
-                            sending = false,
-                            sendMessage = string(R.string.gmail_ei_forward_sent)
+                    if (result.value.status == "accepted") {
+                        clearSendAttemptKey(
+                            selectedId,
+                            current.forwardKind,
+                            "${current.forwardRecipient}\n${current.forwardIntro}"
                         )
+                        _uiState.value =
+                            ready.copy(
+                                sending = false,
+                                sendMessage = string(R.string.gmail_ei_forward_sent)
+                            )
+                    } else {
+                        applySendOutcome(
+                            ready = ready,
+                            eventId = selectedId,
+                            kind = current.forwardKind,
+                            fingerprint = "${current.forwardRecipient}\n${current.forwardIntro}",
+                            definiteFailure = result.value.status == "failed",
+                            failedMessage = string(R.string.gmail_ei_forward_failed)
+                        )
+                    }
                 }
                 OwnerApiResult.Unauthorized -> {
                     onSessionInvalidated()
@@ -378,11 +416,14 @@ class GmailIntakeViewModel(
                 }
                 else -> {
                     val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
-                    _uiState.value =
-                        ready.copy(
-                            sending = false,
-                            errorMessage = string(R.string.gmail_ei_forward_error)
-                        )
+                    applySendOutcome(
+                        ready = ready,
+                        eventId = selectedId,
+                        kind = current.forwardKind,
+                        fingerprint = "${current.forwardRecipient}\n${current.forwardIntro}",
+                        definiteFailure = isDefiniteSendFailure(result),
+                        failedMessage = string(R.string.gmail_ei_forward_failed)
+                    )
                 }
             }
         }
@@ -791,6 +832,8 @@ class GmailIntakeViewModel(
             ready.copy(
                 suggestedReply = value.suggestedBody,
                 suggestedReplyOriginal = value.suggestedBody,
+                replyRecipient = value.toAddress,
+                preparedReplyRecipient = value.toAddress,
                 suggestionSource = value.suggestionSource,
                 drafting = false,
                 invoiceLikely = value.invoiceLikely,
@@ -869,6 +912,31 @@ class GmailIntakeViewModel(
                         ready.copy(errorMessage = string(R.string.gmail_ei_correction_error))
                 }
             }
+        }
+    }
+
+    private fun isDefiniteSendFailure(result: OwnerApiResult<*>): Boolean =
+        result is OwnerApiResult.HttpError &&
+            result.httpStatus in 400..499 &&
+            result.httpStatus != 409
+
+    private fun applySendOutcome(
+        ready: GmailIntakeUiState.Ready,
+        eventId: String,
+        kind: String,
+        fingerprint: String,
+        definiteFailure: Boolean,
+        failedMessage: String
+    ) {
+        if (definiteFailure) {
+            clearSendAttemptKey(eventId, kind, fingerprint)
+            _uiState.value = ready.copy(sending = false, errorMessage = failedMessage)
+        } else {
+            _uiState.value =
+                ready.copy(
+                    sending = false,
+                    errorMessage = string(R.string.gmail_ei_send_pending)
+                )
         }
     }
 

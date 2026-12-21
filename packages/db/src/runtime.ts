@@ -181,6 +181,7 @@ export {
 export {
   getEmailIntelligenceSendByIdempotencyKey,
   findUnresolvedEmailIntelligenceSend,
+  claimEmailIntelligenceSend,
   createEmailIntelligenceSend,
   settleEmailIntelligenceSend,
 } from './repositories/email-intelligence-send-repository.js';

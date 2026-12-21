@@ -95,6 +95,7 @@ export {
   correctEmailAttentionClassification,
   getEmailIntelligenceSendByIdempotencyKey,
   findUnresolvedEmailIntelligenceSend,
+  claimEmailIntelligenceSend,
   createEmailIntelligenceSend,
   settleEmailIntelligenceSend,
   listGmailExcludedSenderAddresses,

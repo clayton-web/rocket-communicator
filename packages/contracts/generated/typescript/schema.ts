@@ -3066,6 +3066,8 @@ export interface components {
         SendEmailIntelligenceReplyRequest: {
             body: string;
             suggestedBody?: string | null;
+            toAddress: string;
+            preparedToAddress: string;
         };
         PrepareEmailIntelligenceForwardRequest: {
             /** @enum {string} */

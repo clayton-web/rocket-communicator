@@ -52,6 +52,7 @@ fun GmailIntakeScreen(
     onCorrect: (String, String) -> Unit = { _, _ -> },
     onOpenAttachment: (String) -> Unit = {},
     onSuggestedReplyChange: (String) -> Unit = {},
+    onReplyRecipientChange: (String) -> Unit = {},
     onInstructionChange: (String) -> Unit = {},
     onSuggestReply: () -> Unit = {},
     onRegenerateReply: () -> Unit = {},
@@ -128,6 +129,7 @@ fun GmailIntakeScreen(
                     onCorrect = onCorrect,
                     onOpenAttachment = onOpenAttachment,
                     onSuggestedReplyChange = onSuggestedReplyChange,
+                    onReplyRecipientChange = onReplyRecipientChange,
                     onInstructionChange = onInstructionChange,
                     onSuggestReply = onSuggestReply,
                     onRegenerateReply = onRegenerateReply,
@@ -161,6 +163,7 @@ private fun ColumnScope.ReadyIntakeContent(
     onCorrect: (String, String) -> Unit,
     onOpenAttachment: (String) -> Unit,
     onSuggestedReplyChange: (String) -> Unit,
+    onReplyRecipientChange: (String) -> Unit,
     onInstructionChange: (String) -> Unit,
     onSuggestReply: () -> Unit,
     onRegenerateReply: () -> Unit,
@@ -263,6 +266,14 @@ private fun ColumnScope.ReadyIntakeContent(
                     text = stringResource(R.string.gmail_ei_suggestion_source_ai),
                     color = AicaaColors.muted,
                     modifier = Modifier.testTag("gmail_ei_suggestion_source")
+                )
+            }
+            if (state.preparedReplyRecipient.isNotBlank()) {
+                AicaaOutlinedTextField(
+                    value = state.replyRecipient,
+                    onValueChange = onReplyRecipientChange,
+                    modifier = Modifier.fillMaxWidth().testTag("gmail_ei_reply_recipient"),
+                    placeholder = { Text(text = stringResource(R.string.gmail_ei_reply_recipient)) }
                 )
             }
             AicaaOutlinedTextField(

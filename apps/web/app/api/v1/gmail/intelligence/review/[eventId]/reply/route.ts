@@ -36,9 +36,17 @@ export async function POST(request: Request, context: { params: Promise<{ eventI
     if (!body || typeof body !== 'object') {
       throw new GmailRequestError('validation', 'Reply body must be JSON.');
     }
-    const record = body as { body?: unknown; suggestedBody?: unknown };
+    const record = body as {
+      body?: unknown;
+      suggestedBody?: unknown;
+      toAddress?: unknown;
+      preparedToAddress?: unknown;
+    };
     if (typeof record.body !== 'string') {
       throw new GmailRequestError('validation', 'Reply body is required.');
+    }
+    if (typeof record.toAddress !== 'string' || typeof record.preparedToAddress !== 'string') {
+      throw new GmailRequestError('validation', 'toAddress and preparedToAddress are required.');
     }
     const sent = await sendOwnerEmailIntelligenceReply(
       {
@@ -51,6 +59,8 @@ export async function POST(request: Request, context: { params: Promise<{ eventI
         communicationEventId: eventId,
         body: record.body,
         suggestedBody: typeof record.suggestedBody === 'string' ? record.suggestedBody : null,
+        toAddress: record.toAddress,
+        preparedToAddress: record.preparedToAddress,
         idempotencyKey: idempotency.value,
       },
     );

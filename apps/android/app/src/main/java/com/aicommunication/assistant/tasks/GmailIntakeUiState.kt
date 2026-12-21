@@ -28,6 +28,8 @@ sealed class GmailIntakeUiState {
         val deciding: Boolean = false,
         val suggestedReply: String = "",
         val suggestedReplyOriginal: String = "",
+        val replyRecipient: String = "",
+        val preparedReplyRecipient: String = "",
         val suggestionSource: String = "",
         val replyInstruction: String = "",
         val invoiceLikely: Boolean = false,
@@ -75,6 +77,7 @@ sealed class GmailIntakeUiState {
                 emailIntelligenceEnabled &&
                     selectedId != null &&
                     suggestedReply.isNotBlank() &&
+                    replyRecipient.isNotBlank() &&
                     !reviewing &&
                     !excluding &&
                     !deciding &&

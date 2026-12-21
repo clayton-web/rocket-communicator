@@ -199,7 +199,11 @@ data class EmailIntelligenceReplyRequestWire(
     @Json(name = "body")
     val body: String,
     @Json(name = "suggestedBody")
-    val suggestedBody: String? = null
+    val suggestedBody: String? = null,
+    @Json(name = "toAddress")
+    val toAddress: String,
+    @Json(name = "preparedToAddress")
+    val preparedToAddress: String
 )
 
 @JsonClass(generateAdapter = false)

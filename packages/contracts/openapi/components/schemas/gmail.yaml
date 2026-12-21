@@ -550,7 +550,7 @@ components:
     SendEmailIntelligenceReplyRequest:
       type: object
       additionalProperties: false
-      required: [body]
+      required: [body, toAddress, preparedToAddress]
       properties:
         body:
           type: string
@@ -561,6 +561,14 @@ components:
             - string
             - 'null'
           maxLength: 4000
+        toAddress:
+          type: string
+          minLength: 3
+          maxLength: 320
+        preparedToAddress:
+          type: string
+          minLength: 3
+          maxLength: 320
     PrepareEmailIntelligenceForwardRequest:
       type: object
       additionalProperties: false
