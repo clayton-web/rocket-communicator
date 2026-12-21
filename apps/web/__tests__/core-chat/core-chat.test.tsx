@@ -87,6 +87,10 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => 'visible',
+  });
 });
 
 function posts() {
@@ -340,6 +344,51 @@ describe('/core chat', () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText('Waiting for execution computer')).toBeNull();
+  });
+
+  it('pauses status checks while the page is hidden and refreshes on return', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_hide');
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        return json({
+          items: [item({ requestId: 'req_hide', status: 'running', message: 'Keep working' })],
+          nextCursor: null,
+        });
+      }
+      if (call.url.startsWith('/api/v1/core/state')) {
+        return json({ requestId: 'req_hide', status: 'running' });
+      }
+      return json({}, 500);
+    };
+    render(<CoreChat />);
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.startsWith('/api/v1/core/state'))).toBe(true),
+    );
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    fireEvent(document, new Event('visibilitychange'));
+    const readsWhileHidden = calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state'))).toHaveLength(
+      readsWhileHidden,
+    );
+    expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length).toBeGreaterThan(
+        readsWhileHidden,
+      ),
+    );
+    expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
   });
 
   it('starts fresh when the remembered thread is gone', async () => {

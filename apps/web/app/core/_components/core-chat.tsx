@@ -152,6 +152,10 @@ export function CoreChat({
   }, [turns]);
   const pagingHead = useRef<string | null>(null);
   const follows = useRef(new Map<string, { cancelled: boolean }>());
+  /** Client status checks only. Hiding the page never cancels the server request. */
+  const pollingPaused = useRef(
+    typeof document !== 'undefined' && document.visibilityState === 'hidden',
+  );
   const localCounter = useRef(0);
   const checkAgainRef = useRef<(requestId: string) => Promise<void>>(async () => {});
   const loadThreadRef = useRef<(head?: string | null) => Promise<void>>(async () => {});
@@ -185,6 +189,7 @@ export function CoreChat({
 
   const follow = useCallback(
     async (requestId: string) => {
+      if (pollingPaused.current) return;
       stopFollow(requestId);
       const token = { cancelled: false };
       follows.current.set(requestId, token);
@@ -304,6 +309,7 @@ export function CoreChat({
 
   const followApproval = useCallback(
     async (requestId: string) => {
+      if (pollingPaused.current) return;
       stopFollow(requestId);
       const token = { cancelled: false };
       follows.current.set(requestId, token);
@@ -402,7 +408,16 @@ export function CoreChat({
       resume();
     };
     const visible = () => {
-      if (document.visibilityState === 'visible') resume();
+      if (document.visibilityState === 'hidden') {
+        pollingPaused.current = true;
+        follows.current.forEach((token) => {
+          token.cancelled = true;
+        });
+        follows.current.clear();
+        return;
+      }
+      pollingPaused.current = false;
+      resume();
     };
     window.addEventListener('online', online);
     document.addEventListener('visibilitychange', visible);
