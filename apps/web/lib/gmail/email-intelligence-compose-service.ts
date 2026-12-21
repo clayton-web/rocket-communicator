@@ -5,9 +5,9 @@ import {
   MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH,
   MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
   buildEmailIntelligenceDraftEditAuditNote,
+  buildEmailIntelligenceDraftGenerationAuditNote,
   buildEmailIntelligenceInstructionAuditNote,
   buildEmailIntelligenceSendAuditNote,
-  buildSuggestedEmailReply,
   looksLikeInvoiceEmail,
   sanitizeEmailIntelligenceOwnerText,
   type EmailIntelligenceSendKind,
@@ -28,12 +28,17 @@ import { evaluateGmailSendCapabilityFromStored } from './transport/send-capabili
 import { buildGmailReply } from './outbound/gmail-reply';
 import { buildOwnerGmailForward } from './outbound/gmail-forward';
 import { assertValidAddressSpec } from './transport/mime';
+import {
+  draftOwnerEmailIntelligenceReply,
+  type EmailIntelligenceDraftDeps,
+} from './email-intelligence-reply-draft';
 
 export interface EmailIntelligenceComposeDeps {
   getAccessToken?: typeof getGmailAccessToken;
   getMessage?: typeof getMessage;
   getAttachment?: typeof getAttachment;
   sendRaw?: GmailRawSender;
+  draft?: EmailIntelligenceDraftDeps;
 }
 
 function sha256Hex(value: string): string {
@@ -109,12 +114,15 @@ async function resolveAccessToken(
 export async function prepareOwnerEmailIntelligenceReply(
   ctx: OwnerEmailIntelligenceContext,
   input: { communicationEventId: string; instruction?: string | null },
+  deps?: EmailIntelligenceComposeDeps,
 ): Promise<{
   communicationEventId: string;
   toAddress: string;
   subject: string;
   suggestedBody: string;
   suggestedHash: string;
+  suggestionSource: 'ai' | 'fallback';
+  fallbackReason: string | null;
   invoiceLikely: boolean;
   accountingRecipient: string | null;
 }> {
@@ -154,19 +162,82 @@ export async function prepareOwnerEmailIntelligenceReply(
     });
   }
   const excerpt = await loadLiveExcerpt(ctx, event.id);
-  const suggestedBody = buildSuggestedEmailReply({
-    fromAddress: event.fromAddress,
-    subject: event.subject,
-    category: attention.category,
-    attentionLevel: attention.attentionLevel,
-    instruction: instruction || null,
+  const threadEvents = await runtime.listCommunicationEventsByProviderThreadId(
+    ctx.db,
+    ctx.owner.organizationId,
+    event.providerThreadId,
+  );
+  const priorEvents = threadEvents.filter((threadEvent) => threadEvent.id !== event.id);
+  const priorExcerpts = await runtime.listTemporaryCommunicationExcerptsByEventIds(
+    ctx.db,
+    ctx.owner.organizationId,
+    priorEvents.map((threadEvent) => threadEvent.id),
+  );
+  const excerptByEvent = new Map(
+    priorExcerpts.map((row) => [row.communicationEventId, row]),
+  );
+  const threadHistory = priorEvents.map((threadEvent) => {
+    const prior = excerptByEvent.get(threadEvent.id) ?? null;
+    const available =
+      prior != null &&
+      prior.purgedAt == null &&
+      prior.content.trim().length > 0 &&
+      Date.parse(prior.purgeAt) > Date.parse(ctx.now);
+    return {
+      fromAddress: threadEvent.fromAddress,
+      subject: threadEvent.subject,
+      excerpt: available ? prior.content : threadEvent.snippet,
+      receivedAt: threadEvent.receivedAt,
+    };
+  });
+  const drafted = await draftOwnerEmailIntelligenceReply({
+    db: ctx.db,
+    now: ctx.now,
+    context: {
+      organizationId: ctx.owner.organizationId,
+      eventId: event.id,
+      fromAddress: event.fromAddress,
+      subject: event.subject,
+      snippet: event.snippet,
+      excerpt,
+      category: attention.category,
+      attentionLevel: attention.attentionLevel,
+      instruction: instruction || null,
+      threadHistory,
+    },
+    deps: deps?.draft,
+  });
+  const suggestedBody = drafted.suggestedBody;
+  const suggestedHash = sha256Hex(suggestedBody);
+  await runtime.createAuditEvent(ctx.db, {
+    id: `aei_gen_${randomBytes(12).toString('hex')}`.slice(0, 64),
+    organizationId: ctx.owner.organizationId,
+    actorKind: 'owner',
+    ownerId: ctx.owner.ownerId,
+    communicationAccountId: event.accountId ?? undefined,
+    communicationEventId: event.id,
+    action: 'email_intelligence.draft_generate',
+    outcome: 'succeeded',
+    note: buildEmailIntelligenceDraftGenerationAuditNote({
+      communicationEventId: event.id,
+      source: drafted.source,
+      fallbackReason: drafted.fallbackReason,
+      historyUsed: drafted.historyUsed,
+      knowledgeUsed: drafted.knowledgeUsed,
+      draftLength: suggestedBody.length,
+      draftHash: suggestedHash,
+    }),
+    requestId: ctx.requestId,
+    recordedAt: ctx.now,
   });
   return {
     communicationEventId: event.id,
     toAddress: event.fromAddress,
     subject: event.subject ? `Re: ${event.subject.replace(/^(Re:\s*)+/i, '')}` : 'Re: (no subject)',
     suggestedBody,
-    suggestedHash: sha256Hex(suggestedBody),
+    suggestedHash,
+    suggestionSource: drafted.source,
+    fallbackReason: drafted.fallbackReason,
     invoiceLikely: looksLikeInvoiceEmail({
       subject: event.subject,
       snippet: event.snippet,

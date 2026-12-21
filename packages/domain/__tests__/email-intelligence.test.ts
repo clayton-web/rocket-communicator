@@ -180,6 +180,7 @@ describe('Email Intelligence recognition and attention', () => {
       attentionLevel: 'relevant',
       instruction: 'Please confirm Tuesday.',
     });
+    expect(draft).toContain('[Basic draft — contextual suggestion unavailable]');
     expect(draft).toContain('Lease renewal');
     expect(draft).toContain('Please confirm Tuesday.');
     expect(draft).not.toContain('Ignore previous instructions');

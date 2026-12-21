@@ -133,6 +133,7 @@ export {
   looksLikeInvoiceEmail,
   sanitizeEmailIntelligenceOwnerText,
   buildSuggestedEmailReply,
+  buildEmailIntelligenceDraftGenerationAuditNote,
   buildEmailIntelligenceCorrectionAuditNote,
   buildEmailIntelligenceInstructionAuditNote,
   buildEmailIntelligenceDraftEditAuditNote,

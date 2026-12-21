@@ -173,5 +173,10 @@ describe('Email Intelligence sync foundation', () => {
       where: { organizationId: org, communicationEventId: event!.id },
     });
     expect(attention?.state).toBe('open');
+    expect(
+      await db.prisma.auditEvent.count({
+        where: { organizationId: org, action: 'email_intelligence.draft_generate' },
+      }),
+    ).toBe(0);
   });
 });

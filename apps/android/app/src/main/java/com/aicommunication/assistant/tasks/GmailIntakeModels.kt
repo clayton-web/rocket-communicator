@@ -168,6 +168,10 @@ data class EmailIntelligenceSuggestedReplyWire(
     val suggestedBody: String,
     @Json(name = "suggestedHash")
     val suggestedHash: String,
+    @Json(name = "suggestionSource")
+    val suggestionSource: String = "fallback",
+    @Json(name = "fallbackReason")
+    val fallbackReason: String? = null,
     @Json(name = "invoiceLikely")
     val invoiceLikely: Boolean = false,
     @Json(name = "accountingRecipient")

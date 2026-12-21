@@ -28,7 +28,9 @@ import java.io.Serializable
  * @param subject 
  * @param suggestedBody 
  * @param suggestedHash 
+ * @param suggestionSource 
  * @param invoiceLikely 
+ * @param fallbackReason 
  * @param accountingRecipient 
  */
 
@@ -50,8 +52,14 @@ data class EmailIntelligenceSuggestedReply (
     @Json(name = "suggestedHash")
     val suggestedHash: kotlin.String,
 
+    @Json(name = "suggestionSource")
+    val suggestionSource: EmailIntelligenceSuggestedReply.SuggestionSource,
+
     @Json(name = "invoiceLikely")
     val invoiceLikely: kotlin.Boolean,
+
+    @Json(name = "fallbackReason")
+    val fallbackReason: kotlin.String? = null,
 
     @Json(name = "accountingRecipient")
     val accountingRecipient: kotlin.String? = null
@@ -61,6 +69,16 @@ data class EmailIntelligenceSuggestedReply (
         private const val serialVersionUID: Long = 123
     }
 
+    /**
+     * 
+     *
+     * Values: ai,fallback
+     */
+    @JsonClass(generateAdapter = false)
+    enum class SuggestionSource(val value: kotlin.String) {
+        @Json(name = "ai") ai("ai"),
+        @Json(name = "fallback") fallback("fallback");
+    }
 
 }
 

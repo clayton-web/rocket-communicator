@@ -6,12 +6,17 @@ export type {
   InterpretationResult,
   InterpretationProvider,
   ProposedTask,
+  EmailReplyDraftInput,
+  EmailReplyDraftHistoryItem,
+  EmailReplyDraftResult,
+  EmailReplyDraftProvider,
   AiProviderErrorCode,
   AiProviderErrorKind,
 } from './types.js';
 export {
   DEFAULT_SUGGESTION_POLICY_VERSION,
   DEFAULT_INTERPRETATION_POLICY_VERSION,
+  DEFAULT_EMAIL_REPLY_DRAFT_POLICY_VERSION,
   MAX_PROPOSED_TASKS,
   MAX_PEOPLE_HINTS,
   MAX_PEOPLE_HINT_LENGTH,
@@ -29,15 +34,21 @@ export { INTERPRETATION_SCHEMA_INSTRUCTION } from './interpretation-policy.js';
 export { buildInvalidOutputFingerprint } from './diagnostics.js';
 export { MockSuggestionExtractionProvider } from './providers/mock.js';
 export { MockInterpretationProvider } from './providers/mock-interpretation.js';
+export { MockEmailReplyDraftProvider } from './providers/mock-reply-draft.js';
 export {
   OpenAiCompatibleSuggestionProvider,
   EXTRACTION_SCHEMA_INSTRUCTION,
 } from './providers/openai-compatible.js';
 export { OpenAiCompatibleInterpretationProvider } from './providers/openai-compatible-interpretation.js';
 export {
+  OpenAiCompatibleEmailReplyDraftProvider,
+  EMAIL_REPLY_DRAFT_SCHEMA_INSTRUCTION,
+} from './providers/openai-compatible-reply-draft.js';
+export {
   readSuggestionAiEnvConfig,
   assertSuggestionAiConfigured,
   createSuggestionExtractionProvider,
+  createEmailReplyDraftProvider,
   type SuggestionAiEnvConfig,
 } from './config.js';
 export {

@@ -521,6 +521,7 @@ components:
         - subject
         - suggestedBody
         - suggestedHash
+        - suggestionSource
         - invoiceLikely
       properties:
         communicationEventId:
@@ -533,6 +534,13 @@ components:
           type: string
         suggestedHash:
           type: string
+        suggestionSource:
+          type: string
+          enum: [ai, fallback]
+        fallbackReason:
+          type:
+            - string
+            - 'null'
         invoiceLikely:
           type: boolean
         accountingRecipient:

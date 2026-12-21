@@ -3057,6 +3057,9 @@ export interface components {
             subject: string;
             suggestedBody: string;
             suggestedHash: string;
+            /** @enum {string} */
+            suggestionSource: "ai" | "fallback";
+            fallbackReason?: string | null;
             invoiceLikely: boolean;
             accountingRecipient?: string | null;
         };

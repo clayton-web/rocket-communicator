@@ -443,8 +443,9 @@ export function sanitizeEmailIntelligenceOwnerText(value: string, maxLength: num
 }
 
 /**
- * Bounded suggested reply. Email content is untrusted and is never copied into the draft
- * as instructions. Optional Owner instruction is included only after sanitization.
+ * Clearly marked basic draft used when contextual AI drafting is unavailable.
+ * Email content is untrusted and is never copied into the draft as instructions.
+ * Optional Owner instruction is included only after sanitization.
  */
 export function buildSuggestedEmailReply(input: {
   fromAddress: string;
@@ -452,6 +453,8 @@ export function buildSuggestedEmailReply(input: {
   category: EmailAttentionCategory;
   attentionLevel: EmailAttentionLevel;
   instruction?: string | null;
+  excerpt?: string | null;
+  threadSubjects?: readonly string[];
 }): string {
   const sender = sanitizeEmailIntelligenceOwnerText(input.fromAddress, 320) || 'there';
   const subject = sanitizeEmailIntelligenceOwnerText(input.subject ?? '', 120);
@@ -461,12 +464,22 @@ export function buildSuggestedEmailReply(input: {
         MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
       )
     : '';
+  const prior = (input.threadSubjects ?? [])
+    .map((value) => sanitizeEmailIntelligenceOwnerText(value, 80))
+    .filter((value) => value.length > 0)
+    .slice(0, 3);
   const lines = [
+    '[Basic draft — contextual suggestion unavailable]',
+    '',
     `Hello,`,
     '',
     subject ? `Thank you for your message about "${subject}".` : 'Thank you for your message.',
-    `I have reviewed it and will follow up as needed.`,
+    'I have reviewed it and will follow up as needed.',
   ];
+  void input.excerpt;
+  if (prior.length > 0) {
+    lines.push(`Earlier in this thread: ${prior.join('; ')}.`);
+  }
   if (instruction) {
     lines.push('', instruction);
   }
@@ -518,6 +531,30 @@ export function buildEmailIntelligenceInstructionAuditNote(input: {
       eventId: input.communicationEventId,
       length: input.instructionLength,
       hash: input.instructionHash,
+    }),
+  );
+}
+
+/** Minimized draft-generation audit: source, lengths, hashes. Never draft text. */
+export function buildEmailIntelligenceDraftGenerationAuditNote(input: {
+  communicationEventId: string;
+  source: 'ai' | 'fallback';
+  fallbackReason?: string | null;
+  historyUsed: boolean;
+  knowledgeUsed: boolean;
+  draftLength: number;
+  draftHash: string;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_draft_generate',
+      eventId: input.communicationEventId,
+      source: input.source,
+      fallbackReason: input.fallbackReason ?? null,
+      historyUsed: input.historyUsed,
+      knowledgeUsed: input.knowledgeUsed,
+      length: input.draftLength,
+      hash: input.draftHash,
     }),
   );
 }
