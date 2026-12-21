@@ -19,6 +19,8 @@ class GmailOwnerRepository(
     private val reviewRequestAdapter = ownerApiMoshi().adapter(GmailReviewRequestWire::class.java)
     private val exclusionRequestAdapter =
         ownerApiMoshi().adapter(CreateGmailSenderExclusionRequestWire::class.java)
+    private val decisionRequestAdapter =
+        ownerApiMoshi().adapter(EmailIntelligenceDecisionRequestWire::class.java)
 
     suspend fun getConnection(): OwnerApiResult<GmailConnectionWire> =
         get("/api/v1/gmail/connection", GmailConnectionWire::class.java)
@@ -74,6 +76,67 @@ class GmailOwnerRepository(
         method = OwnerApiRequest.Method.DELETE,
         path = "/api/v1/gmail/sender-exclusions/$exclusionId",
         clazz = GmailSenderExclusionWire::class.java
+    )
+
+    suspend fun listEmailIntelligenceReview(
+        cursor: String? = null,
+        limit: Int = DEFAULT_INTAKE_LIMIT
+    ): OwnerApiResult<GmailIntakePageWire> {
+        val path =
+            buildString {
+                append("/api/v1/gmail/intelligence/review?limit=")
+                append(limit)
+                if (!cursor.isNullOrBlank()) {
+                    append("&cursor=")
+                    append(cursor)
+                }
+            }
+        return get(path, GmailIntakePageWire::class.java)
+    }
+
+    suspend fun recordEmailIntelligenceDecision(
+        communicationEventId: String,
+        decision: String,
+        laterUntil: String? = null
+    ): OwnerApiResult<EmailIntelligenceDecisionResponseWire> = send(
+        method = OwnerApiRequest.Method.POST,
+        path = "/api/v1/gmail/intelligence/decisions",
+        clazz = EmailIntelligenceDecisionResponseWire::class.java,
+        jsonBody =
+        decisionRequestAdapter.toJson(
+            EmailIntelligenceDecisionRequestWire(
+                communicationEventId = communicationEventId,
+                decision = decision,
+                laterUntil = laterUntil
+            )
+        ),
+        headers = mapOf("Content-Type" to "application/json")
+    )
+
+    suspend fun listEmailIntelligenceHistory(
+        communicationEventId: String
+    ): OwnerApiResult<EmailIntelligenceHistoryWire> = get(
+        "/api/v1/gmail/intelligence/review/$communicationEventId/history",
+        EmailIntelligenceHistoryWire::class.java
+    )
+
+    suspend fun listEmailIntelligenceAttachments(
+        communicationEventId: String
+    ): OwnerApiResult<EmailIntelligenceAttachmentListWire> = get(
+        "/api/v1/gmail/intelligence/review/$communicationEventId/attachments",
+        EmailIntelligenceAttachmentListWire::class.java
+    )
+
+    suspend fun downloadEmailIntelligenceAttachment(
+        communicationEventId: String,
+        attachmentId: String
+    ): OwnerApiResult<ByteArray> = executor.executeBytes(
+        OwnerApiRequest(
+            method = OwnerApiRequest.Method.GET,
+            path =
+            "/api/v1/gmail/intelligence/review/$communicationEventId/attachments/" +
+                attachmentId
+        )
     )
 
     companion object {

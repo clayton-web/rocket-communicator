@@ -1,0 +1,495 @@
+// @vitest-environment node
+/**
+ * Email Intelligence PR2 review list, decisions, history, attachments, and flag-off gates.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  asCommunicationEventId,
+  asOrganizationId,
+  asOwnerId,
+  ownerActor,
+  type ParsedGmailMessageFixture,
+} from '@aicaa/domain';
+import {
+  createOrUpdatePendingCommunicationAccount,
+  persistConnectedCommunicationAccount,
+  purgeTemporaryCommunicationExcerpt,
+  upsertCommunicationEvent,
+  upsertEmailAttentionRecognition,
+  upsertTemporaryCommunicationExcerpt,
+} from '@aicaa/db';
+import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
+import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
+import { getAuthenticatedOwner } from '@/lib/auth/require-owner';
+import { GET as listGmailIntake } from '@/app/api/v1/gmail/intake/route';
+import { GET as listEiReview } from '@/app/api/v1/gmail/intelligence/review/route';
+import { POST as createEiDecision } from '@/app/api/v1/gmail/intelligence/decisions/route';
+import { GET as listEiHistory } from '@/app/api/v1/gmail/intelligence/review/[eventId]/history/route';
+import { GET as listEiAttachments } from '@/app/api/v1/gmail/intelligence/review/[eventId]/attachments/route';
+import { GET as streamEiAttachment } from '@/app/api/v1/gmail/intelligence/review/[eventId]/attachments/[attachmentId]/route';
+import { ENABLE_GMAIL_REVIEW_ENV } from '@/lib/gmail/review-release-config';
+import { ENABLE_EMAIL_INTELLIGENCE_ENV } from '@/lib/gmail/email-intelligence-config';
+import {
+  listOwnerEmailIntelligenceAttachments,
+  streamOwnerEmailIntelligenceAttachment,
+} from '@/lib/gmail/email-intelligence-review-service';
+
+vi.mock('@/lib/auth/require-owner', () => ({
+  getAuthenticatedOwner: vi.fn(),
+}));
+
+const ORG = 'org_ei_review';
+const OTHER_ORG = 'org_ei_review_other';
+const OWNER_ID = 'owner_ei_review';
+const now = new Date().toISOString();
+const futurePurge = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+const owner = ownerActor(asOwnerId(OWNER_ID), asOrganizationId(ORG));
+const otherOwner = ownerActor(asOwnerId('owner_ei_review_other'), asOrganizationId(OTHER_ORG));
+
+let db: TestDatabase;
+
+function message(
+  overrides: Partial<ParsedGmailMessageFixture> &
+    Pick<ParsedGmailMessageFixture, 'eventId' | 'providerMessageId'>,
+): ParsedGmailMessageFixture {
+  return {
+    providerThreadId: 'thread_ei_review',
+    internalDate: now,
+    receivedAt: now,
+    fromAddress: 'pat@example.com',
+    toAddresses: ['owner@acme.example'],
+    subject: 'Lease renewal',
+    snippet: 'Please review',
+    labelIds: ['INBOX'],
+    hasAttachments: false,
+    attachmentMetadata: [],
+    ...overrides,
+  };
+}
+
+async function seedAccount(organizationId: string, accountId: string): Promise<void> {
+  await createOrUpdatePendingCommunicationAccount(db.prisma, {
+    organizationId,
+    accountId,
+    emailAddress: `${organizationId}@acme.example`,
+    externalAccountId: `google-${accountId}`,
+  });
+  await persistConnectedCommunicationAccount(db.prisma, {
+    organizationId,
+    accountId,
+    emailAddress: `${organizationId}@acme.example`,
+    externalAccountId: `google-${accountId}`,
+    connectedAt: now,
+    historyId: 'hist_ei_review',
+  });
+}
+
+async function seedEvent(input: {
+  organizationId: string;
+  accountId: string;
+  eventId: string;
+  providerMessageId: string;
+  extras?: Partial<ParsedGmailMessageFixture>;
+  category?: 'clients' | 'tenants' | 'vendors' | 'office_industry';
+  attentionLevel?: 'urgent' | 'relevant' | 'other';
+}): Promise<void> {
+  await upsertCommunicationEvent(db.prisma, {
+    organizationId: input.organizationId,
+    accountId: input.accountId,
+    message: message({
+      eventId: asCommunicationEventId(input.eventId),
+      providerMessageId: input.providerMessageId,
+      ...input.extras,
+    }),
+    persistPolicy: { additionalLabelIds: ['Label_craigslist'] },
+  });
+  await upsertTemporaryCommunicationExcerpt(db.prisma, {
+    organizationId: input.organizationId,
+    communicationEventId: input.eventId,
+    excerptId: `ex_${input.eventId}`,
+    content: `Excerpt for ${input.eventId}`,
+    purgeAt: futurePurge,
+  });
+  await upsertEmailAttentionRecognition(db.prisma, {
+    organizationId: input.organizationId,
+    communicationEventId: input.eventId,
+    communicationAccountId: input.accountId,
+    providerThreadId: input.extras?.providerThreadId ?? 'thread_ei_review',
+    category: input.category ?? 'tenants',
+    attentionLevel: input.attentionLevel ?? 'relevant',
+    recognizedAt: now,
+  });
+}
+
+function authOwner(actor = owner) {
+  vi.mocked(getAuthenticatedOwner).mockResolvedValue({
+    user: { id: actor.ownerId } as never,
+    actor,
+    session: {
+      ownerId: actor.ownerId,
+      organizationId: actor.organizationId,
+      role: 'owner',
+      displayName: 'Owner',
+    },
+  });
+}
+
+describe('Email Intelligence review surfaces', () => {
+  const originalEi = process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+  const originalS7 = process.env[ENABLE_GMAIL_REVIEW_ENV];
+  const originalAllowlist = process.env.EMAIL_INTELLIGENCE_LABEL_ALLOWLIST;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    await seedAccount(ORG, 'acct_ei_review');
+    await seedAccount(OTHER_ORG, 'acct_ei_review_other');
+  });
+
+  afterAll(async () => {
+    clearDbTestRuntime();
+    await db.close();
+    if (originalEi === undefined) delete process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+    else process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = originalEi;
+    if (originalS7 === undefined) delete process.env[ENABLE_GMAIL_REVIEW_ENV];
+    else process.env[ENABLE_GMAIL_REVIEW_ENV] = originalS7;
+    if (originalAllowlist === undefined) delete process.env.EMAIL_INTELLIGENCE_LABEL_ALLOWLIST;
+    else process.env.EMAIL_INTELLIGENCE_LABEL_ALLOWLIST = originalAllowlist;
+  });
+
+  beforeEach(async () => {
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    process.env[ENABLE_GMAIL_REVIEW_ENV] = 'true';
+    process.env.EMAIL_INTELLIGENCE_LABEL_ALLOWLIST = 'Label_craigslist';
+    installDbTestRuntime(db.prisma);
+    vi.mocked(getAuthenticatedOwner).mockReset();
+    authOwner();
+    await db.prisma.auditEvent.deleteMany();
+    await db.prisma.emailAttention.deleteMany();
+    await db.prisma.temporaryCommunicationExcerpt.deleteMany();
+    await db.prisma.communicationEvent.deleteMany();
+  });
+
+  afterEach(() => {
+    clearDbTestRuntime();
+  });
+
+  it('returns 404 for EI routes before auth when the EI flag is off', async () => {
+    delete process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+    vi.mocked(getAuthenticatedOwner).mockResolvedValue(null);
+    const review = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    const decision = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        body: JSON.stringify({ communicationEventId: 'evt', decision: 'keep' }),
+      }),
+    );
+    expect(review.status).toBe(404);
+    expect(decision.status).toBe(404);
+    expect(getAuthenticatedOwner).not.toHaveBeenCalled();
+  });
+
+  it('keeps S7 intake Inbox-only and unchanged when EI is off', async () => {
+    delete process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_inbox',
+      providerMessageId: 'msg_inbox',
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_label',
+      providerMessageId: 'msg_label',
+      extras: { labelIds: ['Label_craigslist'], providerThreadId: 'thread_label' },
+    });
+    const res = await listGmailIntake(new Request('http://localhost/api/v1/gmail/intake'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual(['evt_inbox']);
+    expect(body.items[0]).toEqual({
+      id: 'evt_inbox',
+      fromAddress: 'pat@example.com',
+      subject: 'Lease renewal',
+      snippet: 'Please review',
+      receivedAt: expect.any(String),
+    });
+  });
+
+  it('lists Inbox and allow-listed non-Inbox conversations with category and level', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_inbox',
+      providerMessageId: 'msg_inbox',
+      attentionLevel: 'urgent',
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_label',
+      providerMessageId: 'msg_label',
+      extras: {
+        labelIds: ['Label_craigslist'],
+        providerThreadId: 'thread_label',
+        subject: 'Filtered listing',
+      },
+      category: 'clients',
+    });
+    await seedEvent({
+      organizationId: OTHER_ORG,
+      accountId: 'acct_ei_review_other',
+      eventId: 'evt_other',
+      providerMessageId: 'msg_other',
+    });
+
+    const res = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.items.map((item: { id: string }) => item.id).sort()).toEqual([
+      'evt_inbox',
+      'evt_label',
+    ]);
+    const inbox = body.items.find((item: { id: string }) => item.id === 'evt_inbox');
+    expect(inbox.attentionLevel).toBe('urgent');
+    expect(inbox.category).toBe('tenants');
+    expect(inbox.inboxEligible).toBe(true);
+    const labeled = body.items.find((item: { id: string }) => item.id === 'evt_label');
+    expect(labeled.inboxEligible).toBe(false);
+    expect(JSON.stringify(body)).not.toContain('Excerpt for');
+    expect(JSON.stringify(body)).not.toContain(OTHER_ORG);
+  });
+
+  it('does not show the same conversation twice and resurfaces Later after laterUntil', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_dup',
+      providerMessageId: 'msg_dup',
+    });
+    const first = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await first.json()).items).toHaveLength(1);
+    const second = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await second.json()).items).toHaveLength(0);
+
+    const laterUntil = new Date(Date.now() + 60_000).toISOString();
+    const later = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          communicationEventId: 'evt_dup',
+          decision: 'later',
+          laterUntil,
+        }),
+      }),
+    );
+    expect(later.status).toBe(200);
+    const hidden = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await hidden.json()).items).toHaveLength(0);
+
+    await db.prisma.emailAttention.update({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_dup',
+        },
+      },
+      data: { laterUntil: new Date(Date.now() - 60_000) },
+    });
+    const resurfaced = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await resurfaced.json()).items.map((item: { id: string }) => item.id)).toEqual([
+      'evt_dup',
+    ]);
+  });
+
+  it('keeps Dismiss hidden and resurfaces a thread when a new message arrives', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_old',
+      providerMessageId: 'msg_old',
+    });
+    await listEiReview(new Request('http://localhost/api/v1/gmail/intelligence/review'));
+    const dismiss = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ communicationEventId: 'evt_old', decision: 'dismiss' }),
+      }),
+    );
+    expect(dismiss.status).toBe(200);
+    const hidden = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await hidden.json()).items).toHaveLength(0);
+
+    const newer = new Date(Date.now() + 5_000).toISOString();
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_new',
+      providerMessageId: 'msg_new',
+      extras: { receivedAt: newer, internalDate: newer },
+    });
+    const resurfaced = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review'),
+    );
+    expect((await resurfaced.json()).items.map((item: { id: string }) => item.id)).toEqual([
+      'evt_new',
+    ]);
+  });
+
+  it('records Keep with a minimized audit note and no subject or snippet', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_keep',
+      providerMessageId: 'msg_keep',
+    });
+    const res = await createEiDecision(
+      new Request('http://localhost/api/v1/gmail/intelligence/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ communicationEventId: 'evt_keep', decision: 'keep' }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const audits = await db.prisma.auditEvent.findMany({
+      where: { organizationId: ORG, action: 'email_intelligence.attention_keep' },
+    });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.note).toContain('ei_attention');
+    expect(audits[0]?.note).not.toContain('Lease renewal');
+    expect(audits[0]?.note).not.toContain('Please review');
+  });
+
+  it('returns stored thread history and omits purged excerpt bodies', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_h1',
+      providerMessageId: 'msg_h1',
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_h2',
+      providerMessageId: 'msg_h2',
+      extras: { subject: 'Follow up' },
+    });
+    await purgeTemporaryCommunicationExcerpt(db.prisma, ORG, 'evt_h1', now);
+
+    const res = await listEiHistory(
+      new Request('http://localhost/api/v1/gmail/intelligence/review/evt_h2/history'),
+      { params: Promise.resolve({ eventId: 'evt_h2' }) },
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.messages).toHaveLength(2);
+    const purged = body.messages.find((item: { id: string }) => item.id === 'evt_h1');
+    expect(purged.excerptAvailable).toBe(false);
+    expect(purged.excerpt).toBeNull();
+    const live = body.messages.find((item: { id: string }) => item.id === 'evt_h2');
+    expect(live.excerpt).toBe('Excerpt for evt_h2');
+  });
+
+  it('refuses history and attachments for another organization', async () => {
+    await seedEvent({
+      organizationId: OTHER_ORG,
+      accountId: 'acct_ei_review_other',
+      eventId: 'evt_theirs',
+      providerMessageId: 'msg_theirs',
+    });
+    const history = await listEiHistory(
+      new Request('http://localhost/api/v1/gmail/intelligence/review/evt_theirs/history'),
+      { params: Promise.resolve({ eventId: 'evt_theirs' }) },
+    );
+    const attachments = await listEiAttachments(
+      new Request('http://localhost/api/v1/gmail/intelligence/review/evt_theirs/attachments'),
+      { params: Promise.resolve({ eventId: 'evt_theirs' }) },
+    );
+    expect(history.status).toBe(404);
+    expect(attachments.status).toBe(404);
+  });
+
+  it('lists and streams an authorized attachment and refuses a foreign attachment id', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_att',
+      providerMessageId: 'msg_att',
+      extras: { hasAttachments: true, attachmentMetadata: [{ filename: 'note.txt' }] },
+    });
+    const ctx = {
+      owner,
+      db: db.prisma,
+      now,
+      requestId: 'req_ei_att',
+    };
+    const getMessage = vi.fn(async () => ({
+      id: 'msg_att',
+      payload: {
+        parts: [
+          {
+            filename: 'note.txt',
+            mimeType: 'text/plain',
+            body: { attachmentId: 'att_ok', size: 5 },
+          },
+        ],
+      },
+    }));
+    const getAttachment = vi.fn(async () => ({
+      data: Buffer.from('hello').toString('base64url'),
+      size: 5,
+    }));
+    const listed = await listOwnerEmailIntelligenceAttachments(ctx, 'evt_att', {
+      getAccessToken: async () => 'token',
+      getMessage,
+    });
+    expect(listed).toEqual([
+      { attachmentId: 'att_ok', filename: 'note.txt', mimeType: 'text/plain', sizeBytes: 5 },
+    ]);
+    const streamed = await streamOwnerEmailIntelligenceAttachment(ctx, 'evt_att', 'att_ok', {
+      getAccessToken: async () => 'token',
+      getMessage,
+      getAttachment,
+    });
+    expect(streamed.bytes.toString('utf8')).toBe('hello');
+    await expect(
+      streamOwnerEmailIntelligenceAttachment(ctx, 'evt_att', 'att_other', {
+        getAccessToken: async () => 'token',
+        getMessage,
+        getAttachment,
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('refuses attachment streaming for another owner organization', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_att',
+      providerMessageId: 'msg_att',
+    });
+    authOwner(otherOwner);
+    const res = await streamEiAttachment(
+      new Request('http://localhost/api/v1/gmail/intelligence/review/evt_att/attachments/att_ok'),
+      { params: Promise.resolve({ eventId: 'evt_att', attachmentId: 'att_ok' }) },
+    );
+    expect(res.status).toBe(404);
+  });
+});

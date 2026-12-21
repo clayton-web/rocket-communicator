@@ -4,6 +4,7 @@ import {
   parseEmailIntelligenceLabelAllowlist,
   type GmailPersistPolicy,
 } from '@aicaa/domain';
+import { jsonErrorResponse } from '@/lib/auth/http';
 
 /**
  * Email Intelligence release gate.
@@ -37,4 +38,14 @@ export function resolveGmailPersistPolicy(
       env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV],
     ),
   };
+}
+
+/**
+ * Privacy-safe 404 for an unreleased Email Intelligence surface.
+ * Same envelope as the S7 gate: the message does not name the flag or any Gmail item.
+ */
+export function emailIntelligenceUnavailableResponse() {
+  const response = jsonErrorResponse('NOT_FOUND', 'This application surface is unavailable.', 404);
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }

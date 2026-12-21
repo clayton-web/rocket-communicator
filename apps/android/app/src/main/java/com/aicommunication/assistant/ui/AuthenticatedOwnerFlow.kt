@@ -374,6 +374,10 @@ fun AuthenticatedOwnerFlow(
                 onRetry = gmailIntakeViewModel::load,
                 onRefresh = gmailIntakeViewModel::refresh,
                 onLoadMore = gmailIntakeViewModel::loadMore,
+                onKeep = gmailIntakeViewModel::keepSelected,
+                onLater = gmailIntakeViewModel::laterSelected,
+                onDismiss = gmailIntakeViewModel::dismissSelected,
+                onOpenAttachment = gmailIntakeViewModel::openAttachment,
                 modifier = modifier
             )
         AuthenticatedDestination.TaskList ->

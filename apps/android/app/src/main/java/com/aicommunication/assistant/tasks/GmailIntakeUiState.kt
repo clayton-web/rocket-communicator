@@ -20,24 +20,40 @@ sealed class GmailIntakeUiState {
         val undoExclusionId: String? = null,
         val excludeSuccessMessage: String? = null,
         val errorMessage: String? = null,
-        val connectivityIssue: Boolean = false
+        val connectivityIssue: Boolean = false,
+        val emailIntelligenceEnabled: Boolean = false,
+        val history: List<EmailIntelligenceHistoryMessageWire> = emptyList(),
+        val attachments: List<EmailIntelligenceAttachmentItemWire> = emptyList(),
+        val attachmentPreview: String? = null,
+        val deciding: Boolean = false
     ) : GmailIntakeUiState() {
         val canReview: Boolean
             get() =
                 selectedId != null &&
                     !reviewing &&
                     !excluding &&
-                    items.any { it.id == selectedId }
+                    !deciding &&
+                    items.any { it.id == selectedId && it.inboxEligible != false }
 
         val canExclude: Boolean
             get() =
                 selectedId != null &&
                     !reviewing &&
                     !excluding &&
+                    !deciding &&
                     items.any { it.id == selectedId }
 
         val canUndoExclude: Boolean
-            get() = undoExclusionId != null && !reviewing && !excluding
+            get() = undoExclusionId != null && !reviewing && !excluding && !deciding
+
+        val canDecide: Boolean
+            get() =
+                emailIntelligenceEnabled &&
+                    selectedId != null &&
+                    !reviewing &&
+                    !excluding &&
+                    !deciding &&
+                    items.any { it.id == selectedId }
     }
 
     data class Error(

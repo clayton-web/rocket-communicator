@@ -30,6 +30,7 @@ docs/CoreStateResponse.md
 docs/CoreTurnKind.md
 docs/CoreTurnRequest.md
 docs/CoreTurnResponse.md
+docs/CreateEmailIntelligenceDecisionRequest.md
 docs/CreateGmailReviewRequest.md
 docs/CreateGmailSenderExclusionRequest.md
 docs/CreateManualCaptureRequest.md
@@ -42,6 +43,10 @@ docs/DerivedTaskUrgency.md
 docs/DismissTaskRequest.md
 docs/DismissTaskSuggestionRequest.md
 docs/EditTaskSuggestionRequest.md
+docs/EmailIntelligenceAttachmentItem.md
+docs/EmailIntelligenceDecisionResponse.md
+docs/EmailIntelligenceHistoryMessage.md
+docs/EmailIntelligenceReviewItem.md
 docs/ErrorCode.md
 docs/ErrorDetail.md
 docs/ErrorResponse.md
@@ -68,6 +73,9 @@ docs/HandoffTaskResponse.md
 docs/InferenceSummaryPoint.md
 docs/IssueTaskCapabilityRequest.md
 docs/IssuedCapabilityLink.md
+docs/ListEmailIntelligenceAttachments200Response.md
+docs/ListEmailIntelligenceHistory200Response.md
+docs/ListEmailIntelligenceReview200Response.md
 docs/ListGmailIntake200Response.md
 docs/ListGmailSyncRuns200Response.md
 docs/ListRecipientsResponse.md
@@ -161,6 +169,7 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreStateResponse
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnKind.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnResponse.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateEmailIntelligenceDecisionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailReviewRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailSenderExclusionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateManualCaptureRequest.kt
@@ -173,6 +182,10 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/DerivedTaskUrgenc
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DismissTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DismissTaskSuggestionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/EditTaskSuggestionRequest.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/EmailIntelligenceAttachmentItem.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/EmailIntelligenceDecisionResponse.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/EmailIntelligenceHistoryMessage.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/EmailIntelligenceReviewItem.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ErrorCode.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ErrorDetail.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ErrorResponse.kt
@@ -199,6 +212,9 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/HandoffTaskRespon
 src/main/kotlin/com/aicommunication/assistant/contracts/models/InferenceSummaryPoint.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/IssueTaskCapabilityRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/IssuedCapabilityLink.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/ListEmailIntelligenceAttachments200Response.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/ListEmailIntelligenceHistory200Response.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/ListEmailIntelligenceReview200Response.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ListGmailIntake200Response.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ListGmailSyncRuns200Response.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ListRecipientsResponse.kt

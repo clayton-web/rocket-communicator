@@ -127,9 +127,17 @@ export type TracedRuntimeModule = {
   resolveInterpretationOccurrence: typeof TracedRuntimeBindings.resolveInterpretationOccurrence;
   getCommunicationEventById: typeof TracedRuntimeBindings.getCommunicationEventById;
   getTemporaryCommunicationExcerptByEventId: typeof TracedRuntimeBindings.getTemporaryCommunicationExcerptByEventId;
+  listCommunicationEventsByProviderThreadId: typeof TracedRuntimeBindings.listCommunicationEventsByProviderThreadId;
+  listTemporaryCommunicationExcerptsByEventIds: typeof TracedRuntimeBindings.listTemporaryCommunicationExcerptsByEventIds;
   upsertGoogleMessagesReviewEvent: typeof TracedRuntimeBindings.upsertGoogleMessagesReviewEvent;
   upsertTemporaryCommunicationExcerpt: typeof TracedRuntimeBindings.upsertTemporaryCommunicationExcerpt;
   listEligibleGmailIntakeEvents: typeof TracedRuntimeBindings.listEligibleGmailIntakeEvents;
+  getEmailAttentionByEventId: typeof TracedRuntimeBindings.getEmailAttentionByEventId;
+  listEmailAttentionByOrganization: typeof TracedRuntimeBindings.listEmailAttentionByOrganization;
+  listEmailAttentionByThreadId: typeof TracedRuntimeBindings.listEmailAttentionByThreadId;
+  recordEmailAttentionDecision: typeof TracedRuntimeBindings.recordEmailAttentionDecision;
+  markEmailAttentionShown: typeof TracedRuntimeBindings.markEmailAttentionShown;
+  listGmailExcludedSenderAddresses: typeof TracedRuntimeBindings.listGmailExcludedSenderAddresses;
   findGmailSenderExclusionByOrgAndAddress: typeof TracedRuntimeBindings.findGmailSenderExclusionByOrgAndAddress;
   persistGmailSenderExclusion: typeof TracedRuntimeBindings.persistGmailSenderExclusion;
   removeGmailSenderExclusion: typeof TracedRuntimeBindings.removeGmailSenderExclusion;
@@ -258,9 +266,19 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     getCommunicationEventById: tracedRuntime.getCommunicationEventById,
     getTemporaryCommunicationExcerptByEventId:
       tracedRuntime.getTemporaryCommunicationExcerptByEventId,
+    listCommunicationEventsByProviderThreadId:
+      tracedRuntime.listCommunicationEventsByProviderThreadId,
+    listTemporaryCommunicationExcerptsByEventIds:
+      tracedRuntime.listTemporaryCommunicationExcerptsByEventIds,
     upsertGoogleMessagesReviewEvent: tracedRuntime.upsertGoogleMessagesReviewEvent,
     upsertTemporaryCommunicationExcerpt: tracedRuntime.upsertTemporaryCommunicationExcerpt,
     listEligibleGmailIntakeEvents: tracedRuntime.listEligibleGmailIntakeEvents,
+    getEmailAttentionByEventId: tracedRuntime.getEmailAttentionByEventId,
+    listEmailAttentionByOrganization: tracedRuntime.listEmailAttentionByOrganization,
+    listEmailAttentionByThreadId: tracedRuntime.listEmailAttentionByThreadId,
+    recordEmailAttentionDecision: tracedRuntime.recordEmailAttentionDecision,
+    markEmailAttentionShown: tracedRuntime.markEmailAttentionShown,
+    listGmailExcludedSenderAddresses: tracedRuntime.listGmailExcludedSenderAddresses,
     findGmailSenderExclusionByOrgAndAddress: tracedRuntime.findGmailSenderExclusionByOrgAndAddress,
     persistGmailSenderExclusion: tracedRuntime.persistGmailSenderExclusion,
     removeGmailSenderExclusion: tracedRuntime.removeGmailSenderExclusion,

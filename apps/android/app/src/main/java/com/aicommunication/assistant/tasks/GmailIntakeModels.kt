@@ -26,7 +26,21 @@ data class GmailIntakeItemWire(
     @Json(name = "subject")
     val subject: String? = null,
     @Json(name = "snippet")
-    val snippet: String? = null
+    val snippet: String? = null,
+    @Json(name = "category")
+    val category: String? = null,
+    @Json(name = "attentionLevel")
+    val attentionLevel: String? = null,
+    @Json(name = "state")
+    val state: String? = null,
+    @Json(name = "laterUntil")
+    val laterUntil: String? = null,
+    @Json(name = "inboxEligible")
+    val inboxEligible: Boolean? = null,
+    @Json(name = "hasAttachments")
+    val hasAttachments: Boolean? = null,
+    @Json(name = "threadMessageCount")
+    val threadMessageCount: Int? = null
 )
 
 @JsonClass(generateAdapter = false)
@@ -70,4 +84,74 @@ data class GmailSenderExclusionWire(
     val id: String,
     @Json(name = "createdAt")
     val createdAt: String
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceDecisionRequestWire(
+    @Json(name = "communicationEventId")
+    val communicationEventId: String,
+    @Json(name = "decision")
+    val decision: String,
+    @Json(name = "laterUntil")
+    val laterUntil: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceDecisionResponseWire(
+    @Json(name = "id")
+    val id: String,
+    @Json(name = "state")
+    val state: String,
+    @Json(name = "laterUntil")
+    val laterUntil: String? = null,
+    @Json(name = "category")
+    val category: String,
+    @Json(name = "attentionLevel")
+    val attentionLevel: String
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceHistoryMessageWire(
+    @Json(name = "id")
+    val id: String,
+    @Json(name = "fromAddress")
+    val fromAddress: String,
+    @Json(name = "receivedAt")
+    val receivedAt: String,
+    @Json(name = "subject")
+    val subject: String? = null,
+    @Json(name = "snippet")
+    val snippet: String? = null,
+    @Json(name = "excerpt")
+    val excerpt: String? = null,
+    @Json(name = "excerptAvailable")
+    val excerptAvailable: Boolean = false,
+    @Json(name = "hasAttachments")
+    val hasAttachments: Boolean = false
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceHistoryWire(
+    @Json(name = "threadId")
+    val threadId: String,
+    @Json(name = "messages")
+    val messages: List<EmailIntelligenceHistoryMessageWire> = emptyList()
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceAttachmentItemWire(
+    @Json(name = "attachmentId")
+    val attachmentId: String,
+    @Json(name = "filename")
+    val filename: String,
+    @Json(name = "mimeType")
+    val mimeType: String,
+    @Json(name = "sizeBytes")
+    val sizeBytes: Long? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceAttachmentListWire(
+    @Json(name = "items")
+    val items: List<EmailIntelligenceAttachmentItemWire> = emptyList()
 )
