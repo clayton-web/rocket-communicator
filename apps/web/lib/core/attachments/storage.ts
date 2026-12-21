@@ -113,7 +113,6 @@ export class SupabaseAttachmentStorage implements AttachmentStorage {
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     return {
-      authorization: `Bearer ${this.config.serviceKey}`,
       apikey: this.config.serviceKey,
       ...extra,
     };

@@ -76,8 +76,59 @@ describe('Supabase Storage adapter (mocked fetch)', () => {
     expect(calls[0]?.init.method).toBe('POST');
     const headers = calls[0]?.init.headers as Record<string, string>;
     expect(headers['x-upsert']).toBe('false');
-    expect(headers.authorization).toBe('Bearer test-server-key');
+    expect(headers.apikey).toBe('test-server-key');
+    expect(headers.authorization).toBeUndefined();
     expect(headers['content-type']).toBe('image/jpeg');
+  });
+
+  it('sends a modern secret key on apikey only for every storage operation', async () => {
+    const pending = 'core-pending/org_att_2/owner-1/att_00000000000000000000000000000001';
+    const { impl, calls } = fakeFetch((url) => {
+      if (url.includes('/object/upload/sign/')) {
+        return Response.json({
+          url: `/object/upload/sign/core-attachments/${pending}?token=synthetic-upload`,
+        });
+      }
+      if (url.includes('/object/sign/')) {
+        return Response.json({
+          signedURL: `/object/sign/core-attachments/${KEY}?token=synthetic-token`,
+        });
+      }
+      if (url.endsWith(`/storage/v1/object/core-attachments/${KEY}`)) {
+        return new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const storage = new SupabaseAttachmentStorage({
+      url: 'https://project.example.invalid',
+      serviceKey: 'sb_secret_test',
+      bucket: 'core-attachments',
+      fetch: impl,
+    });
+
+    await storage.put(KEY, JPEG, 'image/jpeg');
+    await storage.get(KEY);
+    await storage.remove([KEY]);
+    await storage.signedUploadUrl(pending);
+    await storage.signedDownloadUrl(KEY, 300);
+
+    expect(calls).toHaveLength(5);
+    const expectedExtra: Array<Record<string, string>> = [
+      { 'content-type': 'image/jpeg', 'x-upsert': 'false' },
+      {},
+      { 'content-type': 'application/json' },
+      { 'content-type': 'application/json' },
+      { 'content-type': 'application/json' },
+    ];
+    for (const [index, call] of calls.entries()) {
+      const headers = call.init.headers as Record<string, string>;
+      expect(headers.apikey).toBe('sb_secret_test');
+      expect(headers.authorization).toBeUndefined();
+      expect(Object.keys(headers).sort()).toEqual(
+        ['apikey', ...Object.keys(expectedExtra[index] ?? {})].sort(),
+      );
+      expect(headers).toMatchObject(expectedExtra[index] ?? {});
+    }
   });
 
   it('reads bytes, treats missing objects as null, and removes by prefix list', async () => {
