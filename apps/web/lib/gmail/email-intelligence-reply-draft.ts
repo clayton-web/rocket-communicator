@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import {
   assertSuggestionAiConfigured,
   createEmailReplyDraftProvider,
@@ -6,6 +7,7 @@ import {
   readSuggestionAiEnvConfig,
   type EmailReplyDraftHistoryItem,
   type EmailReplyDraftProvider,
+  type EmailReplyDraftResult,
 } from '@aicaa/ai';
 import {
   buildSuggestedEmailReply,
@@ -13,11 +15,13 @@ import {
   type EmailAttentionLevel,
 } from '@aicaa/domain';
 import {
+  calculatedCostUsd,
   conservativeReservationUsd,
   parseSpendLimits,
-  withinSpendLimits,
+  SPEND_LIMITS_OFF,
 } from '@aicaa/rocket-core';
 import type { DbClient } from '@aicaa/db';
+import { loadCoreIndex } from '@/lib/core/core-db';
 import { selectInstructions } from '@/lib/core/g1/folders';
 import { routeTurn } from '@/lib/core/g1/policy';
 
@@ -51,7 +55,9 @@ export interface EmailIntelligenceDraftDeps {
 }
 
 const DRAFT_MAX_OUTPUT_TOKENS = 800;
-/** Conservative gpt-4o-mini-class bound used only when Core spend ceilings are on. */
+const DRAFT_PRICING_VERSION = 'ei-draft-v1';
+const DRAFT_CALL_CLASS = 'ei_draft';
+/** Conservative gpt-4o-mini-class bound used for EI draft reservations and settlement. */
 const DRAFT_PRICE = { inputUsdPerToken: 0.00000015, outputUsdPerToken: 0.0000006 };
 
 function sharedKnowledgeFor(input: EmailIntelligenceDraftContext): string | null {
@@ -67,71 +73,41 @@ function sharedKnowledgeFor(input: EmailIntelligenceDraftContext): string | null
   }
 }
 
-async function organizationMonthSpendUsd(
-  db: DbClient,
-  organizationId: string,
-  now: string,
-): Promise<number> {
-  const at = new Date(now);
-  const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
-  const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1));
-  const rows = await db.coreUsageRecord.findMany({
-    where: {
-      organizationId,
-      recordedAt: { gte: start, lt: end },
-      kind: { in: ['ai_cost_commitment', 'reservation'] },
-    },
-    select: { costAmount: true, commitmentState: true, kind: true },
-  });
-  let total = 0;
-  for (const row of rows) {
-    if (row.costAmount == null || !Number.isFinite(row.costAmount)) continue;
-    if (row.kind === 'reservation' && row.commitmentState === 'settled') continue;
-    if (
-      row.commitmentState === 'released' ||
-      (row.kind === 'ai_cost_commitment' &&
-        row.commitmentState !== 'outstanding' &&
-        row.commitmentState !== 'uncertain' &&
-        row.commitmentState !== 'settled' &&
-        row.commitmentState !== null)
-    ) {
-      continue;
-    }
-    total += row.costAmount;
-  }
-  return total;
-}
-
-export async function emailIntelligenceDraftSpendAllows(input: {
-  db: DbClient;
-  organizationId: string;
-  now: string;
-  promptChars: number;
-  env?: NodeJS.ProcessEnv;
-}): Promise<boolean> {
-  const env = input.env ?? process.env;
-  const parsed = parseSpendLimits({
+function draftSpendLimits(env: NodeJS.ProcessEnv = process.env) {
+  return parseSpendLimits({
     taskLimitUsd: env.TASK_LIMIT_USD,
     monthLimitUsd: env.MONTH_LIMIT_USD,
   });
-  if (!parsed.ok) return false;
-  if (parsed.limits.taskLimitUsd === null && parsed.limits.monthLimitUsd === null) {
-    return true;
-  }
-  const reservationUsd = conservativeReservationUsd({
-    promptChars: input.promptChars,
+}
+
+function reservationUsdFor(promptChars: number): number | null {
+  return conservativeReservationUsd({
+    promptChars,
     maxOutputTokens: DRAFT_MAX_OUTPUT_TOKENS,
     price: DRAFT_PRICE,
   });
-  if (reservationUsd === null) return false;
-  const monthUsd = await organizationMonthSpendUsd(input.db, input.organizationId, input.now);
-  return withinSpendLimits({
-    taskUsd: 0,
-    organizationMonthUsd: monthUsd,
-    globalMonthUsd: monthUsd,
-    reservationUsd,
-    limits: parsed.limits,
-  }).ok;
+}
+
+function settledUsage(drafted: EmailReplyDraftResult) {
+  if (
+    typeof drafted.inputTokens !== 'number' ||
+    typeof drafted.outputTokens !== 'number' ||
+    !Number.isFinite(drafted.inputTokens) ||
+    !Number.isFinite(drafted.outputTokens)
+  ) {
+    return null;
+  }
+  return {
+    inputTokens: drafted.inputTokens,
+    outputTokens: drafted.outputTokens,
+    calculatedUsd: calculatedCostUsd({
+      inputTokens: drafted.inputTokens,
+      outputTokens: drafted.outputTokens,
+      price: DRAFT_PRICE,
+    }),
+    pricingVersion: DRAFT_PRICING_VERSION,
+    source: 'provider' as const,
+  };
 }
 
 function fallbackDraft(
@@ -178,16 +154,7 @@ export async function draftOwnerEmailIntelligenceReply(input: {
     (knowledge?.length ?? 0) +
     input.context.threadHistory.reduce((sum, item) => sum + (item.excerpt?.length ?? 0), 0);
 
-  const spendAllows =
-    input.deps?.spendAllows ??
-    (() =>
-      emailIntelligenceDraftSpendAllows({
-        db: input.db,
-        organizationId: input.context.organizationId,
-        now: input.now,
-        promptChars,
-      }));
-  if (!(await spendAllows())) {
+  if (input.deps?.spendAllows && !(await input.deps.spendAllows())) {
     return fallbackDraft(input.context, 'over_budget', knowledgeUsed);
   }
 
@@ -203,6 +170,31 @@ export async function draftOwnerEmailIntelligenceReply(input: {
     }
   }
 
+  const parsedLimits = draftSpendLimits();
+  if (!parsedLimits.ok) {
+    return fallbackDraft(input.context, 'over_budget', knowledgeUsed);
+  }
+  const reservationUsd = reservationUsdFor(promptChars);
+  const executionId = `eidraft_${randomBytes(12).toString('hex')}`.slice(0, 64);
+  const core = await loadCoreIndex();
+  const reserved = await core.reserveCoreSpend(input.db, {
+    organizationId: input.context.organizationId,
+    requestId: executionId,
+    executionId,
+    callSequence: 1,
+    callClass: DRAFT_CALL_CLASS,
+    reservationUsd,
+    pricingVersion: DRAFT_PRICING_VERSION,
+    limits:
+      parsedLimits.limits.taskLimitUsd === null && parsedLimits.limits.monthLimitUsd === null
+        ? SPEND_LIMITS_OFF
+        : parsedLimits.limits,
+    now: new Date(input.now),
+  });
+  if (reserved.outcome === 'refused') {
+    return fallbackDraft(input.context, 'over_budget', knowledgeUsed);
+  }
+
   try {
     const provider = input.deps?.provider ?? createEmailReplyDraftProvider();
     const drafted = await provider.draft({
@@ -216,6 +208,12 @@ export async function draftOwnerEmailIntelligenceReply(input: {
       ownerInstruction: input.context.instruction,
       sharedKnowledge: knowledge,
     });
+    await core.settleCoreSpend(input.db, {
+      organizationId: input.context.organizationId,
+      executionId,
+      callSequence: 1,
+      usage: settledUsage(drafted),
+    });
     const body = drafted.draftBody.trim();
     if (!body) {
       return fallbackDraft(input.context, 'ai_failed', knowledgeUsed);
@@ -228,6 +226,12 @@ export async function draftOwnerEmailIntelligenceReply(input: {
       knowledgeUsed,
     };
   } catch (error) {
+    await core.settleCoreSpend(input.db, {
+      organizationId: input.context.organizationId,
+      executionId,
+      callSequence: 1,
+      usage: null,
+    });
     const reason = isAiProviderError(error) ? error.code.toLowerCase() : 'ai_failed';
     return fallbackDraft(input.context, reason, knowledgeUsed);
   }

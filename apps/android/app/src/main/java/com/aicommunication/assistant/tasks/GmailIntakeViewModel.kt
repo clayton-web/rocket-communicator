@@ -152,6 +152,7 @@ class GmailIntakeViewModel(
                 attachmentPreview = null,
                 suggestedReply = "",
                 suggestedReplyOriginal = "",
+                suggestionSource = "",
                 replyInstruction = "",
                 invoiceLikely = false,
                 accountingRecipient = null,
@@ -184,6 +185,23 @@ class GmailIntakeViewModel(
     fun updateForwardIntro(value: String) {
         val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
         _uiState.value = current.copy(forwardIntro = value, forwardPreview = null)
+    }
+
+    fun suggestReply() {
+        val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
+        val selectedId = current.selectedId ?: return
+        if (!current.emailIntelligenceEnabled) return
+        viewModelScope.launch {
+            when (val result = repository.getEmailIntelligenceSuggestedReply(selectedId)) {
+                is OwnerApiResult.Success -> applySuggestedReply(selectedId, result.value)
+                OwnerApiResult.Unauthorized -> onSessionInvalidated()
+                else -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value =
+                        ready.copy(errorMessage = string(R.string.gmail_ei_reply_error))
+                }
+            }
+        }
     }
 
     fun regenerateSuggestedReply() {
@@ -714,21 +732,14 @@ class GmailIntakeViewModel(
         viewModelScope.launch {
             val history = repository.listEmailIntelligenceHistory(id)
             val attachments = repository.listEmailIntelligenceAttachments(id)
-            val suggested = repository.getEmailIntelligenceSuggestedReply(id)
             val current = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
             if (current.selectedId != id) return@launch
-            val suggestedValue = (suggested as? OwnerApiResult.Success)?.value
             _uiState.value =
                 current.copy(
                     history =
                     (history as? OwnerApiResult.Success)?.value?.messages ?: emptyList(),
                     attachments =
-                    (attachments as? OwnerApiResult.Success)?.value?.items ?: emptyList(),
-                    suggestedReply = suggestedValue?.suggestedBody.orEmpty(),
-                    suggestedReplyOriginal = suggestedValue?.suggestedBody.orEmpty(),
-                    invoiceLikely = suggestedValue?.invoiceLikely == true,
-                    accountingRecipient = suggestedValue?.accountingRecipient,
-                    forwardRecipient = suggestedValue?.accountingRecipient.orEmpty()
+                    (attachments as? OwnerApiResult.Success)?.value?.items ?: emptyList()
                 )
         }
     }
@@ -743,8 +754,11 @@ class GmailIntakeViewModel(
             ready.copy(
                 suggestedReply = value.suggestedBody,
                 suggestedReplyOriginal = value.suggestedBody,
+                suggestionSource = value.suggestionSource,
                 invoiceLikely = value.invoiceLikely,
-                accountingRecipient = value.accountingRecipient
+                accountingRecipient = value.accountingRecipient,
+                forwardRecipient =
+                ready.forwardRecipient.ifBlank { value.accountingRecipient.orEmpty() }
             )
     }
 

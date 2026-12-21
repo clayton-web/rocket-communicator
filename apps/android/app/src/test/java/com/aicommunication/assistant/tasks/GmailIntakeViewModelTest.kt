@@ -56,6 +56,95 @@ class GmailIntakeViewModelTest {
     }
 
     @Test
+    fun select_loadsHistoryAndAttachmentsWithoutRequestingASuggestedReply() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[${itemJson("evt_ei", "Invoice")}],"nextCursor":null}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
+        )
+        val vm = viewModel()
+        vm.load()
+        vm.awaitSettled()
+        vm.select("evt_ei")
+        vm.awaitSettled()
+
+        val ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertTrue(ready.emailIntelligenceEnabled)
+        assertEquals("", ready.suggestedReply)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals("/api/v1/gmail/intelligence/review/evt_ei/history", server.takeRequest().path)
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_ei/attachments",
+            server.takeRequest().path
+        )
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun suggestReply_requestsADraftOnlyAfterTheOwnerAsks() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[${itemJson("evt_ei", "Invoice")}],"nextCursor":null}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "communicationEventId":"evt_ei",
+                      "toAddress":"pat@example.com",
+                      "subject":"Re: Invoice",
+                      "suggestedBody":"[Basic draft — contextual suggestion unavailable]",
+                      "suggestedHash":"abc",
+                      "suggestionSource":"fallback",
+                      "invoiceLikely":true
+                    }
+                    """.trimIndent()
+                )
+        )
+        val vm = viewModel()
+        vm.load()
+        vm.awaitSettled()
+        vm.select("evt_ei")
+        vm.awaitSettled()
+        vm.suggestReply()
+        vm.awaitSettled()
+
+        val ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals("fallback", ready.suggestionSource)
+        assertTrue(ready.suggestedReply.startsWith("[Basic draft"))
+        server.takeRequest()
+        server.takeRequest()
+        server.takeRequest()
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_ei/suggested-reply",
+            server.takeRequest().path
+        )
+    }
+
+    @Test
     fun load_mapsIntakeItemsIntoReadyState() = runTest {
         enqueueIntake(itemJson("evt_1", "Please review"))
         val vm = viewModel()

@@ -46,7 +46,7 @@ export class OpenAiCompatibleEmailReplyDraftProvider implements EmailReplyDraftP
 
   async draft(input: EmailReplyDraftInput): Promise<EmailReplyDraftResult> {
     const maxChars = this.config.maxInputChars;
-    const { parsed, modelVersion } = await completeOpenAiCompatibleJsonObject({
+    const { parsed, modelVersion, usage } = await completeOpenAiCompatibleJsonObject({
       config: this.config,
       systemContent:
         'You draft an editable email reply for the Owner. ' + EMAIL_REPLY_DRAFT_SCHEMA_INSTRUCTION,
@@ -83,6 +83,8 @@ export class OpenAiCompatibleEmailReplyDraftProvider implements EmailReplyDraftP
           : trimmed,
       policyVersion: this.config.policyVersion,
       modelVersion,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
     };
   }
 }

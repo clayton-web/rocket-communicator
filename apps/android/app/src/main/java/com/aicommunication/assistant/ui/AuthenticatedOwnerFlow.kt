@@ -380,6 +380,7 @@ fun AuthenticatedOwnerFlow(
                 onOpenAttachment = gmailIntakeViewModel::openAttachment,
                 onSuggestedReplyChange = gmailIntakeViewModel::updateSuggestedReply,
                 onInstructionChange = gmailIntakeViewModel::updateReplyInstruction,
+                onSuggestReply = gmailIntakeViewModel::suggestReply,
                 onRegenerateReply = gmailIntakeViewModel::regenerateSuggestedReply,
                 onSendReply = gmailIntakeViewModel::sendSuggestedReply,
                 onForwardRecipientChange = gmailIntakeViewModel::updateForwardRecipient,

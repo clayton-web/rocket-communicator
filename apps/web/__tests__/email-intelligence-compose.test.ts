@@ -20,6 +20,8 @@ import {
 } from '@aicaa/db';
 import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
+import { setCoreIndexForTests } from '@/lib/core/core-db';
+import * as dbIndex from '@aicaa/db';
 import { getAuthenticatedOwner } from '@/lib/auth/require-owner';
 import { GET as listEiReview } from '@/app/api/v1/gmail/intelligence/review/route';
 import { GET as getSuggestedReply } from '@/app/api/v1/gmail/intelligence/review/[eventId]/suggested-reply/route';
@@ -183,9 +185,11 @@ describe('Email Intelligence replies, forwards, and audit', () => {
   beforeEach(async () => {
     process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
     installDbTestRuntime(db.prisma);
+    setCoreIndexForTests(dbIndex);
     vi.mocked(getAuthenticatedOwner).mockReset();
     authOwner();
     await db.prisma.emailIntelligenceSend.deleteMany();
+    await db.prisma.coreUsageRecord.deleteMany();
     await db.prisma.auditEvent.deleteMany();
     await db.prisma.emailAttention.deleteMany();
     await db.prisma.temporaryCommunicationExcerpt.deleteMany();
@@ -194,6 +198,9 @@ describe('Email Intelligence replies, forwards, and audit', () => {
 
   afterEach(() => {
     clearDbTestRuntime();
+    setCoreIndexForTests(null);
+    delete process.env.MONTH_LIMIT_USD;
+    delete process.env.TASK_LIMIT_USD;
   });
 
   it('returns 404 for new EI send routes before auth when the flag is off', async () => {
@@ -322,6 +329,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     );
     expect(disabled.suggestionSource).toBe('fallback');
     expect(disabled.suggestedBody).toContain('[Basic draft — contextual suggestion unavailable]');
+    expect(await db.prisma.coreUsageRecord.count({ where: { organizationId: ORG } })).toBe(0);
 
     const overBudget = await prepareOwnerEmailIntelligenceReply(
       { owner, db: db.prisma, now, requestId: 'req_fb_budget' },
@@ -356,6 +364,54 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     );
     expect(failed.suggestionSource).toBe('fallback');
     expect(await db.prisma.emailIntelligenceSend.count()).toBe(0);
+    const failedUsage = await db.prisma.coreUsageRecord.findMany({
+      where: { organizationId: ORG, kind: 'ai_cost_commitment' },
+    });
+    expect(failedUsage).toHaveLength(1);
+    expect(failedUsage[0]?.commitmentState).toBe('uncertain');
+  });
+
+  it('records EI draft spend and falls back once a configured monthly ceiling is reached', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_spend',
+      providerMessageId: 'msg_spend',
+    });
+    const provider = new MockEmailReplyDraftProvider({
+      handler: () => ({
+        draftBody: 'Thanks, I will review the invoice.',
+        policyVersion: 'ei-reply-draft-v1',
+        modelVersion: 'mock-reply-draft',
+        inputTokens: 2000,
+        outputTokens: 800,
+      }),
+    });
+    process.env.MONTH_LIMIT_USD = '0.0015';
+    let successful = 0;
+    let last = await prepareOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_spend_0' },
+      { communicationEventId: 'evt_spend' },
+      { draft: { provider } },
+    );
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (last.suggestionSource === 'ai') successful += 1;
+      else break;
+      last = await prepareOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: `req_spend_${attempt + 1}` },
+        { communicationEventId: 'evt_spend' },
+        { draft: { provider } },
+      );
+    }
+    expect(successful).toBeGreaterThan(1);
+    expect(last.suggestionSource).toBe('fallback');
+    expect(last.fallbackReason).toBe('over_budget');
+    const rows = await db.prisma.coreUsageRecord.findMany({
+      where: { organizationId: ORG, kind: 'ai_cost_commitment' },
+    });
+    expect(rows).toHaveLength(successful);
+    expect(rows.every((row) => row.commitmentState === 'settled')).toBe(true);
+    expect(rows.every((row) => (row.costAmount ?? 0) > 0)).toBe(true);
   });
 
   it('does not generate suggested replies during Gmail sync', async () => {

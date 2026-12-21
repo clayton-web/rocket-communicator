@@ -140,6 +140,8 @@ export interface EmailReplyDraftResult {
   draftBody: string;
   policyVersion: string;
   modelVersion: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
 }
 
 export interface EmailReplyDraftProvider {

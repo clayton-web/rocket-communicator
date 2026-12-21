@@ -194,6 +194,9 @@
     <string name="gmail_ei_attachment_binary">This attachment is ready to view as a file.</string>
     <string name="gmail_ei_excerpt_purged">Excerpt expired after 7 days.</string>
     <string name="gmail_ei_suggested_reply">Suggested reply</string>
+    <string name="gmail_ei_suggest_reply">Suggest reply</string>
+    <string name="gmail_ei_fallback_draft">Basic draft — contextual suggestion unavailable</string>
+    <string name="gmail_ei_suggestion_source_ai">Contextual suggestion</string>
     <string name="gmail_ei_instruction">Instruction</string>
     <string name="gmail_ei_regenerate_reply">Update suggested reply</string>
     <string name="gmail_ei_send_reply">Send reply</string>
