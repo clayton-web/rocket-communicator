@@ -312,9 +312,16 @@ describe('A8.5c: the MIME builder still admits no arbitrary header', () => {
 
   it('adds no threading or tracking header', () => {
     const code = readCode(MIME);
-    for (const forbidden of ['In-Reply-To', 'References', 'threadId']) {
-      expect(code.includes(forbidden)).toBe(false);
-    }
+    expect(code.includes('threadId')).toBe(false);
+    // Reply threading is opt-in via closed inReplyTo/references fields. Notifications,
+    // reminders, assignment emails, and forwards omit those fields and stay unthreaded.
+    expect(code).toContain(
+      'if (message.inReplyTo !== undefined || message.references !== undefined)',
+    );
+    const notification = readCode(RENDERER);
+    expect(notification.includes('In-Reply-To')).toBe(false);
+    expect(notification.includes('References')).toBe(false);
+    expect(notification.includes('inReplyTo')).toBe(false);
   });
 });
 

@@ -345,7 +345,14 @@ export {
   upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,
+  correctEmailAttentionClassification,
 } from './repositories/email-attention-repository.js';
+export {
+  getEmailIntelligenceSendByIdempotencyKey,
+  createEmailIntelligenceSend,
+  settleEmailIntelligenceSend,
+  type EmailIntelligenceSendRecord,
+} from './repositories/email-intelligence-send-repository.js';
 export {
   persistGmailSenderExclusion,
   removeGmailSenderExclusion,

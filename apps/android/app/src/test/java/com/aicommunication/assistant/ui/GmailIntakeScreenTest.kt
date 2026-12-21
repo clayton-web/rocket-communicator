@@ -298,6 +298,7 @@ class GmailIntakeScreenTest {
         composeRule.onNodeWithTag("gmail_ei_dismiss").assertIsDisplayed()
         composeRule.onNodeWithTag("gmail_ei_keep").performClick()
         assertEquals(1, kept)
+        composeRule.onNodeWithTag("gmail_ei_suggested_reply_label").assertIsDisplayed()
     }
 
     private fun item(id: String, subject: String) = GmailIntakeItemWire(

@@ -1,0 +1,603 @@
+import 'server-only';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH,
+  MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH,
+  MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
+  buildEmailIntelligenceDraftEditAuditNote,
+  buildEmailIntelligenceInstructionAuditNote,
+  buildEmailIntelligenceSendAuditNote,
+  buildSuggestedEmailReply,
+  looksLikeInvoiceEmail,
+  sanitizeEmailIntelligenceOwnerText,
+  type EmailIntelligenceSendKind,
+  type EmailIntelligenceSendStatus,
+} from '@aicaa/domain';
+import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { GmailRequestError } from './errors';
+import {
+  loadAuthorizedEvent,
+  loadOwnerGmailAccessToken,
+  type OwnerEmailIntelligenceContext,
+} from './email-intelligence-review-service';
+import { resolveEmailIntelligenceAccountingRecipient } from './email-intelligence-config';
+import { getAttachment, getMessage } from './gmail-api-client';
+import { getGmailAccessToken } from './access-token';
+import { createGmailTransport, type GmailRawSender } from './transport/gmail-transport';
+import { evaluateGmailSendCapabilityFromStored } from './transport/send-capability';
+import { buildGmailReply } from './outbound/gmail-reply';
+import { buildOwnerGmailForward } from './outbound/gmail-forward';
+import { assertValidAddressSpec } from './transport/mime';
+
+export interface EmailIntelligenceComposeDeps {
+  getAccessToken?: typeof getGmailAccessToken;
+  getMessage?: typeof getMessage;
+  getAttachment?: typeof getAttachment;
+  sendRaw?: GmailRawSender;
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function sendId(): string {
+  return `eis_${randomBytes(12).toString('hex')}`.slice(0, 64);
+}
+
+async function loadLiveExcerpt(
+  ctx: OwnerEmailIntelligenceContext,
+  communicationEventId: string,
+): Promise<string | null> {
+  const runtime = await loadDbRuntime();
+  const excerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
+    ctx.db,
+    ctx.owner.organizationId,
+    communicationEventId,
+  );
+  if (!excerpt || excerpt.purgedAt != null || excerpt.content.trim().length === 0) {
+    return null;
+  }
+  if (Date.parse(excerpt.purgeAt) <= Date.parse(ctx.now)) {
+    return null;
+  }
+  return excerpt.content;
+}
+
+async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promise<{
+  accessToken: string;
+  accountId: string;
+  fromEmail: string;
+}> {
+  const runtime = await loadDbRuntime();
+  const account = await runtime.getCommunicationAccountByOrganization(
+    ctx.db,
+    ctx.owner.organizationId,
+  );
+  if (!account || account.status !== 'connected') {
+    throw new GmailRequestError('conflict', 'Gmail is not connected.');
+  }
+  const credential = await runtime.getGmailOAuthCredentialByAccountId(
+    ctx.db,
+    ctx.owner.organizationId,
+    account.id,
+  );
+  const capability = evaluateGmailSendCapabilityFromStored({
+    connected: true,
+    grantedScopes: credential?.grantedScopes,
+  });
+  if (capability.state !== 'send_available') {
+    throw new GmailRequestError('conflict', 'Gmail send permission is required.');
+  }
+  return {
+    accessToken: '',
+    accountId: account.id,
+    fromEmail: account.emailAddress,
+  };
+}
+
+async function resolveAccessToken(
+  ctx: OwnerEmailIntelligenceContext,
+  deps?: EmailIntelligenceComposeDeps,
+): Promise<string> {
+  if (deps?.getAccessToken) {
+    return deps.getAccessToken({ refreshToken: 'unused' });
+  }
+  const token = await loadOwnerGmailAccessToken(ctx);
+  return token.accessToken;
+}
+
+export async function prepareOwnerEmailIntelligenceReply(
+  ctx: OwnerEmailIntelligenceContext,
+  input: { communicationEventId: string; instruction?: string | null },
+): Promise<{
+  communicationEventId: string;
+  toAddress: string;
+  subject: string;
+  suggestedBody: string;
+  suggestedHash: string;
+  invoiceLikely: boolean;
+  accountingRecipient: string | null;
+}> {
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  const runtime = await loadDbRuntime();
+  const attention = await runtime.getEmailAttentionByEventId(
+    ctx.db,
+    ctx.owner.organizationId,
+    event.id,
+  );
+  if (!attention) {
+    throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  const instruction = input.instruction
+    ? sanitizeEmailIntelligenceOwnerText(
+        input.instruction,
+        MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
+      )
+    : '';
+  if (instruction) {
+    await runtime.createAuditEvent(ctx.db, {
+      id: `aei_ins_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      organizationId: ctx.owner.organizationId,
+      actorKind: 'owner',
+      ownerId: ctx.owner.ownerId,
+      communicationAccountId: event.accountId ?? undefined,
+      communicationEventId: event.id,
+      action: 'email_intelligence.instruction',
+      outcome: 'succeeded',
+      note: buildEmailIntelligenceInstructionAuditNote({
+        communicationEventId: event.id,
+        instructionLength: instruction.length,
+        instructionHash: sha256Hex(instruction),
+      }),
+      requestId: ctx.requestId,
+      recordedAt: ctx.now,
+    });
+  }
+  const excerpt = await loadLiveExcerpt(ctx, event.id);
+  const suggestedBody = buildSuggestedEmailReply({
+    fromAddress: event.fromAddress,
+    subject: event.subject,
+    category: attention.category,
+    attentionLevel: attention.attentionLevel,
+    instruction: instruction || null,
+  });
+  return {
+    communicationEventId: event.id,
+    toAddress: event.fromAddress,
+    subject: event.subject ? `Re: ${event.subject.replace(/^(Re:\s*)+/i, '')}` : 'Re: (no subject)',
+    suggestedBody,
+    suggestedHash: sha256Hex(suggestedBody),
+    invoiceLikely: looksLikeInvoiceEmail({
+      subject: event.subject,
+      snippet: event.snippet,
+      excerpt,
+    }),
+    accountingRecipient: resolveEmailIntelligenceAccountingRecipient(),
+  };
+}
+
+export async function prepareOwnerEmailIntelligenceForward(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    kind?: 'forward' | 'invoice_forward';
+    recipientEmail?: string | null;
+    ownerIntro?: string | null;
+  },
+): Promise<{
+  communicationEventId: string;
+  kind: 'forward' | 'invoice_forward';
+  recipientEmail: string | null;
+  accountingRecipient: string | null;
+  invoiceLikely: boolean;
+  subject: string;
+  ownerIntro: string;
+  previewText: string;
+}> {
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  const excerpt = await loadLiveExcerpt(ctx, event.id);
+  const invoiceLikely = looksLikeInvoiceEmail({
+    subject: event.subject,
+    snippet: event.snippet,
+    excerpt,
+  });
+  const kind = input.kind === 'invoice_forward' ? 'invoice_forward' : 'forward';
+  const accountingRecipient = resolveEmailIntelligenceAccountingRecipient();
+  let recipientEmail: string | null = null;
+  if (input.recipientEmail) {
+    recipientEmail = assertValidAddressSpec(input.recipientEmail, 'recipient');
+  } else if (kind === 'invoice_forward' && accountingRecipient) {
+    recipientEmail = accountingRecipient;
+  }
+  const ownerIntro = sanitizeEmailIntelligenceOwnerText(
+    input.ownerIntro ?? (kind === 'invoice_forward' ? 'Please find the invoice attached.' : ''),
+    MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH,
+  );
+  const previewText = [
+    ownerIntro,
+    '',
+    '---------- Forwarded message ----------',
+    `From: ${event.fromAddress}`,
+    event.subject ? `Subject: ${event.subject}` : null,
+    '',
+    excerpt ?? event.snippet ?? '',
+  ]
+    .filter((line) => line != null)
+    .join('\n');
+  return {
+    communicationEventId: event.id,
+    kind,
+    recipientEmail,
+    accountingRecipient,
+    invoiceLikely,
+    subject: event.subject ? `Fwd: ${event.subject.replace(/^(Fwd:\s*)+/i, '')}` : 'Fwd:',
+    ownerIntro,
+    previewText,
+  };
+}
+
+async function recordDraftEditAudit(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    eventId: string;
+    accountId: string | null;
+    kind: EmailIntelligenceSendKind;
+    suggested: string;
+    finalText: string;
+  },
+): Promise<void> {
+  const runtime = await loadDbRuntime();
+  const suggestedHash = sha256Hex(input.suggested);
+  const finalHash = sha256Hex(input.finalText);
+  await runtime.createAuditEvent(ctx.db, {
+    id: `aei_dft_${input.eventId}_${Date.parse(ctx.now)}`.slice(0, 64),
+    organizationId: ctx.owner.organizationId,
+    actorKind: 'owner',
+    ownerId: ctx.owner.ownerId,
+    communicationAccountId: input.accountId ?? undefined,
+    communicationEventId: input.eventId,
+    action: 'email_intelligence.draft_edit',
+    outcome: 'succeeded',
+    note: buildEmailIntelligenceDraftEditAuditNote({
+      communicationEventId: input.eventId,
+      kind: input.kind,
+      edited: suggestedHash !== finalHash,
+      suggestedLength: input.suggested.length,
+      finalLength: input.finalText.length,
+      suggestedHash,
+      finalHash,
+    }),
+    requestId: ctx.requestId,
+    recordedAt: ctx.now,
+  });
+}
+
+async function recordSendAudit(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    eventId: string;
+    accountId: string | null;
+    threadId: string;
+    sendKind: EmailIntelligenceSendKind;
+    status: EmailIntelligenceSendStatus;
+    sendId: string;
+    failureCode?: string | null;
+    outcome: 'succeeded' | 'failed';
+  },
+): Promise<void> {
+  const runtime = await loadDbRuntime();
+  await runtime.createAuditEvent(ctx.db, {
+    id: `aei_snd_${input.sendId}`.slice(0, 64),
+    organizationId: ctx.owner.organizationId,
+    actorKind: 'owner',
+    ownerId: ctx.owner.ownerId,
+    communicationAccountId: input.accountId ?? undefined,
+    communicationEventId: input.eventId,
+    action:
+      input.sendKind === 'reply'
+        ? 'email_intelligence.reply_send'
+        : input.sendKind === 'invoice_forward'
+          ? 'email_intelligence.invoice_fwd'
+          : 'email_intelligence.forward_send',
+    outcome: input.outcome,
+    note: buildEmailIntelligenceSendAuditNote({
+      communicationEventId: input.eventId,
+      providerThreadId: input.threadId,
+      sendKind: input.sendKind,
+      status: input.status,
+      sendId: input.sendId,
+      failureCode: input.failureCode,
+    }),
+    requestId: ctx.requestId,
+    recordedAt: ctx.now,
+  });
+}
+
+export async function sendOwnerEmailIntelligenceReply(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    body: string;
+    suggestedBody?: string | null;
+    idempotencyKey: string;
+  },
+  deps?: EmailIntelligenceComposeDeps,
+): Promise<{
+  id: string;
+  status: EmailIntelligenceSendStatus;
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+}> {
+  const body = sanitizeEmailIntelligenceOwnerText(input.body, MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH);
+  if (!body) {
+    throw new GmailRequestError('validation', 'Reply body is required.');
+  }
+  return executeOwnerSend(
+    ctx,
+    {
+      communicationEventId: input.communicationEventId,
+      kind: 'reply',
+      idempotencyKey: input.idempotencyKey,
+      fingerprintSource: `reply:${body}`,
+      suggested: input.suggestedBody ?? '',
+      finalText: body,
+    },
+    deps,
+    async ({ event, fromEmail, accessToken }) => {
+      const source = await (deps?.getMessage ?? getMessage)({
+        accessToken,
+        messageId: event.providerMessageId,
+      });
+      const built = buildGmailReply({
+        from: { email: fromEmail },
+        to: { email: event.fromAddress },
+        textBody: body,
+        source,
+      });
+      if (!built.ok) {
+        return { ok: false as const, failureCode: built.failure.code, ambiguous: false };
+      }
+      const transport = createGmailTransport({ sendRaw: deps?.sendRaw });
+      const sent = await transport.send({
+        accessToken,
+        message: built.message,
+        threadId: built.threadId,
+        requestId: ctx.requestId,
+      });
+      if (!sent.ok) {
+        return {
+          ok: false as const,
+          failureCode: sent.failure.code,
+          ambiguous: sent.failure.ambiguous,
+        };
+      }
+      return {
+        ok: true as const,
+        providerMessageId: sent.acceptance.providerMessageId,
+        providerThreadId: sent.acceptance.providerThreadId ?? built.threadId,
+      };
+    },
+  );
+}
+
+export async function sendOwnerEmailIntelligenceForward(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    kind: 'forward' | 'invoice_forward';
+    recipientEmail: string;
+    ownerIntro: string;
+    suggestedIntro?: string | null;
+    idempotencyKey: string;
+  },
+  deps?: EmailIntelligenceComposeDeps,
+): Promise<{
+  id: string;
+  status: EmailIntelligenceSendStatus;
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+}> {
+  let recipientEmail: string;
+  try {
+    recipientEmail = assertValidAddressSpec(input.recipientEmail, 'recipient');
+  } catch {
+    throw new GmailRequestError('validation', 'Forward recipient is invalid.');
+  }
+  const ownerIntro = sanitizeEmailIntelligenceOwnerText(
+    input.ownerIntro,
+    MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH,
+  );
+  return executeOwnerSend(
+    ctx,
+    {
+      communicationEventId: input.communicationEventId,
+      kind: input.kind,
+      idempotencyKey: input.idempotencyKey,
+      fingerprintSource: `${input.kind}:${recipientEmail}:${ownerIntro}`,
+      suggested: input.suggestedIntro ?? '',
+      finalText: ownerIntro,
+    },
+    deps,
+    async ({ event, fromEmail, accessToken, accountId }) => {
+      const built = await buildOwnerGmailForward(
+        {
+          from: { email: fromEmail },
+          to: { email: recipientEmail },
+          ownerIntro,
+          source: {
+            providerMessageId: event.providerMessageId,
+            organizationId: ctx.owner.organizationId,
+            accountId,
+          },
+        },
+        {
+          accessToken,
+          getMessage: deps?.getMessage ?? getMessage,
+          getAttachment: deps?.getAttachment ?? getAttachment,
+        },
+      );
+      if (!built.ok) {
+        return { ok: false as const, failureCode: built.failure.code, ambiguous: false };
+      }
+      const transport = createGmailTransport({ sendRaw: deps?.sendRaw });
+      const sent = await transport.send({
+        accessToken,
+        message: built.message,
+        requestId: ctx.requestId,
+      });
+      if (!sent.ok) {
+        return {
+          ok: false as const,
+          failureCode: sent.failure.code,
+          ambiguous: sent.failure.ambiguous,
+        };
+      }
+      return {
+        ok: true as const,
+        providerMessageId: sent.acceptance.providerMessageId,
+        providerThreadId: sent.acceptance.providerThreadId ?? null,
+      };
+    },
+  );
+}
+
+async function executeOwnerSend(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    kind: EmailIntelligenceSendKind;
+    idempotencyKey: string;
+    fingerprintSource: string;
+    suggested: string;
+    finalText: string;
+  },
+  deps: EmailIntelligenceComposeDeps | undefined,
+  send: (ready: {
+    event: Awaited<ReturnType<typeof loadAuthorizedEvent>>;
+    fromEmail: string;
+    accessToken: string;
+    accountId: string;
+  }) => Promise<
+    | { ok: true; providerMessageId: string; providerThreadId: string | null }
+    | { ok: false; failureCode: string; ambiguous: boolean }
+  >,
+): Promise<{
+  id: string;
+  status: EmailIntelligenceSendStatus;
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+}> {
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  const ready = await requireSendCapability(ctx);
+  if (event.accountId !== ready.accountId) {
+    throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  const runtime = await loadDbRuntime();
+  const fingerprint = sha256Hex(
+    `${ctx.owner.organizationId}:${event.id}:${input.kind}:${input.fingerprintSource}`,
+  );
+  const existing = await runtime.getEmailIntelligenceSendByIdempotencyKey(
+    ctx.db,
+    ctx.owner.organizationId,
+    input.idempotencyKey,
+  );
+  if (existing) {
+    if (existing.requestFingerprint !== fingerprint) {
+      throw new GmailRequestError(
+        'conflict',
+        'Idempotency-Key was already used for a different request.',
+      );
+    }
+    if (existing.status === 'pending' || existing.status === 'ambiguous') {
+      throw new GmailRequestError(
+        'conflict',
+        'This send is awaiting reconciliation and will not be retried automatically.',
+      );
+    }
+    return {
+      id: existing.id,
+      status: existing.status,
+      providerMessageId: existing.providerMessageId,
+      providerThreadId: existing.providerThreadId,
+    };
+  }
+
+  await recordDraftEditAudit(ctx, {
+    eventId: event.id,
+    accountId: event.accountId,
+    kind: input.kind,
+    suggested: input.suggested,
+    finalText: input.finalText,
+  });
+
+  const created = await runtime.createEmailIntelligenceSend(ctx.db, {
+    id: sendId(),
+    organizationId: ctx.owner.organizationId,
+    communicationEventId: event.id,
+    communicationAccountId: ready.accountId,
+    kind: input.kind,
+    idempotencyKey: input.idempotencyKey,
+    requestFingerprint: fingerprint,
+    createdAt: ctx.now,
+  });
+
+  const accessToken = await resolveAccessToken(ctx, deps);
+  const result = await send({
+    event,
+    fromEmail: ready.fromEmail,
+    accessToken,
+    accountId: ready.accountId,
+  });
+
+  if (result.ok) {
+    const settled = await runtime.settleEmailIntelligenceSend(ctx.db, {
+      organizationId: ctx.owner.organizationId,
+      id: created.id,
+      status: 'accepted',
+      providerMessageId: result.providerMessageId,
+      providerThreadId: result.providerThreadId,
+      updatedAt: ctx.now,
+    });
+    await recordSendAudit(ctx, {
+      eventId: event.id,
+      accountId: event.accountId,
+      threadId: event.providerThreadId,
+      sendKind: input.kind,
+      status: 'accepted',
+      sendId: created.id,
+      outcome: 'succeeded',
+    });
+    return {
+      id: settled.id,
+      status: settled.status,
+      providerMessageId: settled.providerMessageId,
+      providerThreadId: settled.providerThreadId,
+    };
+  }
+
+  const status: EmailIntelligenceSendStatus = result.ambiguous ? 'ambiguous' : 'failed';
+  await runtime.settleEmailIntelligenceSend(ctx.db, {
+    organizationId: ctx.owner.organizationId,
+    id: created.id,
+    status,
+    failureCode: result.failureCode,
+    updatedAt: ctx.now,
+  });
+  await recordSendAudit(ctx, {
+    eventId: event.id,
+    accountId: event.accountId,
+    threadId: event.providerThreadId,
+    sendKind: input.kind,
+    status,
+    sendId: created.id,
+    failureCode: result.failureCode,
+    outcome: 'failed',
+  });
+  if (result.ambiguous) {
+    throw new GmailRequestError(
+      'conflict',
+      'This send is awaiting reconciliation and will not be retried automatically.',
+    );
+  }
+  throw new GmailRequestError('validation', 'The message could not be sent.');
+}

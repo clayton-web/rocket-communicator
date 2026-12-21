@@ -188,6 +188,16 @@ paths:
     $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1attachments'
   /api/v1/gmail/intelligence/review/{eventId}/attachments/{attachmentId}:
     $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1attachments~1{attachmentId}'
+  /api/v1/gmail/intelligence/corrections:
+    $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1corrections'
+  /api/v1/gmail/intelligence/review/{eventId}/suggested-reply:
+    $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1suggested-reply'
+  /api/v1/gmail/intelligence/review/{eventId}/reply:
+    $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1reply'
+  /api/v1/gmail/intelligence/review/{eventId}/forward/prepare:
+    $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1forward~1prepare'
+  /api/v1/gmail/intelligence/review/{eventId}/forward:
+    $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1intelligence~1review~1{eventId}~1forward'
   /api/v1/gmail/reviews:
     $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1reviews'
   /api/v1/gmail/sender-exclusions:
@@ -396,6 +406,20 @@ components:
       $ref: './components/schemas/gmail.yaml#/components/schemas/EmailIntelligenceHistoryMessage'
     EmailIntelligenceAttachmentItem:
       $ref: './components/schemas/gmail.yaml#/components/schemas/EmailIntelligenceAttachmentItem'
+    CreateEmailIntelligenceCorrectionRequest:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/CreateEmailIntelligenceCorrectionRequest'
+    EmailIntelligenceSuggestedReply:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/EmailIntelligenceSuggestedReply'
+    SendEmailIntelligenceReplyRequest:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/SendEmailIntelligenceReplyRequest'
+    PrepareEmailIntelligenceForwardRequest:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/PrepareEmailIntelligenceForwardRequest'
+    EmailIntelligenceForwardPreview:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/EmailIntelligenceForwardPreview'
+    SendEmailIntelligenceForwardRequest:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/SendEmailIntelligenceForwardRequest'
+    EmailIntelligenceSendResponse:
+      $ref: './components/schemas/gmail.yaml#/components/schemas/EmailIntelligenceSendResponse'
     CreateMessagesReviewRequest:
       $ref: './components/schemas/messages.yaml#/components/schemas/CreateMessagesReviewRequest'
     MessagesReviewResponse:

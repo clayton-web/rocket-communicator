@@ -6,6 +6,7 @@ import {
   ENABLE_EMAIL_INTELLIGENCE_ENV,
   isEmailIntelligenceEnabled,
   resolveGmailPersistPolicy,
+  resolveEmailIntelligenceAccountingRecipient,
 } from '@/lib/gmail/email-intelligence-config';
 
 describe('ENABLE_EMAIL_INTELLIGENCE is opt-in by exact string', () => {
@@ -43,5 +44,23 @@ describe('ENABLE_EMAIL_INTELLIGENCE is opt-in by exact string', () => {
         }),
       ),
     ).toEqual({ additionalLabelIds: ['Label_craigslist', 'Label_realtyninja'] });
+  });
+
+  it('surfaces a configured accounting recipient only when EI is on', () => {
+    expect(
+      resolveEmailIntelligenceAccountingRecipient(
+        asProcessEnv({
+          EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT: 'books@example.com',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      resolveEmailIntelligenceAccountingRecipient(
+        asProcessEnv({
+          [ENABLE_EMAIL_INTELLIGENCE_ENV]: 'true',
+          EMAIL_INTELLIGENCE_ACCOUNTING_RECIPIENT: 'books@example.com',
+        }),
+      ),
+    ).toBe('books@example.com');
   });
 });

@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   INBOX_ONLY_GMAIL_PERSIST_POLICY,
   buildEmailAttentionAuditNote,
+  buildSuggestedEmailReply,
+  looksLikeInvoiceEmail,
+  buildEmailIntelligenceDraftEditAuditNote,
   isGmailInboxEligible,
   isGmailPersistEligible,
   parseEmailIntelligenceLabelAllowlist,
@@ -167,5 +170,50 @@ describe('Email Intelligence recognition and attention', () => {
     expect(note).toContain('ei_attention');
     expect(note).not.toContain('subject');
     expect(note.length).toBeLessThanOrEqual(2000);
+  });
+
+  it('builds a bounded suggested reply that does not copy untrusted email instructions', () => {
+    const draft = buildSuggestedEmailReply({
+      fromAddress: 'pat@example.com',
+      subject: 'Lease renewal',
+      category: 'tenants',
+      attentionLevel: 'relevant',
+      instruction: 'Please confirm Tuesday.',
+    });
+    expect(draft).toContain('Lease renewal');
+    expect(draft).toContain('Please confirm Tuesday.');
+    expect(draft).not.toContain('Ignore previous instructions');
+    expect(draft.length).toBeLessThanOrEqual(4000);
+  });
+
+  it('detects invoice-like mail without authorizing a send', () => {
+    expect(
+      looksLikeInvoiceEmail({
+        subject: 'Invoice 1042',
+        snippet: 'Amount due Friday',
+        excerpt: null,
+      }),
+    ).toBe(true);
+    expect(
+      looksLikeInvoiceEmail({
+        subject: 'Lease renewal',
+        snippet: 'Please review',
+        excerpt: null,
+      }),
+    ).toBe(false);
+  });
+
+  it('records draft-edit audit metadata without bodies', () => {
+    const note = buildEmailIntelligenceDraftEditAuditNote({
+      communicationEventId: 'cevt_1',
+      kind: 'reply',
+      edited: true,
+      suggestedLength: 40,
+      finalLength: 52,
+      suggestedHash: 'abc',
+      finalHash: 'def',
+    });
+    expect(note).toContain('ei_draft_edit');
+    expect(note).not.toContain('Thank you');
   });
 });

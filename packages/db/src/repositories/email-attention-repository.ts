@@ -186,3 +186,34 @@ export async function markEmailAttentionShown(
   });
   return mapEmailAttention(row);
 }
+
+/** Owner category/level correction. Does not change Keep/Later/Dismiss state. */
+export async function correctEmailAttentionClassification(
+  db: Client,
+  input: {
+    organizationId: string;
+    communicationEventId: string;
+    category: EmailAttentionCategory;
+    attentionLevel: EmailAttentionLevel;
+  },
+): Promise<EmailAttentionRecord> {
+  if (!isEmailAttentionCategory(input.category) || !isEmailAttentionLevel(input.attentionLevel)) {
+    throw persistenceValidation('EmailAttention correction values are invalid.');
+  }
+  const existing = await getEmailAttentionByEventId(
+    db,
+    input.organizationId,
+    input.communicationEventId,
+  );
+  if (!existing) {
+    throw persistenceValidation('EmailAttention record not found for correction.');
+  }
+  const row = await db.emailAttention.update({
+    where: { id: existing.id },
+    data: {
+      category: input.category,
+      attentionLevel: input.attentionLevel,
+    },
+  });
+  return mapEmailAttention(row);
+}

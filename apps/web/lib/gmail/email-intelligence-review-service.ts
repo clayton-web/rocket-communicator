@@ -1,12 +1,17 @@
 import 'server-only';
 import {
   buildEmailAttentionAuditNote,
+  buildEmailIntelligenceCorrectionAuditNote,
+  isEmailAttentionCategory,
+  isEmailAttentionLevel,
   isGmailInboxEligible,
   isGmailPersistEligible,
   normalizeEmailIntelligenceSender,
   recognizeProfessionalEmail,
   shouldSurfaceEmailAttention,
   type CommunicationEvent,
+  type EmailAttentionCategory,
+  type EmailAttentionLevel,
   type EmailAttentionRecord,
   type EmailAttentionState,
   type OwnerActor,
@@ -66,7 +71,7 @@ function eventIsReviewEligible(event: CommunicationEvent, excludedSenders: Set<s
   return isGmailPersistEligible(event.labelIds, resolveGmailPersistPolicy());
 }
 
-async function loadAuthorizedEvent(
+export async function loadAuthorizedEvent(
   ctx: OwnerEmailIntelligenceContext,
   communicationEventId: string,
 ): Promise<CommunicationEvent> {
@@ -331,6 +336,58 @@ export async function recordOwnerEmailIntelligenceDecision(
   return decided;
 }
 
+export async function correctOwnerEmailIntelligenceClassification(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    category: EmailAttentionCategory;
+    attentionLevel: EmailAttentionLevel;
+  },
+): Promise<EmailAttentionRecord> {
+  if (!isEmailAttentionCategory(input.category) || !isEmailAttentionLevel(input.attentionLevel)) {
+    throw new GmailRequestError('validation', 'Category or attention level is invalid.');
+  }
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  const runtime = await loadDbRuntime();
+  const existing = await runtime.getEmailAttentionByEventId(
+    ctx.db,
+    ctx.owner.organizationId,
+    event.id,
+  );
+  if (!existing) {
+    throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  return ctx.db.$transaction(async (tx) => {
+    const attention = await runtime.correctEmailAttentionClassification(tx, {
+      organizationId: ctx.owner.organizationId,
+      communicationEventId: event.id,
+      category: input.category,
+      attentionLevel: input.attentionLevel,
+    });
+    await runtime.createAuditEvent(tx, {
+      id: `aei_cor_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      organizationId: ctx.owner.organizationId,
+      actorKind: 'owner',
+      ownerId: ctx.owner.ownerId,
+      communicationAccountId: event.accountId ?? undefined,
+      communicationEventId: event.id,
+      action: 'email_intelligence.correction',
+      outcome: 'succeeded',
+      note: buildEmailIntelligenceCorrectionAuditNote({
+        communicationEventId: event.id,
+        providerThreadId: event.providerThreadId,
+        previousCategory: existing.category,
+        previousLevel: existing.attentionLevel,
+        category: attention.category,
+        attentionLevel: attention.attentionLevel,
+      }),
+      requestId: ctx.requestId,
+      recordedAt: ctx.now,
+    });
+    return attention;
+  });
+}
+
 export async function listOwnerEmailIntelligenceHistory(
   ctx: OwnerEmailIntelligenceContext,
   communicationEventId: string,
@@ -376,7 +433,7 @@ export async function listOwnerEmailIntelligenceHistory(
   };
 }
 
-async function loadOwnerGmailAccessToken(ctx: OwnerEmailIntelligenceContext): Promise<{
+export async function loadOwnerGmailAccessToken(ctx: OwnerEmailIntelligenceContext): Promise<{
   accessToken: string;
   accountId: string;
 }> {

@@ -497,3 +497,140 @@ components:
           type:
             - integer
             - 'null'
+    CreateEmailIntelligenceCorrectionRequest:
+      type: object
+      additionalProperties: false
+      required: [communicationEventId, category, attentionLevel]
+      properties:
+        communicationEventId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        category:
+          type: string
+          enum: [clients, tenants, vendors, office_industry]
+        attentionLevel:
+          type: string
+          enum: [urgent, relevant, other]
+    EmailIntelligenceSuggestedReply:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - toAddress
+        - subject
+        - suggestedBody
+        - suggestedHash
+        - invoiceLikely
+      properties:
+        communicationEventId:
+          type: string
+        toAddress:
+          type: string
+        subject:
+          type: string
+        suggestedBody:
+          type: string
+        suggestedHash:
+          type: string
+        invoiceLikely:
+          type: boolean
+        accountingRecipient:
+          type:
+            - string
+            - 'null'
+    SendEmailIntelligenceReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        suggestedBody:
+          type:
+            - string
+            - 'null'
+          maxLength: 4000
+    PrepareEmailIntelligenceForwardRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type:
+            - string
+            - 'null'
+        ownerIntro:
+          type:
+            - string
+            - 'null'
+    EmailIntelligenceForwardPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - kind
+        - invoiceLikely
+        - subject
+        - ownerIntro
+        - previewText
+      properties:
+        communicationEventId:
+          type: string
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type:
+            - string
+            - 'null'
+        accountingRecipient:
+          type:
+            - string
+            - 'null'
+        invoiceLikely:
+          type: boolean
+        subject:
+          type: string
+        ownerIntro:
+          type: string
+        previewText:
+          type: string
+    SendEmailIntelligenceForwardRequest:
+      type: object
+      additionalProperties: false
+      required: [recipientEmail, ownerIntro]
+      properties:
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type: string
+        ownerIntro:
+          type: string
+        suggestedIntro:
+          type:
+            - string
+            - 'null'
+    EmailIntelligenceSendResponse:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [pending, accepted, failed, ambiguous]
+        providerMessageId:
+          type:
+            - string
+            - 'null'
+        providerThreadId:
+          type:
+            - string
+            - 'null'

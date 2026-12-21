@@ -176,7 +176,13 @@ export {
   upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,
+  correctEmailAttentionClassification,
 } from './repositories/email-attention-repository.js';
+export {
+  getEmailIntelligenceSendByIdempotencyKey,
+  createEmailIntelligenceSend,
+  settleEmailIntelligenceSend,
+} from './repositories/email-intelligence-send-repository.js';
 
 // A5.3 Owner Gmail OAuth / connection surface (server-only runtime bridge).
 export {

@@ -218,13 +218,18 @@ function buildSummaryHtmlBlock(summaryLines: string[]): string {
   return `<p>Assignment summary:</p>\n<ul>${items}</ul>`;
 }
 
-/** Assemble the forward, fetching source + attachments. Fails before send when incomplete. */
-export async function buildGmailForward(
-  input: GmailForwardInput,
-  deps: GmailForwardDeps,
-): Promise<GmailForwardBuildResult> {
-  const { source } = input;
+interface AssembledForwardSource {
+  extracted: ExtractedSource;
+  fetched: OutboundAttachment[];
+  inlineImages: OutboundAttachment[];
+}
 
+async function assembleForwardSource(
+  source: GmailForwardSource,
+  deps: GmailForwardDeps,
+): Promise<
+  { ok: true; assembled: AssembledForwardSource } | { ok: false; failure: TransportFailure }
+> {
   if (!source.providerMessageId || !source.organizationId || !source.accountId) {
     return {
       ok: false,
@@ -232,7 +237,6 @@ export async function buildGmailForward(
     };
   }
 
-  // 1) Read the EXACT source message. A read failure means the source is unavailable.
   let message: GmailMessage;
   try {
     message = await deps.getMessage({
@@ -250,19 +254,14 @@ export async function buildGmailForward(
   const originalMessageAvailable =
     extracted.plainText !== undefined || extracted.html !== undefined;
 
-  // 2) Decide which attachments are required.
   const requiredIds = source.approvedAttachmentIds
     ? new Set(source.approvedAttachmentIds)
     : new Set(extracted.attachments.map((a) => a.attachmentId));
   const requiredAttachments = extracted.attachments.filter((a) => requiredIds.has(a.attachmentId));
 
-  // If specific attachments were approved but are not present on the message, the forward is
-  // incomplete — a required attachment cannot be assembled.
   const presentIds = new Set(extracted.attachments.map((a) => a.attachmentId));
   const missingApproved = source.approvedAttachmentIds?.some((id) => !presentIds.has(id)) ?? false;
 
-  // 3) Inline-image shape validation: every cid referenced by HTML must map to a fetchable inline
-  // part; otherwise reject as unsupported rather than send broken HTML.
   if (extracted.html) {
     const cidRefs = extractCidReferences(extracted.html);
     for (const cid of cidRefs) {
@@ -273,7 +272,6 @@ export async function buildGmailForward(
           failure: transportFailure('GMAIL_UNSUPPORTED_SOURCE_SHAPE', 'inline_cid'),
         };
       }
-      // Ensure inline images we must render are also in the required set.
       requiredIds.add(match.attachmentId);
       if (!requiredAttachments.some((a) => a.attachmentId === match.attachmentId)) {
         requiredAttachments.push(match);
@@ -281,12 +279,10 @@ export async function buildGmailForward(
     }
   }
 
-  // 4) Enforce ceilings on count before fetching bytes.
   if (requiredAttachments.length > GMAIL_FORWARD_MAX_ATTACHMENTS) {
     return { ok: false, failure: transportFailure('GMAIL_MESSAGE_TOO_LARGE', 'attachment_count') };
   }
 
-  // 5) Fetch all required attachment bytes. Any failure → incomplete forward.
   const fetched: OutboundAttachment[] = [];
   const inlineImages: OutboundAttachment[] = [];
   let allRequiredAttachmentsAvailable = !missingApproved;
@@ -334,7 +330,6 @@ export async function buildGmailForward(
     }
   }
 
-  // 6) D088 incomplete-forward policy gate (domain-owned decision).
   const preflight = evaluateIncompleteForwardPreflight('gmail_forward', {
     originalMessageAvailable,
     allRequiredAttachmentsAvailable,
@@ -350,7 +345,20 @@ export async function buildGmailForward(
     };
   }
 
-  // 7) Compose bodies. Plain text is always produced (derived from HTML when needed).
+  return { ok: true, assembled: { extracted, fetched, inlineImages } };
+}
+
+/** Assemble the forward, fetching source + attachments. Fails before send when incomplete. */
+export async function buildGmailForward(
+  input: GmailForwardInput,
+  deps: GmailForwardDeps,
+): Promise<GmailForwardBuildResult> {
+  const loaded = await assembleForwardSource(input.source, deps);
+  if (!loaded.ok) {
+    return loaded;
+  }
+  const { extracted, fetched, inlineImages } = loaded.assembled;
+
   const subject = normalizeForwardSubject(extracted.headers.subject);
   const intro = input.ownerIntro.trim();
 
@@ -398,4 +406,65 @@ export async function buildGmailForward(
   };
 
   return { ok: true, message: message_ };
+}
+
+export interface OwnerGmailForwardInput {
+  from: OutboundAddress;
+  to: OutboundAddress;
+  ownerIntro: string;
+  source: GmailForwardSource;
+}
+
+/**
+ * Owner-initiated EI forward. Reuses the same source fetch, attachment ceilings, and
+ * incomplete-forward fail-closed policy as assignment forwards. Creates a new thread.
+ * Never includes a capability URL. Never sends by itself.
+ */
+export async function buildOwnerGmailForward(
+  input: OwnerGmailForwardInput,
+  deps: GmailForwardDeps,
+): Promise<GmailForwardBuildResult> {
+  const loaded = await assembleForwardSource(input.source, deps);
+  if (!loaded.ok) {
+    return loaded;
+  }
+  const { extracted, fetched, inlineImages } = loaded.assembled;
+  const subject = normalizeForwardSubject(extracted.headers.subject);
+  const intro = input.ownerIntro.trim();
+  const originalText =
+    extracted.plainText ?? (extracted.html ? stripHtmlToText(extracted.html) : '');
+  const textBody = [
+    intro,
+    '',
+    buildForwardedHeaderTextBlock(extracted.headers),
+    '',
+    originalText,
+  ].join('\n');
+
+  let htmlBody: string | undefined;
+  if (extracted.html) {
+    htmlBody = [
+      '<!DOCTYPE html><html><body>',
+      `<p>${escapeHtml(intro)}</p>`,
+      buildForwardedHeaderHtmlBlock(extracted.headers),
+      '<div>',
+      extracted.html,
+      '</div>',
+      '</body></html>',
+    ].join('\n');
+  }
+
+  return {
+    ok: true,
+    message: {
+      from: input.from,
+      to: input.to,
+      subject,
+      textBody,
+      htmlBody,
+      attachments: fetched.length > 0 ? fetched : undefined,
+      inlineImages: inlineImages.length > 0 ? inlineImages : undefined,
+      deliveryPath: 'gmail_forward',
+    },
+  };
 }

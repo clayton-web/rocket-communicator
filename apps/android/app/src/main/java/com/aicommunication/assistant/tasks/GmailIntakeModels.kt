@@ -155,3 +155,89 @@ data class EmailIntelligenceAttachmentListWire(
     @Json(name = "items")
     val items: List<EmailIntelligenceAttachmentItemWire> = emptyList()
 )
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceSuggestedReplyWire(
+    @Json(name = "communicationEventId")
+    val communicationEventId: String,
+    @Json(name = "toAddress")
+    val toAddress: String,
+    @Json(name = "subject")
+    val subject: String,
+    @Json(name = "suggestedBody")
+    val suggestedBody: String,
+    @Json(name = "suggestedHash")
+    val suggestedHash: String,
+    @Json(name = "invoiceLikely")
+    val invoiceLikely: Boolean = false,
+    @Json(name = "accountingRecipient")
+    val accountingRecipient: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceInstructionRequestWire(
+    @Json(name = "instruction")
+    val instruction: String
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceReplyRequestWire(
+    @Json(name = "body")
+    val body: String,
+    @Json(name = "suggestedBody")
+    val suggestedBody: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceForwardPrepareRequestWire(
+    @Json(name = "kind")
+    val kind: String,
+    @Json(name = "recipientEmail")
+    val recipientEmail: String? = null,
+    @Json(name = "ownerIntro")
+    val ownerIntro: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceForwardPreviewWire(
+    @Json(name = "communicationEventId")
+    val communicationEventId: String,
+    @Json(name = "kind")
+    val kind: String,
+    @Json(name = "recipientEmail")
+    val recipientEmail: String? = null,
+    @Json(name = "accountingRecipient")
+    val accountingRecipient: String? = null,
+    @Json(name = "invoiceLikely")
+    val invoiceLikely: Boolean = false,
+    @Json(name = "subject")
+    val subject: String,
+    @Json(name = "ownerIntro")
+    val ownerIntro: String,
+    @Json(name = "previewText")
+    val previewText: String
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceForwardSendRequestWire(
+    @Json(name = "kind")
+    val kind: String,
+    @Json(name = "recipientEmail")
+    val recipientEmail: String,
+    @Json(name = "ownerIntro")
+    val ownerIntro: String,
+    @Json(name = "suggestedIntro")
+    val suggestedIntro: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class EmailIntelligenceSendResponseWire(
+    @Json(name = "id")
+    val id: String,
+    @Json(name = "status")
+    val status: String,
+    @Json(name = "providerMessageId")
+    val providerMessageId: String? = null,
+    @Json(name = "providerThreadId")
+    val providerThreadId: String? = null
+)

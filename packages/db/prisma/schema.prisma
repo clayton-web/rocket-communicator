@@ -1652,3 +1652,25 @@ model EmailAttention {
   @@index([organizationId, state, laterUntil])
   @@map("email_attention")
 }
+
+/// Durable EI reply/forward send attempts. Idempotency and ambiguous-send reconciliation.
+/// No message body, excerpt, or attachment bytes.
+model EmailIntelligenceSend {
+  id                     String    @id @db.VarChar(64)
+  organizationId         String    @map("organization_id") @db.VarChar(64)
+  communicationEventId   String    @map("communication_event_id") @db.VarChar(64)
+  communicationAccountId String    @map("communication_account_id") @db.VarChar(64)
+  kind                   String    @db.VarChar(32)
+  status                 String    @db.VarChar(16)
+  idempotencyKey         String    @map("idempotency_key") @db.VarChar(128)
+  requestFingerprint     String    @map("request_fingerprint") @db.VarChar(128)
+  providerMessageId      String?   @map("provider_message_id") @db.VarChar(128)
+  providerThreadId       String?   @map("provider_thread_id") @db.VarChar(256)
+  failureCode            String?   @map("failure_code") @db.VarChar(64)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, communicationEventId])
+  @@map("email_intelligence_send")
+}

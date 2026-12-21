@@ -138,4 +138,32 @@ describe('A7.4 Gmail transport send', () => {
     if (!result.ok) expect(result.failure.code).toBe('GMAIL_INVALID_RECIPIENT');
     expect(sendRaw).not.toHaveBeenCalled();
   });
+
+  it('passes threadId only when a reply caller opts in', async () => {
+    const sendRaw = vi
+      .fn()
+      .mockResolvedValue({ status: 200, id: 'gmail_msg_2', threadId: 't_src' });
+    const transport = createGmailTransport({ sendRaw, now: fixedNow });
+    const result = await transport.send({
+      ...command(),
+      threadId: 't_src',
+      message: {
+        ...message(),
+        subject: 'Re: Assignment',
+        inReplyTo: '<src@example.com>',
+        references: '<src@example.com>',
+        deliveryPath: 'gmail_reply',
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(sendRaw).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: SECRET_TOKEN, threadId: 't_src' }),
+    );
+    const raw = Buffer.from(
+      sendRaw.mock.calls[0][0].raw.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64',
+    ).toString('utf8');
+    expect(raw).toContain('In-Reply-To: <src@example.com>');
+    expect(raw).toContain('References: <src@example.com>');
+  });
 });

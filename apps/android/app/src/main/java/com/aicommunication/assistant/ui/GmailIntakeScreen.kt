@@ -29,6 +29,7 @@ import com.aicommunication.assistant.tasks.GmailIntakeUiState
 import com.aicommunication.assistant.ui.theme.AicaaCircularProgressIndicator
 import com.aicommunication.assistant.ui.theme.AicaaColors
 import com.aicommunication.assistant.ui.theme.AicaaFilledButton
+import com.aicommunication.assistant.ui.theme.AicaaOutlinedTextField
 import com.aicommunication.assistant.ui.theme.AicaaTextButton
 import com.aicommunication.assistant.ui.theme.AicaaTextStyles
 
@@ -47,6 +48,15 @@ fun GmailIntakeScreen(
     onLater: () -> Unit = {},
     onDismiss: () -> Unit = {},
     onOpenAttachment: (String) -> Unit = {},
+    onSuggestedReplyChange: (String) -> Unit = {},
+    onInstructionChange: (String) -> Unit = {},
+    onRegenerateReply: () -> Unit = {},
+    onSendReply: () -> Unit = {},
+    onForwardRecipientChange: (String) -> Unit = {},
+    onForwardIntroChange: (String) -> Unit = {},
+    onPrepareForward: () -> Unit = {},
+    onPrepareInvoiceForward: () -> Unit = {},
+    onSendForward: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -111,7 +121,16 @@ fun GmailIntakeScreen(
                     onKeep = onKeep,
                     onLater = onLater,
                     onDismiss = onDismiss,
-                    onOpenAttachment = onOpenAttachment
+                    onOpenAttachment = onOpenAttachment,
+                    onSuggestedReplyChange = onSuggestedReplyChange,
+                    onInstructionChange = onInstructionChange,
+                    onRegenerateReply = onRegenerateReply,
+                    onSendReply = onSendReply,
+                    onForwardRecipientChange = onForwardRecipientChange,
+                    onForwardIntroChange = onForwardIntroChange,
+                    onPrepareForward = onPrepareForward,
+                    onPrepareInvoiceForward = onPrepareInvoiceForward,
+                    onSendForward = onSendForward
                 )
         }
 
@@ -133,7 +152,16 @@ private fun ColumnScope.ReadyIntakeContent(
     onKeep: () -> Unit,
     onLater: () -> Unit,
     onDismiss: () -> Unit,
-    onOpenAttachment: (String) -> Unit
+    onOpenAttachment: (String) -> Unit,
+    onSuggestedReplyChange: (String) -> Unit,
+    onInstructionChange: (String) -> Unit,
+    onRegenerateReply: () -> Unit,
+    onSendReply: () -> Unit,
+    onForwardRecipientChange: (String) -> Unit,
+    onForwardIntroChange: (String) -> Unit,
+    onPrepareForward: () -> Unit,
+    onPrepareInvoiceForward: () -> Unit,
+    onSendForward: () -> Unit
 ) {
     if (state.errorMessage != null) {
         Text(
@@ -163,6 +191,91 @@ private fun ColumnScope.ReadyIntakeContent(
             modifier = Modifier.fillMaxWidth().testTag("gmail_ei_dismiss")
         ) {
             Text(text = stringResource(R.string.gmail_ei_dismiss))
+        }
+        Text(
+            text = stringResource(R.string.gmail_ei_suggested_reply),
+            color = AicaaColors.ink,
+            modifier = Modifier.testTag("gmail_ei_suggested_reply_label")
+        )
+        AicaaOutlinedTextField(
+            value = state.suggestedReply,
+            onValueChange = onSuggestedReplyChange,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_suggested_reply")
+        )
+        AicaaOutlinedTextField(
+            value = state.replyInstruction,
+            onValueChange = onInstructionChange,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_instruction"),
+            placeholder = { Text(text = stringResource(R.string.gmail_ei_instruction)) }
+        )
+        AicaaTextButton(
+            onClick = onRegenerateReply,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_regenerate_reply")
+        ) {
+            Text(text = stringResource(R.string.gmail_ei_regenerate_reply))
+        }
+        AicaaFilledButton(
+            onClick = onSendReply,
+            enabled = state.canSendReply,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_send_reply")
+        ) {
+            Text(text = stringResource(R.string.gmail_ei_send_reply))
+        }
+        AicaaOutlinedTextField(
+            value = state.forwardRecipient,
+            onValueChange = onForwardRecipientChange,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_forward_recipient"),
+            placeholder = { Text(text = stringResource(R.string.gmail_ei_forward_recipient)) }
+        )
+        if (!state.accountingRecipient.isNullOrBlank()) {
+            Text(
+                text = stringResource(R.string.gmail_ei_accounting_recipient),
+                color = AicaaColors.muted,
+                modifier = Modifier.testTag("gmail_ei_accounting_recipient")
+            )
+        }
+        AicaaOutlinedTextField(
+            value = state.forwardIntro,
+            onValueChange = onForwardIntroChange,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_forward_intro"),
+            placeholder = { Text(text = stringResource(R.string.gmail_ei_forward_intro)) }
+        )
+        AicaaTextButton(
+            onClick = onPrepareForward,
+            enabled = state.canPrepareForward,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_prepare_forward")
+        ) {
+            Text(text = stringResource(R.string.gmail_ei_prepare_forward))
+        }
+        if (state.invoiceLikely) {
+            AicaaTextButton(
+                onClick = onPrepareInvoiceForward,
+                enabled = state.canPrepareForward,
+                modifier = Modifier.fillMaxWidth().testTag("gmail_ei_prepare_invoice_forward")
+            ) {
+                Text(text = stringResource(R.string.gmail_ei_prepare_invoice_forward))
+            }
+        }
+        state.forwardPreview?.let { preview ->
+            Text(
+                text = preview,
+                color = AicaaColors.muted,
+                modifier = Modifier.testTag("gmail_ei_forward_preview")
+            )
+        }
+        AicaaFilledButton(
+            onClick = onSendForward,
+            enabled = state.canSendForward,
+            modifier = Modifier.fillMaxWidth().testTag("gmail_ei_send_forward")
+        ) {
+            Text(text = stringResource(R.string.gmail_ei_send_forward))
+        }
+        state.sendMessage?.let { message ->
+            Text(
+                text = message,
+                color = AicaaColors.muted,
+                modifier = Modifier.testTag("gmail_ei_send_message")
+            )
         }
     }
     if (state.items.isEmpty()) {
