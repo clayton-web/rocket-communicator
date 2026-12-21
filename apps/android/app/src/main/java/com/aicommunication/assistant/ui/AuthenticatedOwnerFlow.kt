@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -222,6 +223,12 @@ fun AuthenticatedOwnerFlow(
             } else {
                 LaunchedEffect(conversationViewModel) { conversationViewModel.start() }
                 val conversationState by conversationViewModel.state.collectAsState()
+                val attachmentUriHandler = LocalUriHandler.current
+                LaunchedEffect(conversationViewModel) {
+                    conversationViewModel.openAttachmentUrls.collect { url ->
+                        runCatching { attachmentUriHandler.openUri(url) }
+                    }
+                }
                 ConversationScreen(
                     state = conversationState,
                     actions = conversationActions(conversationViewModel) {
@@ -461,6 +468,7 @@ private fun conversationActions(viewModel: ConversationViewModel, onOpenActivity
         onReject = viewModel::rejectApproval,
         onAddAttachments = viewModel::addAttachments,
         onRemoveAttachment = viewModel::removeAttachment,
+        onOpenAttachment = viewModel::openAttachment,
         onDismissBanner = viewModel::dismissBanner
     )
 

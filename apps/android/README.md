@@ -2,7 +2,7 @@
 
 Private sideload Owner application (`com.aicommunication.assistant`, `minSdk` 31).
 
-## rc4 conversation-first (0.9.5-rc4)
+## Conversation-first (0.9.6)
 
 After sign-in the app opens straight into the Core conversation (`ui/conversation`,
 `core/conversation`). It uses the existing Core routes only: `POST /api/v1/core/turns`
@@ -21,9 +21,11 @@ of the latest message cancels a running request before the correction is sent.
   palette is pinned next to it in `AicaaThemeGuardTest`.
 - Answers render paragraphs, headings, lists, tables, code, links, and image and document
   links as preview cards. Images are not fetched inline yet.
-- Attachment picking (Photo Picker and document picker) is scaffolding behind
-  `aicaa.conversationAttachments` / `AICAA_CONVERSATION_ATTACHMENTS` (default `false`).
-  There is no upload API, so picked files are never sent and block Send while attached.
+- Conversation attachments (Photo Picker and document picker, upload, send, and history)
+  are behind `aicaa.conversationAttachments` / `AICAA_CONVERSATION_ATTACHMENTS` (default
+  `false`). The signed release workflow sets that flag to `true`. Server routes stay off
+  until `ATTACHMENTS_ENABLED=true`; a 403 on an attachment call leaves ordinary
+  conversation, sign-in, history, and passcode signing available.
 - Local preview images: set `RC4_SCREENSHOTS_DIR` and run the
   `ConversationPreviewImages` unit test. It is skipped when the variable is unset (CI).
 

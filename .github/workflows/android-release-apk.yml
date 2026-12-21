@@ -213,6 +213,7 @@ jobs:
           AICAA_SUPABASE_URL: ${{ vars.AICAA_SUPABASE_URL }}
           AICAA_API_BASE_URL: ${{ vars.AICAA_API_BASE_URL }}
           AICAA_OWNER_WORKSPACE_DOMAIN: ${{ vars.AICAA_OWNER_WORKSPACE_DOMAIN }}
+          AICAA_CONVERSATION_ATTACHMENTS: 'true'
         run: |
           set +x
           set -euo pipefail
