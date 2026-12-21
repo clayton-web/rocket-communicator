@@ -43,8 +43,6 @@ export interface OwnerEmailIntelligenceContext {
   requestId: string;
 }
 
-const REVIEW_SCAN_LIMIT = 250;
-
 function isExcerptCurrentlyAvailable(
   excerpt: TemporaryCommunicationExcerpt | null,
   now: string,
@@ -159,7 +157,10 @@ export async function listOwnerEmailIntelligenceReview(
   }> = [];
   const seenThreads = new Set<string>();
 
-  for (const attention of attentionRows.slice(0, REVIEW_SCAN_LIMIT)) {
+  for (const attention of attentionRows) {
+    if (attention.state === 'dismiss') {
+      continue;
+    }
     if (seenThreads.has(attention.providerThreadId)) {
       continue;
     }
@@ -478,6 +479,9 @@ export async function listOwnerEmailIntelligenceAttachments(
     : await loadOwnerGmailAccessToken(ctx);
   if (event.accountId !== token.accountId && !deps?.getAccessToken) {
     throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  if (!event.hasAttachments && event.attachmentMetadata.length === 0) {
+    return [];
   }
   const message = await (deps?.getMessage ?? getMessage)({
     accessToken: token.accessToken,

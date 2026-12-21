@@ -771,9 +771,10 @@ async function runIncrementalHistory(
       pageToken,
     });
 
-    const messageIds = extractMessageIdsFromHistory(historyPage.history).filter(
-      (messageId) => !fetchedMessageIds.has(messageId),
-    );
+    const messageIds = extractMessageIdsFromHistory(
+      historyPage.history,
+      resolveGmailPersistPolicy().additionalLabelIds,
+    ).filter((messageId) => !fetchedMessageIds.has(messageId));
     // All-or-nothing per page: do not advance past unfetched messages on this page.
     if (messageIds.length > remainingMessages) {
       stoppedEarly = true;

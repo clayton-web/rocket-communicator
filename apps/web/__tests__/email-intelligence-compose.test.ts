@@ -420,6 +420,20 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     expect(sync).not.toMatch(/suggested-reply/);
   });
 
+  it('does not generate suggested replies when review, history, or attachments are opened', async () => {
+    for (const relative of [
+      'lib/gmail/email-intelligence-review-service.ts',
+      'app/api/v1/gmail/intelligence/review/route.ts',
+      'app/api/v1/gmail/intelligence/review/[eventId]/history/route.ts',
+      'app/api/v1/gmail/intelligence/review/[eventId]/attachments/route.ts',
+    ]) {
+      const source = readFileSync(path.join(process.cwd(), relative), 'utf8');
+      expect(source).not.toMatch(
+        /draftOwnerEmailIntelligenceReply|prepareOwnerEmailIntelligenceReply|suggested-reply/,
+      );
+    }
+  });
+
   it('records category corrections and instruction metadata without bodies', async () => {
     await seedEvent({
       organizationId: ORG,

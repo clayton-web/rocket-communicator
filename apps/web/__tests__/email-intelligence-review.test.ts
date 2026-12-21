@@ -464,6 +464,86 @@ describe('Email Intelligence review surfaces', () => {
     ]);
   });
 
+  it('still lists outstanding and deferred items after more than 250 newer dismissed records', async () => {
+    const older = new Date(Date.now() - 60_000).toISOString();
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_open_old',
+      providerMessageId: 'msg_open_old',
+      extras: {
+        providerThreadId: 'thread_open_old',
+        receivedAt: older,
+        internalDate: older,
+        subject: 'Outstanding lease',
+      },
+    });
+    await db.prisma.emailAttention.update({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_open_old',
+        },
+      },
+      data: { recognizedAt: new Date(older) },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_later_old',
+      providerMessageId: 'msg_later_old',
+      extras: {
+        providerThreadId: 'thread_later_old',
+        receivedAt: older,
+        internalDate: older,
+        subject: 'Deferred invoice',
+      },
+    });
+    await db.prisma.emailAttention.update({
+      where: {
+        organizationId_communicationEventId: {
+          organizationId: ORG,
+          communicationEventId: 'evt_later_old',
+        },
+      },
+      data: {
+        recognizedAt: new Date(older),
+        state: 'later',
+        laterUntil: new Date(Date.now() - 1_000),
+      },
+    });
+
+    for (let index = 0; index < 250; index += 1) {
+      const eventId = `evt_dismiss_${index}`;
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_review',
+        eventId,
+        providerMessageId: `msg_dismiss_${index}`,
+        extras: {
+          providerThreadId: `thread_dismiss_${index}`,
+          subject: `Dismissed ${index}`,
+        },
+      });
+      await db.prisma.emailAttention.update({
+        where: {
+          organizationId_communicationEventId: {
+            organizationId: ORG,
+            communicationEventId: eventId,
+          },
+        },
+        data: { state: 'dismiss' },
+      });
+    }
+
+    const listed = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review?limit=100'),
+    );
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { items: Array<{ id: string }> };
+    expect(body.items.map((item) => item.id).sort()).toEqual(['evt_later_old', 'evt_open_old']);
+  });
+
   it('records Keep with a minimized audit note and no subject or snippet', async () => {
     await seedEvent({
       organizationId: ORG,
@@ -535,6 +615,25 @@ describe('Email Intelligence review surfaces', () => {
     );
     expect(history.status).toBe(404);
     expect(attachments.status).toBe(404);
+  });
+
+  it('does not call Gmail when stored metadata confirms the message has no attachments', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_no_att',
+      providerMessageId: 'msg_no_att',
+    });
+    const getMessage = vi.fn(async () => {
+      throw new Error('live attachment list must not run');
+    });
+    const listed = await listOwnerEmailIntelligenceAttachments(
+      { owner, db: db.prisma, now, requestId: 'req_ei_no_att' },
+      'evt_no_att',
+      { getAccessToken: async () => 'token', getMessage },
+    );
+    expect(listed).toEqual([]);
+    expect(getMessage).not.toHaveBeenCalled();
   });
 
   it('lists and streams an authorized attachment and refuses a foreign attachment id', async () => {

@@ -99,6 +99,36 @@ describe('A5.4 Gmail API client', () => {
     expect(ids).toEqual([]);
   });
 
+  it('fetches a message when an allow-listed label is added later', () => {
+    const ids = extractMessageIdsFromHistory(
+      [
+        {
+          id: '4',
+          labelsAdded: [{ message: { id: 'msg_later_label' }, labelIds: ['Label_craigslist'] }],
+        },
+      ],
+      ['Label_craigslist'],
+    );
+    expect(ids).toEqual(['msg_later_label']);
+  });
+
+  it('aborts a hung Gmail read after the bounded timeout', async () => {
+    fetchMock.mockImplementation(
+      (_url: string, init?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const error = new Error('aborted');
+            error.name = 'AbortError';
+            reject(error);
+          });
+        }),
+    );
+
+    await expect(
+      getMessage({ accessToken: 't', messageId: 'msg_slow', timeoutMs: 20 }),
+    ).rejects.toMatchObject({ code: 'network_failure' });
+  });
+
   it('getMessage maps 404 to malformed_message', async () => {
     fetchMock.mockResolvedValue(new Response('not found', { status: 404 }));
 
