@@ -1,8 +1,10 @@
 import {
   assertExcerptWithinCap,
-  isGmailInboxEligible,
+  INBOX_ONLY_GMAIL_PERSIST_POLICY,
+  isGmailPersistEligible,
   measureExcerptByteLength,
   type CommunicationEventId,
+  type GmailPersistPolicy,
   type ParsedGmailMessageFixture,
   type TemporaryCommunicationExcerptId,
 } from '../../../domain/dist/index.js';
@@ -26,12 +28,18 @@ export function buildGmailHistoryPageExcerptIntents(input: {
   messages: readonly ParsedGmailMessageFixture[];
   existingEventIdByProviderMessageId: ReadonlyMap<string, CommunicationEventId>;
   defaultExcerptPurgeAt?: string;
+  persistPolicy?: GmailPersistPolicy;
 }): GmailHistoryPageExcerptIntent[] {
   const firstEventIdByProviderMessageId = new Map<string, CommunicationEventId>();
   const intentsByEventId = new Map<CommunicationEventId, GmailHistoryPageExcerptIntent>();
 
   for (const message of input.messages) {
-    if (!isGmailInboxEligible(message.labelIds)) {
+    if (
+      !isGmailPersistEligible(
+        message.labelIds,
+        input.persistPolicy ?? INBOX_ONLY_GMAIL_PERSIST_POLICY,
+      )
+    ) {
       continue;
     }
     if (!message.excerptContent || !message.excerptId) {

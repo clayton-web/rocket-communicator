@@ -88,6 +88,17 @@ describe('A5.4 Gmail API client', () => {
     expect(ids).toEqual(['msg_a', 'msg_b', 'msg_c', 'msg_e']);
   });
 
+  it('does not fetch messages solely because a non-Inbox label changed', () => {
+    const ids = extractMessageIdsFromHistory([
+      {
+        id: '3',
+        labelsAdded: [{ message: { id: 'msg_label_only' }, labelIds: ['Label_craigslist'] }],
+        labelsRemoved: [{ message: { id: 'msg_label_gone' }, labelIds: ['Label_craigslist'] }],
+      },
+    ]);
+    expect(ids).toEqual([]);
+  });
+
   it('getMessage maps 404 to malformed_message', async () => {
     fetchMock.mockResolvedValue(new Response('not found', { status: 404 }));
 
