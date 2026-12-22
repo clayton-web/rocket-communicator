@@ -34,6 +34,7 @@ import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.core.conversation.ConversationBanner
 import com.aicommunication.assistant.core.conversation.ConversationUiState
 import com.aicommunication.assistant.core.conversation.ConversationViewModel
+import com.aicommunication.assistant.messages.CommunicationsAttentionViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
@@ -53,6 +54,7 @@ private enum class AuthenticatedDestination {
     Capture,
     GmailIntake,
     MessagesIntake,
+    CommunicationsAttention,
     TaskList,
     TaskDetail,
     Assign,
@@ -67,6 +69,7 @@ fun AuthenticatedOwnerFlow(
     apiConfig: ApiConfig,
     captureViewModel: TaskCaptureViewModel,
     messagesIntakeViewModel: MessagesIntakeViewModel,
+    communicationsAttentionViewModel: CommunicationsAttentionViewModel? = null,
     gmailIntakeViewModel: GmailIntakeViewModel,
     taskListViewModel: TaskListViewModel,
     taskDetailViewModel: TaskDetailViewModel,
@@ -277,6 +280,10 @@ fun AuthenticatedOwnerFlow(
                 },
                 onGmail = { destination = AuthenticatedDestination.GmailIntake },
                 onMessages = { destination = AuthenticatedDestination.MessagesIntake },
+                onAttention = {
+                    communicationsAttentionViewModel?.refresh()
+                    destination = AuthenticatedDestination.CommunicationsAttention
+                },
                 onTasks = { destination = AuthenticatedDestination.TaskList },
                 onCore = { destination = AuthenticatedDestination.Conversation },
                 onSignOut = onSignOut,
@@ -361,6 +368,25 @@ fun AuthenticatedOwnerFlow(
                 onConfirmDismiss = captureViewModel::confirmDismiss,
                 modifier = modifier
             )
+        AuthenticatedDestination.CommunicationsAttention -> {
+            val attentionViewModel = communicationsAttentionViewModel
+            if (attentionViewModel == null) {
+                destination = AuthenticatedDestination.Shell
+            } else {
+                val items by attentionViewModel.items.collectAsState()
+                val error by attentionViewModel.error.collectAsState()
+                CommunicationsAttentionScreen(
+                    items = items,
+                    error = error,
+                    onKeep = { attentionViewModel.decide(it, "keep") },
+                    onLater = { attentionViewModel.decide(it, "later") },
+                    onDismiss = { attentionViewModel.decide(it, "dismiss") },
+                    onRefresh = attentionViewModel::refresh,
+                    onBack = { destination = AuthenticatedDestination.Shell },
+                    modifier = modifier
+                )
+            }
+        }
         AuthenticatedDestination.MessagesIntake ->
             MessagesIntakeScreen(
                 state = messagesIntakeState,
@@ -371,6 +397,7 @@ fun AuthenticatedOwnerFlow(
                 onRefreshAccess = messagesIntakeViewModel::refreshAccess,
                 onSelect = messagesIntakeViewModel::select,
                 onReview = messagesIntakeViewModel::reviewWithRocket,
+                onAutomaticIntakeChanged = messagesIntakeViewModel::setAutomaticIntakeEnabled,
                 modifier = modifier
             )
         AuthenticatedDestination.GmailIntake ->

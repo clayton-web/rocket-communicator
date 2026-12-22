@@ -242,6 +242,7 @@ export async function upsertGoogleMessagesReviewEvent(
     sourceOccurrenceId: string;
     dedupeKey: string;
     observedAt: string;
+    fromAddress?: string;
   },
 ): Promise<{ event: CommunicationEvent; created: boolean }> {
   const providerMessageId = buildGoogleMessagesProviderMessageId(input.sourceOccurrenceId);
@@ -288,7 +289,7 @@ export async function upsertGoogleMessagesReviewEvent(
         dedupeKey: input.dedupeKey,
         internalDate: observedAt,
         receivedAt: observedAt,
-        fromAddress: '',
+        fromAddress: (input.fromAddress ?? '').slice(0, 320),
         toAddresses: asJson([]),
         subject: null,
         snippet: null,

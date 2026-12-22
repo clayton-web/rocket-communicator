@@ -231,7 +231,10 @@ describe('A8.6a Attention surface guards', () => {
           const full = path.join(dir, entry);
           if (statSync(full).isDirectory()) {
             walk(full);
-          } else if (/attention/i.test(full)) {
+          } else if (
+            /attention/i.test(full) &&
+            !full.includes(`${path.sep}attention${path.sep}communications`)
+          ) {
             found.push(full);
           }
         }

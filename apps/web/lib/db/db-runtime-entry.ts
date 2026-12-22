@@ -136,6 +136,7 @@ export type TracedRuntimeModule = {
   getEmailAttentionByEventId: typeof TracedRuntimeBindings.getEmailAttentionByEventId;
   listEmailAttentionByOrganization: typeof TracedRuntimeBindings.listEmailAttentionByOrganization;
   listEmailAttentionByThreadId: typeof TracedRuntimeBindings.listEmailAttentionByThreadId;
+  upsertEmailAttentionRecognition: typeof TracedRuntimeBindings.upsertEmailAttentionRecognition;
   recordEmailAttentionDecision: typeof TracedRuntimeBindings.recordEmailAttentionDecision;
   markEmailAttentionShown: typeof TracedRuntimeBindings.markEmailAttentionShown;
   correctEmailAttentionClassification: typeof TracedRuntimeBindings.correctEmailAttentionClassification;
@@ -284,6 +285,7 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     getEmailAttentionByEventId: tracedRuntime.getEmailAttentionByEventId,
     listEmailAttentionByOrganization: tracedRuntime.listEmailAttentionByOrganization,
     listEmailAttentionByThreadId: tracedRuntime.listEmailAttentionByThreadId,
+    upsertEmailAttentionRecognition: tracedRuntime.upsertEmailAttentionRecognition,
     recordEmailAttentionDecision: tracedRuntime.recordEmailAttentionDecision,
     markEmailAttentionShown: tracedRuntime.markEmailAttentionShown,
     correctEmailAttentionClassification: tracedRuntime.correctEmailAttentionClassification,

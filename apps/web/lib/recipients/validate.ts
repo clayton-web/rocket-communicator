@@ -16,12 +16,14 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export interface ParsedCreateRecipient {
   displayName: string;
   email: string;
+  phone?: string;
   relationshipLabel?: string;
 }
 
 export interface ParsedUpdateRecipient {
   displayName?: string;
   email?: string;
+  phone?: string | null;
   relationshipLabel?: string | null;
   /** Field names actually supplied by the Owner (drives changed-field audit; never values). */
   providedFields: string[];
@@ -58,6 +60,17 @@ function validateEmail(value: unknown): { ok: true; value: string } | { ok: fals
   }
   const trimmed = value.trim();
   if (trimmed.length < 3 || trimmed.length > MAX_EMAIL || !EMAIL_PATTERN.test(trimmed)) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function validatePhone(value: unknown): { ok: true; value: string } | { ok: false } {
+  if (typeof value !== 'string') {
+    return { ok: false };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < 7 || trimmed.length > 32) {
     return { ok: false };
   }
   return { ok: true, value: trimmed };
@@ -107,6 +120,16 @@ export function parseCreateRecipientBody(
     value.relationshipLabel = label.value;
   }
 
+  if (has(body, 'phone') && body.phone !== undefined) {
+    const phone = validatePhone(body.phone);
+    if (!phone.ok) {
+      return fail('phone must be 7–32 characters.', [
+        { field: 'phone', message: 'Invalid phone number.' },
+      ]);
+    }
+    value.phone = phone.value;
+  }
+
   return { ok: true, value };
 }
 
@@ -137,6 +160,22 @@ export function parseUpdateRecipientBody(
     }
     value.email = email.value;
     value.providedFields.push('email');
+  }
+
+  if (has(body, 'phone')) {
+    if (body.phone === null) {
+      value.phone = null;
+      value.providedFields.push('phone');
+    } else {
+      const phone = validatePhone(body.phone);
+      if (!phone.ok) {
+        return fail('phone must be 7–32 characters or null.', [
+          { field: 'phone', message: 'Invalid phone number.' },
+        ]);
+      }
+      value.phone = phone.value;
+      value.providedFields.push('phone');
+    }
   }
 
   if (has(body, 'relationshipLabel')) {
