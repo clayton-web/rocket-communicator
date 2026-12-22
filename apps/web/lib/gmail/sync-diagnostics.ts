@@ -1,5 +1,9 @@
 import { getRequestId } from '@/lib/observability';
-import type { GmailSyncErrorCode } from './sync-errors';
+import {
+  sanitizeGmailGoogleReason,
+  sanitizeGmailHttpStatus,
+  type GmailSyncErrorCode,
+} from './sync-errors';
 
 export const GMAIL_SYNC_FAILURE_EVENT = 'gmail_sync_failure' as const;
 
@@ -29,6 +33,8 @@ export interface GmailSyncFailureLogPayload {
   prismaTransactionErrorKind?:
     'timeout' | 'max_wait' | 'already_committed' | 'already_rolled_back' | 'not_found' | 'other';
   prismaTransactionDurationMs?: number;
+  httpStatus?: number;
+  googleReason?: string;
 }
 
 const PRISMA_CODE = /^P\d{4}$/;
@@ -74,6 +80,34 @@ function sanitizeErrorCode(error: unknown): string | undefined {
     return code;
   }
   return undefined;
+}
+
+function readHttpStatus(error: unknown): number | undefined {
+  try {
+    if (error === null || error === undefined) {
+      return undefined;
+    }
+    if (typeof error !== 'object' && typeof error !== 'function') {
+      return undefined;
+    }
+    return sanitizeGmailHttpStatus(Reflect.get(error, 'httpStatus'));
+  } catch {
+    return undefined;
+  }
+}
+
+function readGoogleReason(error: unknown): string | undefined {
+  try {
+    if (error === null || error === undefined) {
+      return undefined;
+    }
+    if (typeof error !== 'object' && typeof error !== 'function') {
+      return undefined;
+    }
+    return sanitizeGmailGoogleReason(Reflect.get(error, 'googleReason'));
+  } catch {
+    return undefined;
+  }
 }
 
 function readDurationMs(error: unknown): number | undefined {
@@ -156,6 +190,14 @@ export function buildGmailSyncFailureLogPayload(
   const durationMs = readDurationMs(error);
   if (durationMs !== undefined) {
     payload.prismaTransactionDurationMs = durationMs;
+  }
+  const httpStatus = readHttpStatus(error);
+  if (httpStatus !== undefined) {
+    payload.httpStatus = httpStatus;
+  }
+  const googleReason = readGoogleReason(error);
+  if (googleReason !== undefined) {
+    payload.googleReason = googleReason;
   }
   return payload;
 }

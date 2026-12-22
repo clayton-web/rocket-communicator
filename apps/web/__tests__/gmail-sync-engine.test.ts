@@ -27,7 +27,7 @@ import {
   runGmailAccountSync,
   runOwnerGmailSync,
 } from '@/lib/gmail/sync-engine';
-import { GmailSyncError } from '@/lib/gmail/sync-errors';
+import { classifyGmailHttpError, GmailSyncError } from '@/lib/gmail/sync-errors';
 import type { GmailApiClient } from '@/lib/gmail/gmail-api-client';
 
 const org = 'org_test_123';
@@ -443,6 +443,115 @@ describe('A5.4 Gmail sync engine', () => {
         },
       }),
     ).resolves.toBe(0);
+  });
+
+  it('does not mark the account needs_reauth when getMessage hits a Gmail 403 rate limit', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8600', historyState: 'valid', status: 'connected' },
+    });
+
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User Rate Limit Exceeded for owner@example.com token=ya29.secret',
+        errors: [{ reason: 'userRateLimitExceeded', domain: 'usageLimits' }],
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const gmailClient: GmailApiClient = {
+        getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+        sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+        getProfile: vi.fn(),
+        listHistory: vi.fn(async () => ({
+          historyId: '8700',
+          history: [
+            {
+              id: '8650',
+              messagesAdded: [{ message: { id: 'msg_403_rate_limited' } }],
+            },
+          ],
+        })),
+        getMessage: vi.fn(async () => {
+          throw classifyGmailHttpError(403, bodyText);
+        }),
+      };
+
+      const result = await runOwnerGmailSync(ctx('req_403_rate_limited'), {
+        gmailClient,
+        getAccessToken: tokenProvider(),
+      });
+
+      expect(result.run.outcome).toBe('retryable_failure');
+      expect(result.run.retryable).toBe(true);
+      expect(result.run.errorCode).toBe('rate_limited');
+
+      const account = await getCommunicationAccountByOrganization(db.prisma, org);
+      expect(account?.status).toBe('connected');
+      expect(account?.historyId).toBe('8600');
+      expect(account?.historyState).toBe('valid');
+
+      const syncFailureLines = consoleErrorSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('gmail_sync_failure'));
+      expect(syncFailureLines).toHaveLength(1);
+      expect(syncFailureLines[0]).toContain('rate_limited');
+      expect(syncFailureLines[0]).toContain('"httpStatus":403');
+      expect(syncFailureLines[0]).toContain('userRateLimitExceeded');
+      expect(syncFailureLines[0]).not.toContain(bodyText);
+      expect(syncFailureLines[0]).not.toMatch(/ya29|owner@example.com|User Rate Limit Exceeded/i);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('still marks the account needs_reauth when getMessage hits a Gmail 403 permission error', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8600', historyState: 'valid', status: 'connected' },
+    });
+
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'Insufficient Permission for owner@example.com token=ya29.secret',
+        errors: [{ reason: 'insufficientPermissions' }],
+        status: 'PERMISSION_DENIED',
+      },
+    });
+
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async () => ({
+        historyId: '8700',
+        history: [
+          {
+            id: '8650',
+            messagesAdded: [{ message: { id: 'msg_403_permission' } }],
+          },
+        ],
+      })),
+      getMessage: vi.fn(async () => {
+        throw classifyGmailHttpError(403, bodyText);
+      }),
+    };
+
+    const result = await runOwnerGmailSync(ctx('req_403_permission'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(result.run.outcome).toBe('needs_reauth');
+    expect(result.run.retryable).toBe(false);
+    expect(result.run.errorCode).toBe('needs_reauth');
+
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.status).toBe('needs_reauth');
   });
 
   it('processes multiple history pages and commits the final cursor', async () => {

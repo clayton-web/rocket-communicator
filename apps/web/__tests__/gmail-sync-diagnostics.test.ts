@@ -5,6 +5,7 @@ import {
   GMAIL_SYNC_FAILURE_EVENT,
   logGmailSyncFailure,
 } from '@/lib/gmail/sync-diagnostics';
+import { classifyGmailHttpError } from '@/lib/gmail/sync-errors';
 
 function prismaShapedError(code: string, message: string): Error {
   const error = new Error(message);
@@ -79,5 +80,39 @@ describe('Gmail sync failure diagnostics', () => {
     });
     expect(payload.errorCode).toBeUndefined();
     expect(JSON.stringify(payload)).not.toContain('mailbox_owner@example.com');
+  });
+
+  it('records safe Gmail HTTP status and allowlisted reason without leaking body text', () => {
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User Rate Limit Exceeded for mailbox_owner@example.com token=ya29.secret',
+        errors: [{ reason: 'userRateLimitExceeded' }],
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    const error = classifyGmailHttpError(403, bodyText);
+    const payload = buildGmailSyncFailureLogPayload(error, {
+      requestId: 'req_gmail_403_diag',
+      trigger: 'cron',
+      stage: 'get_message',
+      syncErrorCode: error.code,
+      retryable: error.retryable,
+    });
+
+    expect(payload).toMatchObject({
+      stage: 'get_message',
+      syncErrorCode: 'rate_limited',
+      retryable: true,
+      errorClass: 'GmailSyncError',
+      httpStatus: 403,
+      googleReason: 'userRateLimitExceeded',
+    });
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain(bodyText);
+    expect(serialized).not.toMatch(
+      /ya29|mailbox_owner@example.com|User Rate Limit Exceeded|RESOURCE_EXHAUSTED body/i,
+    );
+    expect(payload).not.toHaveProperty('message');
   });
 });
