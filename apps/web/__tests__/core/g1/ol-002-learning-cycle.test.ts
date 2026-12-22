@@ -1,0 +1,282 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as dbRuntime from '@aicaa/db/runtime';
+import * as dbIndex from '@aicaa/db';
+import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
+
+vi.mock('@/lib/auth/require-owner', () => ({
+  requireOwnerSession: vi.fn(),
+}));
+
+import { requireOwnerSession } from '@/lib/auth/require-owner';
+import { setCoreIndexForTests } from '@/lib/core/core-db';
+import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
+import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
+import { setOperationalLogSinkForTests } from '@/lib/observability/log';
+import { POST as turn } from '@/app/api/v1/core/turns/route';
+
+// Synthetic OL-002 cycle. No production data, no live model call.
+
+const owner = {
+  ownerId: 'owner-ol002',
+  organizationId: 'org_ol002_synthetic',
+  role: 'owner' as const,
+  displayName: 'Owner',
+};
+
+const otherOwner = {
+  ownerId: 'owner-other',
+  organizationId: 'org_other_synthetic',
+  role: 'owner' as const,
+  displayName: 'Other',
+};
+
+function post(body: unknown): Request {
+  return new Request('http://127.0.0.1/api/v1/core/turns', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('OL-002 conversational learning cycle', () => {
+  let db: TestDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    setDbForTests(db.prisma);
+    setDbRuntimeForTests(dbRuntime as never);
+    setCoreIndexForTests(dbIndex);
+    vi.mocked(requireOwnerSession).mockReset();
+    vi.mocked(requireOwnerSession).mockResolvedValue(owner);
+    process.env.CORE_ENABLED = 'true';
+    process.env.CORE_G1_UNIFIED = 'true';
+    process.env.CORE_G1_LEARNING = 'true';
+    setOperationalLogSinkForTests(() => {});
+  });
+
+  afterEach(async () => {
+    setOperationalLogSinkForTests(null);
+    delete process.env.CORE_ENABLED;
+    delete process.env.CORE_G1_UNIFIED;
+    delete process.env.CORE_G1_LEARNING;
+    delete process.env.CORE_CONVERSATION_V2;
+    setCoreIndexForTests(null);
+    resetDbRuntimeForTests();
+    resetDbClientForTests();
+    await db.close();
+  });
+
+  async function queuedPrompt(requestId: string): Promise<string> {
+    const rows = await db.prisma.$queryRawUnsafe<Array<{ turns: unknown }>>(
+      'SELECT turns FROM execution_task_queue WHERE task_id = $1 AND control IS NULL',
+      requestId,
+    );
+    const turns = rows[0]?.turns as Array<{ signals: { domText: string } }>;
+    return turns[0]?.signals.domText ?? '';
+  }
+
+  async function answer(requestId: string, text: string): Promise<void> {
+    await db.prisma.coreAuditEvent.create({
+      data: {
+        id: 'ca_answer_' + requestId,
+        organizationId: owner.organizationId,
+        actorKind: 'system',
+        action: 'step6_answer',
+        outcome: 'recorded',
+        requestId,
+        note: text,
+        recordedAt: new Date(),
+      },
+    });
+    await dbRuntime.markCoreRequestStatus(db.prisma, owner.organizationId, requestId, 'completed');
+  }
+
+  async function ask(key: string, message: string, parentRequestId?: string) {
+    const response = await turn(
+      post({ idempotencyKey: key, kind: 'ask', message, parentRequestId }),
+    );
+    const body = await response.json();
+    expect(response.status).toBe(201);
+    return body as { requestId: string };
+  }
+
+  it('keeps learning off by default and does not persist a standing instruction', async () => {
+    delete process.env.CORE_G1_LEARNING;
+    const first = await ask(
+      'ol2-off-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    expect(await queuedPrompt(first.requestId)).not.toContain('Authorized professional knowledge');
+    expect(await db.prisma.coreKnowledgeEntry.count()).toBe(0);
+  });
+
+  it('runs the approved cycle across separate conversations', async () => {
+    const standing = await ask(
+      'ol2-c1-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    const p1 = await queuedPrompt(standing.requestId);
+    expect(p1).toContain('Saved standing instruction');
+    const saved = await db.prisma.coreKnowledgeEntry.findFirst({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    expect(saved?.authorization).toBe('explicit_standing');
+    expect(saved?.body.toLowerCase()).toContain('monthly rent first');
+    await answer(standing.requestId, 'Saved. I will put the monthly rent first.');
+
+    const inferred = await ask(
+      'ol2-c2-0001',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    const p2 = await queuedPrompt(inferred.requestId);
+    const proposalId = /kp_[a-f0-9]{32}/.exec(p2)?.[0];
+    expect(proposalId).toBeTruthy();
+    expect(p2).toContain('A generic yes is not enough');
+    await answer(inferred.requestId, 'I can save that if you confirm the proposal.');
+
+    const generic = await ask('ol2-c2-0002', 'Yes', inferred.requestId);
+    expect(await queuedPrompt(generic.requestId)).toContain('A generic yes is not enough');
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { status: 'active', authorization: 'owner_confirmed' },
+      }),
+    ).toBe(0);
+    await answer(generic.requestId, 'Please confirm the proposal id.');
+
+    const confirmed = await ask('ol2-c2-0003', 'Confirm proposal ' + proposalId, generic.requestId);
+    expect(await queuedPrompt(confirmed.requestId)).toContain('Saved confirmed preference');
+    const active = await db.prisma.coreKnowledgeEntry.findMany({
+      where: { organizationId: owner.organizationId, ownerId: owner.ownerId, status: 'active' },
+    });
+    expect(active.some((row) => row.authorization === 'owner_confirmed')).toBe(true);
+    await answer(confirmed.requestId, 'Saved the confirmed preference.');
+
+    const later = await ask(
+      'ol2-c3-0001',
+      'Write a public rental ad for a synthetic 1 bed on Pine Street.',
+    );
+    const pLater = await queuedPrompt(later.requestId);
+    expect(pLater).toContain('Authorized professional knowledge');
+    expect(pLater.toLowerCase()).toMatch(/availability|monthly rent first/);
+    const laterExec = await db.prisma.coreExecution.findFirst({
+      where: { requestId: later.requestId },
+    });
+    const refs = laterExec?.contextRefs as { knowledgeEntries?: Array<{ id: string }> };
+    expect(refs.knowledgeEntries?.length).toBeGreaterThan(0);
+    expect(JSON.stringify(refs)).not.toContain('monthly rent first');
+    await answer(later.requestId, 'Synthetic ad draft for Pine Street.');
+
+    const unrelated = await ask('ol2-c4-0001', 'What time is it in Tokyo?');
+    expect(await queuedPrompt(unrelated.requestId)).not.toContain(
+      'Authorized professional knowledge',
+    );
+    await answer(unrelated.requestId, 'About 2 PM.');
+
+    vi.mocked(requireOwnerSession).mockResolvedValue(otherOwner);
+    const other = await ask(
+      'ol2-c4-0002',
+      'Write a public rental ad for a synthetic 1 bed on Pine Street.',
+    );
+    expect(await queuedPrompt(other.requestId)).not.toContain('Authorized professional knowledge');
+    vi.mocked(requireOwnerSession).mockResolvedValue(owner);
+
+    const correction = await ask(
+      'ol2-c5-0001',
+      'From now on, always put availability first, then the rent, in public rental ads.',
+    );
+    expect(await queuedPrompt(correction.requestId)).toContain('Saved standing instruction');
+    const afterCorrect = await db.prisma.coreKnowledgeEntry.findMany({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    expect(afterCorrect.some((row) => /availability first/i.test(row.body))).toBe(true);
+    await answer(correction.requestId, 'Updated the standing instruction.');
+
+    const retract = await ask('ol2-c5-0002', 'Retract the saved rental ad preference.');
+    expect(await queuedPrompt(retract.requestId)).toContain('Retracted saved instruction');
+    await answer(retract.requestId, 'Retracted.');
+
+    const afterRetract = await ask(
+      'ol2-c5-0003',
+      'Write a public rental ad for a synthetic 2 bed on Oak Street.',
+    );
+    expect(await queuedPrompt(afterRetract.requestId)).not.toMatch(
+      /availability first|monthly rent first/,
+    );
+    await answer(afterRetract.requestId, 'Synthetic ad without the retracted preference.');
+
+    const inferredAgain = await ask(
+      'ol2-c6-0001',
+      'I think public rental ads read better when the parking stall is listed under amenities.',
+    );
+    const rejectId = /kp_[a-f0-9]{32}/.exec(await queuedPrompt(inferredAgain.requestId))?.[0];
+    expect(rejectId).toBeTruthy();
+    await answer(inferredAgain.requestId, 'Proposal ready.');
+    const rejected = await ask(
+      'ol2-c6-0002',
+      'Reject proposal ' + rejectId,
+      inferredAgain.requestId,
+    );
+    expect(await queuedPrompt(rejected.requestId)).toContain('Rejected proposal');
+    await answer(rejected.requestId, 'Rejected.');
+    const repeat = await ask(
+      'ol2-c6-0003',
+      'I think public rental ads read better when the parking stall is listed under amenities.',
+    );
+    expect(await queuedPrompt(repeat.requestId)).not.toContain('confirm proposal');
+    await answer(repeat.requestId, 'No repeated suggestion.');
+
+    const taskOnly = await ask('ol2-c7-0001', 'No, for this one put the price first');
+    expect(await queuedPrompt(taskOnly.requestId)).not.toContain('Saved standing instruction');
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { sourceRequestId: taskOnly.requestId },
+      }),
+    ).toBe(0);
+
+    expect(await db.prisma.coreUsageRecord.count()).toBe(0);
+    const notes = await db.prisma.coreAuditEvent.findMany({ where: { action: 'ask_enqueued' } });
+    for (const row of notes) {
+      expect(row.note).not.toMatch(/Pine Street|Oak Street|monthly rent first/);
+    }
+  });
+
+  it('injects learned knowledge into conversation v2 instructions without storing the text in context refs', async () => {
+    process.env.CORE_CONVERSATION_V2 = 'true';
+    const standing = await ask(
+      'ol2-v2-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(standing.requestId, 'Saved.');
+    const later = await ask(
+      'ol2-v2-0002',
+      'Write a public rental ad for a synthetic 1 bed on Pine Street.',
+    );
+    const rows = await db.prisma.$queryRawUnsafe<Array<{ turns: unknown }>>(
+      'SELECT turns FROM execution_task_queue WHERE task_id = $1 AND control IS NULL',
+      later.requestId,
+    );
+    const turns = rows[0]?.turns as Array<{ signals: { extractedData: string | null } }>;
+    const payload = JSON.parse(turns[0]?.signals.extractedData ?? '{}') as {
+      instructions: Array<{ label: string; text: string }>;
+    };
+    expect(payload.instructions.length).toBeGreaterThan(0);
+    expect(payload.instructions[0]?.text.toLowerCase()).toContain('monthly rent first');
+    const execution = await db.prisma.coreExecution.findFirst({
+      where: { requestId: later.requestId },
+    });
+    expect(JSON.stringify(execution?.contextRefs)).not.toContain('monthly rent first');
+  });
+
+  it('does not start an automatic review after ten tasks', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const turnResult = await ask(
+        'ol2-rev-' + String(i).padStart(4, '0'),
+        'Find rental comps ' + i,
+      );
+      await answer(turnResult.requestId, 'Synthetic comps.');
+    }
+    const eleventh = await ask('ol2-rev-0010', 'Find rental comps again');
+    expect(await queuedPrompt(eleventh.requestId)).not.toContain('Review request:');
+  });
+});

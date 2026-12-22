@@ -386,3 +386,13 @@ export {
   type CreateCoreUsageInput,
   type FinishCoreExecutionInput,
 } from './core/core-repository.js';
+
+export {
+  createKnowledgeEntry,
+  findKnowledgeByProposalId,
+  listKnowledgeBySourceRequest,
+  listKnowledgeForOwner,
+  updateKnowledgeStatus,
+  type CoreKnowledgeRecord,
+  type CreateKnowledgeInput,
+} from './core/knowledge-repository.js';

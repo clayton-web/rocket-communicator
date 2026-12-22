@@ -612,3 +612,21 @@ export {
   type ExecutionLivenessInput,
   type ExecutionTaskRunInput,
 } from './core/execution-liveness.js';
+
+export {
+  createKnowledgeEntry,
+  findKnowledgeByProposalId,
+  listKnowledgeBySourceRequest,
+  listKnowledgeForOwner,
+  updateKnowledgeStatus,
+  KNOWLEDGE_AUTHORIZATIONS,
+  KNOWLEDGE_COLLECTIONS,
+  KNOWLEDGE_KINDS,
+  KNOWLEDGE_STATUSES,
+  type CoreKnowledgeRecord,
+  type CreateKnowledgeInput,
+  type KnowledgeAuthorization,
+  type KnowledgeCollection,
+  type KnowledgeKind,
+  type KnowledgeStatus,
+} from './core/knowledge-repository.js';
