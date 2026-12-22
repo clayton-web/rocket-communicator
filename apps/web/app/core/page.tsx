@@ -1,5 +1,6 @@
 import { requireOwnerPage } from '@/lib/owner/require-owner-page';
 import { readLatestOwnerThreadForPage } from '@/lib/core/latest-thread';
+import { isAttachmentsEnabled } from '@/lib/core/attachments/http';
 import { CoreChat } from './_components/core-chat';
 
 export const dynamic = 'force-dynamic';
@@ -19,5 +20,5 @@ export default async function CorePage() {
     organizationId: owner.actor.organizationId,
     actorId: owner.actor.ownerId,
   });
-  return <CoreChat serverLatest={serverLatest} />;
+  return <CoreChat serverLatest={serverLatest} attachmentsEnabled={isAttachmentsEnabled()} />;
 }

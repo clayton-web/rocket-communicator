@@ -86,6 +86,17 @@ data class CoreConversationPage(
     val nextCursor: String? = null
 )
 
+data class CoreConversationSummary(
+    val requestId: String? = null,
+    val updatedAt: String? = null,
+    val preview: String? = null,
+    val textRetained: Boolean? = null
+)
+
+data class CoreConversationList(
+    val items: List<CoreConversationSummary>? = null
+)
+
 data class PresentedCoreVisibility(
     val statusLine: String,
     val detail: String?,
@@ -224,6 +235,11 @@ class CoreOwnerRepository(
     ): OwnerApiResult<CoreConversationPage> = get(
         CoreTurnBodies.conversationPath(requestId, cursor, limit),
         CoreConversationPage::class.java
+    )
+
+    suspend fun listConversations(limit: Int = 30): OwnerApiResult<CoreConversationList> = get(
+        CoreTurnBodies.conversationsPath(limit),
+        CoreConversationList::class.java
     )
 
     suspend fun readState(requestId: String): OwnerApiResult<CoreTurnPayload> =

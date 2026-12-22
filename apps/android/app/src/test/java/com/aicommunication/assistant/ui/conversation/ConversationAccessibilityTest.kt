@@ -64,6 +64,7 @@ class ConversationAccessibilityTest {
         composeRule.onNodeWithContentDescription("You said: Hello there").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("New conversation").assertHasClickAction()
         composeRule.onNodeWithContentDescription("Activity").assertHasClickAction()
+        composeRule.onNodeWithText("Conversations").assertHasClickAction()
     }
 
     @Test

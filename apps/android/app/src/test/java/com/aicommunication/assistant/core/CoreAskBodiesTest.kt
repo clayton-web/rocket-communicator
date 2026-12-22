@@ -41,4 +41,10 @@ class CoreAskBodiesTest {
             CoreTurnBodies.conversationPath("req_1", "a:b", 500)
         )
     }
+
+    @Test
+    fun conversationsPathBoundsTheLimit() {
+        assertEquals("/api/v1/core/conversations?limit=30", CoreTurnBodies.conversationsPath())
+        assertEquals("/api/v1/core/conversations?limit=30", CoreTurnBodies.conversationsPath(80))
+    }
 }

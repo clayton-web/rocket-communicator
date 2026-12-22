@@ -28,6 +28,9 @@ function turn(overrides: Partial<ConversationTurn>): ConversationTurn {
     pendingApproval: null,
     stillChecking: false,
     executionAvailability: null,
+    attachments: [],
+    pendingAttachments: [],
+    uploadedAttachmentIds: [],
     ...overrides,
   };
 }

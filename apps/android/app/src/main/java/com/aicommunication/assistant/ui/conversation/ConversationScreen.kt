@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,6 +116,9 @@ data class ConversationActions(
     val onLoadOlder: () -> Unit = {},
     val onReload: () -> Unit = {},
     val onNewConversation: () -> Unit = {},
+    val onOpenConversations: () -> Unit = {},
+    val onCloseConversations: () -> Unit = {},
+    val onOpenConversation: (String) -> Unit = {},
     val onOpenActivity: () -> Unit = {},
     val onApprovalSigningStarted: () -> Unit = {},
     val onApprovalSigned: (
@@ -168,6 +172,12 @@ fun ConversationScreen(
                     }
                 },
                 actions = {
+                    AicaaTextButton(
+                        onClick = actions.onOpenConversations,
+                        modifier = Modifier.testTag("conversation_list")
+                    ) {
+                        Text(stringResource(R.string.conversation_list))
+                    }
                     IconButton(
                         onClick = actions.onNewConversation,
                         modifier = Modifier.testTag("conversation_new")
@@ -202,7 +212,9 @@ fun ConversationScreen(
         ) {
             state.banner?.let { BannerRow(it, actions) }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (state.turns.isEmpty() && !state.loadingHistory && state.historyFailed) {
+                if (state.conversationsOpen) {
+                    ConversationPicker(state, actions)
+                } else if (state.turns.isEmpty() && !state.loadingHistory && state.historyFailed) {
                     HistoryFailed(actions)
                 } else if (state.turns.isEmpty()) {
                     EmptyConversation(loading = state.loadingHistory)
@@ -211,6 +223,67 @@ fun ConversationScreen(
                 }
             }
             Composer(state, actions)
+        }
+    }
+}
+
+@Composable
+private fun ConversationPicker(state: ConversationUiState, actions: ConversationActions) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .testTag("conversation_picker")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.conversation_list),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            AicaaTextButton(onClick = actions.onCloseConversations) {
+                Text(stringResource(R.string.conversation_list_close))
+            }
+        }
+        when {
+            state.conversationsFailed -> Text(
+                text = stringResource(R.string.conversation_list_failed),
+                modifier = Modifier.padding(top = 16.dp)
+            )
+            state.conversations.isEmpty() -> Text(
+                text = stringResource(R.string.conversation_list_empty),
+                modifier = Modifier.padding(top = 16.dp).testTag("conversation_picker_empty")
+            )
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(state.conversations, key = { it.requestId }) { item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { actions.onOpenConversation(item.requestId) }
+                            .padding(vertical = 8.dp)
+                            .testTag("conversation_picker_item")
+                    ) {
+                        Text(
+                            text = item.preview
+                                ?: stringResource(
+                                    if (item.textRetained) {
+                                        R.string.conversation_list_untitled
+                                    } else {
+                                        R.string.conversation_list_earlier
+                                    }
+                                ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -1,7 +1,9 @@
 package com.aicommunication.assistant.core.conversation
 
 import com.aicommunication.assistant.core.CoreConversationItem
+import com.aicommunication.assistant.core.CoreConversationList
 import com.aicommunication.assistant.core.CoreConversationPage
+import com.aicommunication.assistant.core.CoreConversationSummary
 import com.aicommunication.assistant.core.CoreHistoryItem
 import com.aicommunication.assistant.core.CoreHistoryPage
 import com.aicommunication.assistant.core.CoreTurnPayload
@@ -22,6 +24,8 @@ class FakeConversationBackend : ConversationBackend {
     val askResults = ArrayDeque<OwnerApiResult<CoreTurnPayload>>()
     val cancelResults = ArrayDeque<OwnerApiResult<CoreTurnPayload>>()
     val conversationResults = ArrayDeque<OwnerApiResult<CoreConversationPage>>()
+    val conversationListResults = ArrayDeque<OwnerApiResult<CoreConversationList>>()
+    var conversationListReads = 0
     val decisionResults = ArrayDeque<OwnerApiResult<CoreTurnPayload>>()
 
     /** State reads per request id; the last entry repeats. */
@@ -53,6 +57,12 @@ class FakeConversationBackend : ConversationBackend {
         conversationReads += requestId to cursor
         return conversationResults.removeFirstOrNull()
             ?: OwnerApiResult.Unexpected("no scripted page")
+    }
+
+    override suspend fun listConversations(): OwnerApiResult<CoreConversationList> {
+        conversationListReads += 1
+        return conversationListResults.removeFirstOrNull()
+            ?: OwnerApiResult.Success(CoreConversationList(emptyList()))
     }
 
     override suspend fun cancel(
@@ -123,6 +133,18 @@ class FakeConversationBackend : ConversationBackend {
             workflowId = "step6.readonly",
             message = message,
             answer = answer,
+            textRetained = retained
+        )
+
+        fun summary(
+            id: String,
+            preview: String?,
+            updatedAt: String = "2026-12-15T23:00:00.000Z",
+            retained: Boolean = true
+        ) = CoreConversationSummary(
+            requestId = id,
+            updatedAt = updatedAt,
+            preview = preview,
             textRetained = retained
         )
     }

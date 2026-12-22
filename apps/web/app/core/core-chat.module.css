@@ -529,6 +529,93 @@
   color: var(--error);
 }
 
+.conversationSheet {
+  position: absolute;
+  inset: 64px 0 0;
+  z-index: 3;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  padding: 12px 16px 24px;
+  overflow: auto;
+}
+
+.conversationSheetInner {
+  max-width: 820px;
+  margin: 0 auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+}
+
+.conversationSheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.conversationSheetHeader h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.conversationList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conversationItem {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--ink);
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.conversationPreview {
+  display: block;
+  font-weight: 600;
+}
+
+.conversationWhen {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.pendingAttachments,
+.turnAttachments {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pendingAttachments li,
+.turnAttachments li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.attachmentError {
+  margin: 0 0 8px;
+  color: var(--error);
+  font-size: 0.8125rem;
+}
+
 @media (max-width: 480px) {
   .ownerBubble {
     max-width: 88%;

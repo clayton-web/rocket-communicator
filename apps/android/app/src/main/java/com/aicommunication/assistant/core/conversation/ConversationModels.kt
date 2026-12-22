@@ -107,7 +107,10 @@ data class ConversationUiState(
     val attachments: List<PendingAttachment> = emptyList(),
     val attachmentsEnabled: Boolean = false,
     /** Why the picked attachments could not be sent, shown under the composer. */
-    val attachmentError: String? = null
+    val attachmentError: String? = null,
+    val conversationsOpen: Boolean = false,
+    val conversations: List<ConversationSummary> = emptyList(),
+    val conversationsFailed: Boolean = false
 ) {
     val activeTurn: ConversationTurn?
         get() = turns.lastOrNull { it.phase.active }
@@ -130,6 +133,14 @@ data class ConversationUiState(
         const val MESSAGE_MAX = 1_800
     }
 }
+
+/** One previous conversation the owner can reopen. */
+data class ConversationSummary(
+    val requestId: String,
+    val updatedAt: String,
+    val preview: String?,
+    val textRetained: Boolean
+)
 
 /** One row of the Activity view. Organization history carries no message text. */
 data class RecentRequest(

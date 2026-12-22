@@ -107,8 +107,8 @@ describe('/core chat', () => {
     expect(await screen.findByRole('heading', { name: 'What can I help with?' })).toBeTruthy();
     expect(screen.getByLabelText('Message Rocket')).toBeTruthy();
     expect(calls).toHaveLength(0);
-    // Attachments are hidden for now.
     expect(screen.queryByRole('button', { name: /attach/i })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Conversations' })).toBeTruthy();
   });
 
   it('sends a first message, shows progress in the thread, then the formatted answer', async () => {
@@ -495,5 +495,89 @@ describe('/core chat and the owner latest thread from the server', () => {
     view.rerender(<CoreChat serverLatest={{ known: true, requestId: 'req_elsewhere' }} />);
     expect(await screen.findByText('Continued elsewhere')).toBeTruthy();
     expect(screen.queryByText('Earlier thread')).toBeNull();
+  });
+
+  it('reopens a previous conversation from the list after New conversation', async () => {
+    threads({ req_server: 'Earlier thread', req_old: 'Phone conversation' });
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversations')) {
+        return json({
+          items: [
+            {
+              requestId: 'req_server',
+              updatedAt: '2026-12-20T18:00:00Z',
+              preview: 'Earlier thread',
+              textRetained: true,
+            },
+            {
+              requestId: 'req_old',
+              updatedAt: '2026-12-19T18:00:00Z',
+              preview: 'Phone conversation',
+              textRetained: true,
+            },
+          ],
+        });
+      }
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        const id = new URL(call.url, 'http://127.0.0.1').searchParams.get('requestId') ?? '';
+        const map: Record<string, string> = {
+          req_server: 'Earlier thread',
+          req_old: 'Phone conversation',
+        };
+        if (!(id in map)) return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+        return json({
+          items: [item({ requestId: id, message: map[id], answer: `Answer to ${map[id]}` })],
+          nextCursor: null,
+        });
+      }
+      return json({ requestId: 'x', status: 'completed' });
+    };
+    render(<CoreChat serverLatest={{ known: true, requestId: 'req_server' }} />);
+    await screen.findByText('Earlier thread');
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
+    expect(await screen.findByRole('heading', { name: 'What can I help with?' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Conversations' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Phone conversation/ }));
+    expect(await screen.findByText('Phone conversation')).toBeTruthy();
+    expect(window.sessionStorage.getItem('rocket.core.newConversation')).toBeNull();
+    expect(window.localStorage.getItem('rocket.core.latestRequestId')).toBe('req_old');
+  });
+});
+
+describe('/core desktop attachments', () => {
+  it('hides attach controls unless attachments are enabled', async () => {
+    render(<CoreChat attachmentsEnabled={false} />);
+    await screen.findByRole('heading', { name: 'What can I help with?' });
+    expect(screen.queryByRole('button', { name: 'Attach photo or document' })).toBeNull();
+  });
+
+  it('uploads a picked file and sends its id with the ask', async () => {
+    handler = (call) => {
+      if (call.url === '/api/v1/core/attachments' && call.method === 'POST') {
+        return json({ attachmentId: 'att_0123456789abcdef0123456789abcdef' }, 201);
+      }
+      if (call.method === 'POST' && call.url === '/api/v1/core/turns') {
+        return json({ requestId: 'req_att', status: 'completed', created: true }, 201);
+      }
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    render(<CoreChat attachmentsEnabled />);
+    await screen.findByRole('heading', { name: 'What can I help with?' });
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'kitchen.jpg', {
+      type: 'image/jpeg',
+    });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(/kitchen\.jpg/)).toBeTruthy();
+    await type('See the kitchen');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toMatchObject({
+      message: 'See the kitchen',
+      attachmentIds: ['att_0123456789abcdef0123456789abcdef'],
+    });
+    expect(calls.some((c) => c.url === '/api/v1/core/attachments' && c.method === 'POST')).toBe(
+      true,
+    );
   });
 });

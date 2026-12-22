@@ -5,6 +5,7 @@ import com.aicommunication.assistant.core.CoreConversationPage
 import com.aicommunication.assistant.core.CorePendingApproval
 import com.aicommunication.assistant.core.conversation.FakeConversationBackend.Companion.item
 import com.aicommunication.assistant.core.conversation.FakeConversationBackend.Companion.payload
+import com.aicommunication.assistant.core.conversation.FakeConversationBackend.Companion.summary
 import com.aicommunication.assistant.network.OwnerApiResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -304,6 +305,35 @@ class ConversationViewModelTest {
         assertEquals(listOf("r1", "r2", "r3"), vm.state.value.turns.map { it.requestId })
         assertEquals("r3" to "cur", backend.conversationReads.last())
         assertNull(vm.state.value.olderCursor)
+    }
+
+    @Test
+    fun previousConversationCanBeReopenedFromTheList() = runTest(dispatcher) {
+        backend.conversationListResults += OwnerApiResult.Success(
+            com.aicommunication.assistant.core.CoreConversationList(
+                listOf(summary("r_old", "Phone conversation"))
+            )
+        )
+        backend.conversationResults += OwnerApiResult.Success(
+            CoreConversationPage(
+                items = listOf(item("r_old", "completed", "Phone conversation", "Saved.")),
+                nextCursor = null
+            )
+        )
+        backend.stateSequence(
+            "r_old",
+            OwnerApiResult.Success(payload("r_old", "completed", history = listOf("r_old")))
+        )
+        val vm = viewModel()
+        vm.newConversation()
+        vm.openConversations()
+        advanceUntilIdle()
+        assertEquals(listOf("r_old"), vm.state.value.conversations.map { it.requestId })
+        vm.openThread("r_old")
+        advanceUntilIdle()
+        assertEquals("r_old", store.latestRequestId())
+        assertEquals(listOf("r_old"), vm.state.value.turns.map { it.requestId })
+        assertFalse(vm.state.value.conversationsOpen)
     }
 
     @Test

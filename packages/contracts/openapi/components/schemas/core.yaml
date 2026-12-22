@@ -237,6 +237,29 @@ components:
             listed in attachments with origin assistant_result. Omitted when there are none.
           items:
             $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
+    CoreConversationSummary:
+      type: object
+      required: [requestId, updatedAt, textRetained]
+      properties:
+        requestId:
+          type: string
+          description: Newest request of the thread. Open it with GET /api/v1/core/conversation.
+        updatedAt:
+          type: string
+        preview:
+          type: [string, 'null']
+          description: The owner's latest retained message in the thread, clipped for the list. Null when the text is no longer kept.
+        textRetained:
+          type: boolean
+    CoreConversationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: Newest first. Scoped to the signed-in owner.
+          items:
+            $ref: '#/components/schemas/CoreConversationSummary'
     CoreConversationPage:
       type: object
       required: [items, nextCursor]
