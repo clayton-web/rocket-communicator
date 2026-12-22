@@ -1,6 +1,7 @@
 package com.aicommunication.assistant.core.conversation
 
 import com.aicommunication.assistant.core.CoreConversationItem
+import com.aicommunication.assistant.core.CoreExecutionAvailability
 import com.aicommunication.assistant.core.CorePendingApproval
 import com.aicommunication.assistant.core.CoreTurnPayload
 
@@ -47,8 +48,10 @@ data class ConversationTurn(
     /** Held so a retry of an unsent turn maps to the same server request. */
     val idempotencyKey: String? = null,
     val pendingApproval: CorePendingApproval? = null,
-    /** The bounded follow ended before the turn settled. Tap to check again. */
+    /** The original follow window ended before the turn settled. Tap to check again. */
     val stillChecking: Boolean = false,
+    /** Worker unavailable or intentionally stopped; omitted when the worker is live. */
+    val executionAvailability: CoreExecutionAvailability? = null,
     /** Attachments on this turn: the owner's files, or files the assistant produced. */
     val attachments: List<TurnAttachment> = emptyList(),
     /** Picked files of an unsent turn, kept so a retry uploads and sends them again. */
@@ -195,7 +198,8 @@ fun ConversationTurn.updatedBy(payload: CoreTurnPayload): ConversationTurn {
         errorClass = payload.errorClass,
         outcomeKind = payload.outcomeKind,
         pendingApproval = if (phase == TurnPhase.NeedsApproval) payload.pendingApproval else null,
-        stillChecking = false
+        stillChecking = if (phase.active) stillChecking else false,
+        executionAvailability = if (phase.active) payload.executionAvailability else null
     )
 }
 

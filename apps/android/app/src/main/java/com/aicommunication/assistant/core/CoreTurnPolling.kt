@@ -18,8 +18,11 @@ object CoreTurnPolling {
         "awaiting_approval"
     )
 
-    /** Upper bound on one follow. The worker's own answer deadline is 60 s. */
+    /** Upper bound on the original follow window. The worker's own answer deadline is 60 s. */
     const val MAX_POLL_DURATION_MS = 180_000L
+
+    /** After the original window, keep reading so a late answer still appears. */
+    const val SLOW_POLL_MS = 15_000L
 
     enum class End { Settled, SignedOut, TimedOut }
 
@@ -32,18 +35,26 @@ object CoreTurnPolling {
         else -> 5_000L
     }
 
+    fun waitMs(attempt: Int, elapsedMs: Long): Long =
+        if (elapsedMs >= MAX_POLL_DURATION_MS) SLOW_POLL_MS else delayMs(attempt)
+
     suspend fun follow(
         read: suspend () -> OwnerApiResult<CoreTurnPayload>,
         onUpdate: (OwnerApiResult<CoreTurnPayload>) -> Unit,
         sleep: suspend (Long) -> Unit = { delay(it) },
-        clock: () -> Long = System::currentTimeMillis
+        clock: () -> Long = System::currentTimeMillis,
+        onSlow: () -> Unit = {}
     ): End {
         val started = clock()
         var attempt = 0
+        var slowed = false
         while (true) {
-            val wait = delayMs(attempt)
-            if (clock() - started + wait > MAX_POLL_DURATION_MS) return End.TimedOut
-            sleep(wait)
+            val elapsed = clock() - started
+            if (elapsed >= MAX_POLL_DURATION_MS && !slowed) {
+                slowed = true
+                onSlow()
+            }
+            sleep(waitMs(attempt, elapsed))
             attempt += 1
             val result = read()
             when (result) {
@@ -56,7 +67,7 @@ object CoreTurnPolling {
                     return End.SignedOut
                 }
                 // A dropped connection or a server error is shown and read again
-                // on the next interval, still bounded by MAX_POLL_DURATION_MS.
+                // on the next interval, including the reduced-frequency window.
                 else -> onUpdate(result)
             }
         }

@@ -32,7 +32,7 @@ import {
   isActive,
   itemToTurn,
   phaseOf,
-  pollDelayMs,
+  pollWaitMs,
   shouldStopPolling,
   type ConversationBanner,
   type ConversationTurn,
@@ -152,6 +152,10 @@ export function CoreChat({
   }, [turns]);
   const pagingHead = useRef<string | null>(null);
   const follows = useRef(new Map<string, { cancelled: boolean }>());
+  /** Client status checks only. Hiding the page never cancels the server request. */
+  const pollingPaused = useRef(
+    typeof document !== 'undefined' && document.visibilityState === 'hidden',
+  );
   const localCounter = useRef(0);
   const checkAgainRef = useRef<(requestId: string) => Promise<void>>(async () => {});
   const loadThreadRef = useRef<(head?: string | null) => Promise<void>>(async () => {});
@@ -185,20 +189,21 @@ export function CoreChat({
 
   const follow = useCallback(
     async (requestId: string) => {
+      if (pollingPaused.current) return;
       stopFollow(requestId);
       const token = { cancelled: false };
       follows.current.set(requestId, token);
       const started = Date.now();
       let attempt = 0;
       while (!token.cancelled) {
-        const wait = pollDelayMs(attempt);
-        if (Date.now() - started + wait > MAX_POLL_DURATION_MS) {
+        const elapsed = Date.now() - started;
+        if (elapsed >= MAX_POLL_DURATION_MS) {
           updateTurn(
             (t) => t.requestId === requestId,
             (t) => ({ ...t, stillChecking: true }),
           );
-          break;
         }
+        const wait = pollWaitMs(attempt, elapsed);
         await sleep(wait);
         if (token.cancelled) break;
         attempt += 1;
@@ -304,6 +309,7 @@ export function CoreChat({
 
   const followApproval = useCallback(
     async (requestId: string) => {
+      if (pollingPaused.current) return;
       stopFollow(requestId);
       const token = { cancelled: false };
       follows.current.set(requestId, token);
@@ -402,7 +408,16 @@ export function CoreChat({
       resume();
     };
     const visible = () => {
-      if (document.visibilityState === 'visible') resume();
+      if (document.visibilityState === 'hidden') {
+        pollingPaused.current = true;
+        follows.current.forEach((token) => {
+          token.cancelled = true;
+        });
+        follows.current.clear();
+        return;
+      }
+      pollingPaused.current = false;
+      resume();
     };
     window.addEventListener('online', online);
     document.addEventListener('visibilitychange', visible);
@@ -491,6 +506,7 @@ export function CoreChat({
       idempotencyKey: key,
       pendingApproval: null,
       stillChecking: false,
+      executionAvailability: null,
     };
     stickToBottom.current = true;
     setTurns((current) => [...current, turn]);
@@ -633,11 +649,13 @@ export function CoreChat({
       ? 'Offline'
       : activeTurn?.phase === 'sending'
         ? 'Sending…'
-        : activeTurn
-          ? 'Working on it…'
-          : turns.some((t) => t.phase === 'needs_approval')
-            ? 'Needs your approval'
-            : null;
+        : activeTurn?.executionAvailability
+          ? activeTurn.executionAvailability.title
+          : activeTurn
+            ? 'Working on it…'
+            : turns.some((t) => t.phase === 'needs_approval')
+              ? 'Needs your approval'
+              : null;
 
   const lastOwnerKey =
     [...turns].reverse().find((t) => t.kind === 'ask' && t.message !== null)?.key ?? null;
@@ -919,9 +937,18 @@ function TurnView(props: {
           {turn.phase === 'queued' || turn.phase === 'working' ? (
             <div className={styles.progressRow}>
               <StatusLine
-                text={turn.phase === 'queued' ? 'Got it. Starting…' : 'Working on it…'}
+                text={
+                  turn.executionAvailability
+                    ? turn.executionAvailability.title
+                    : turn.phase === 'queued'
+                      ? 'Got it. Starting…'
+                      : 'Working on it…'
+                }
                 progress={!turn.stillChecking}
               />
+              {turn.executionAvailability ? (
+                <p className={styles.waitingDetail}>{turn.executionAvailability.detail}</p>
+              ) : null}
               {turn.stillChecking ? (
                 <button
                   type="button"

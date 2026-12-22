@@ -68,6 +68,10 @@ class ConversationViewModel(
     private var started = false
     private var loading = false
 
+    /** Client status checks only. Backgrounding never cancels the server request. */
+    private var activityForeground = true
+    private var conversationVisible = true
+
     /** True when the last history load failed for a reason other than a missing thread. */
     private var historyLoadFailed = false
 
@@ -130,9 +134,11 @@ class ConversationViewModel(
                     threadStore.setDraft(null)
                     _state.update { it.copy(draft = "") }
                 }
-                turns.filter { it.phase.active || it.phase == TurnPhase.NeedsApproval }
-                    .mapNotNull { it.requestId }
-                    .forEach { refresh(it) }
+                if (pollingAllowed()) {
+                    turns.filter { it.phase.active || it.phase == TurnPhase.NeedsApproval }
+                        .mapNotNull { it.requestId }
+                        .forEach { refresh(it) }
+                }
                 if (turns.none { it.phase.active || it.phase == TurnPhase.NeedsApproval }) {
                     refreshRecent(head)
                 }
@@ -467,6 +473,7 @@ class ConversationViewModel(
 
     /** Checks one turn again, then follows it if it is still running. */
     fun refresh(requestId: String) {
+        if (!pollingAllowed()) return
         viewModelScope.launch {
             refreshOnce(requestId)
             val turn = _state.value.turns.firstOrNull { it.requestId == requestId }
@@ -474,8 +481,38 @@ class ConversationViewModel(
         }
     }
 
+    /** Activity stopped or the app was backgrounded. Stops status checks only. */
+    fun onActivityStopped() {
+        activityForeground = false
+        stopClientFollows()
+    }
+
+    /** Conversation left the active view, for example opening Activity. */
+    fun setConversationVisible(visible: Boolean) {
+        if (conversationVisible == visible) return
+        conversationVisible = visible
+        if (!visible) {
+            stopClientFollows()
+        } else {
+            resumeClientFollows()
+        }
+    }
+
     /** Called when the app comes back to the foreground. */
     fun onResume() {
+        activityForeground = true
+        resumeClientFollows()
+    }
+
+    private fun pollingAllowed(): Boolean = activityForeground && conversationVisible
+
+    private fun stopClientFollows() {
+        follows.values.forEach { it.cancel() }
+        follows.clear()
+    }
+
+    private fun resumeClientFollows() {
+        if (!started || !pollingAllowed()) return
         val s = _state.value
         if (historyLoadFailed && !loading) {
             load()
@@ -561,6 +598,7 @@ class ConversationViewModel(
         _state.update {
             if (it.banner == ConversationBanner.Offline) it.copy(banner = null) else it
         }
+        if (!pollingAllowed()) return
         if (historyLoadFailed) {
             load()
             return
@@ -577,9 +615,10 @@ class ConversationViewModel(
     }
 
     private fun follow(requestId: String) {
+        if (!pollingAllowed()) return
         follows[requestId]?.cancel()
         follows[requestId] = viewModelScope.launch {
-            val end = CoreTurnPolling.follow(
+            CoreTurnPolling.follow(
                 read = { backend.state(requestId) },
                 onUpdate = { update ->
                     if (update is OwnerApiResult.Success) {
@@ -590,11 +629,9 @@ class ConversationViewModel(
                         _state.update { it.copy(banner = bannerFor(update)) }
                         if (update == OwnerApiResult.Unauthorized) onSessionInvalidated()
                     }
-                }
+                },
+                onSlow = { replaceTurnById(requestId) { it.copy(stillChecking = true) } }
             )
-            if (end == CoreTurnPolling.End.TimedOut) {
-                replaceTurnById(requestId) { it.copy(stillChecking = true) }
-            }
             follows.remove(requestId)
         }
     }

@@ -144,6 +144,12 @@ data class CoreVisibility(
     val detail: String? = null
 )
 
+data class CoreExecutionAvailability(
+    val state: String? = null,
+    val title: String? = null,
+    val detail: String? = null
+)
+
 data class CoreTurnPayload(
     val requestId: String? = null,
     val status: String? = null,
@@ -157,7 +163,8 @@ data class CoreTurnPayload(
     val spend: CoreSpend? = null,
     val visibility: CoreVisibility? = null,
     val parentRequestId: String? = null,
-    val history: CoreHistoryPage? = null
+    val history: CoreHistoryPage? = null,
+    val executionAvailability: CoreExecutionAvailability? = null
 )
 
 class CoreOwnerRepository(
