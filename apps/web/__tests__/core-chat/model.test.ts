@@ -6,6 +6,7 @@ import {
   itemToTurn,
   phaseOf,
   pollDelayMs,
+  pollWaitMs,
   shouldStopPolling,
   type ConversationTurn,
 } from '@/lib/core-chat/model';
@@ -26,6 +27,7 @@ function turn(overrides: Partial<ConversationTurn>): ConversationTurn {
     idempotencyKey: null,
     pendingApproval: null,
     stillChecking: false,
+    executionAvailability: null,
     ...overrides,
   };
 }
@@ -54,6 +56,8 @@ describe('conversation model (same as Android rc4)', () => {
     }
     expect(shouldStopPolling('running')).toBe(false);
     expect([0, 4, 5, 14, 15].map(pollDelayMs)).toEqual([1000, 1000, 2000, 2000, 5000]);
+    expect(pollWaitMs(20, 179_000)).toBe(5_000);
+    expect(pollWaitMs(20, 180_000)).toBe(15_000);
   });
 
   it('hides text past retention', () => {
@@ -108,6 +112,22 @@ describe('conversation model (same as Android rc4)', () => {
     const next = applyPayload(t, { requestId: 'k', status: 'completed', answer: null });
     expect(next.answer).toBe('shown');
     expect(next.pendingApproval).toBeNull();
+    expect(next.executionAvailability).toBeNull();
+  });
+
+  it('keeps a waiting execution-computer message while the turn is still active', () => {
+    const waiting = {
+      state: 'waiting' as const,
+      title: 'Waiting for execution computer',
+      detail: 'This request is waiting for the execution computer to reconnect. You can cancel it.',
+    };
+    const next = applyPayload(turn({ phase: 'working', stillChecking: true }), {
+      requestId: 'k',
+      status: 'running',
+      executionAvailability: waiting,
+    });
+    expect(next.executionAvailability).toEqual(waiting);
+    expect(next.stillChecking).toBe(true);
   });
 
   it('treats a 409 cancel as already finished', () => {

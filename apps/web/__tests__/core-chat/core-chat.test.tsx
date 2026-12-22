@@ -87,6 +87,10 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => 'visible',
+  });
 });
 
 function posts() {
@@ -271,6 +275,120 @@ describe('/core chat', () => {
       actionHash: 'hash_1',
     });
     expect(await screen.findByText('Cancelled.')).toBeTruthy();
+  });
+
+  it('shows waiting for the execution computer and keeps Cancel', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_wait');
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        return json({
+          items: [item({ requestId: 'req_wait', status: 'running', message: 'Need the worker' })],
+          nextCursor: null,
+        });
+      }
+      if (call.url.startsWith('/api/v1/core/state')) {
+        return json({
+          requestId: 'req_wait',
+          status: 'running',
+          executionAvailability: {
+            state: 'waiting',
+            title: 'Waiting for execution computer',
+            detail:
+              'This request is waiting for the execution computer to reconnect. You can cancel it.',
+          },
+        });
+      }
+      return json({}, 500);
+    };
+    render(<CoreChat />);
+    expect((await screen.findAllByText('Waiting for execution computer')).length).toBeGreaterThan(
+      0,
+    );
+    expect(
+      screen.getByText(
+        'This request is waiting for the execution computer to reconnect. You can cancel it.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    expect(screen.queryByText('Working on it…')).toBeNull();
+  });
+
+  it('shows an intentional stop without promising reconnection', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_stop');
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        return json({
+          items: [item({ requestId: 'req_stop', status: 'running', message: 'Need the worker' })],
+          nextCursor: null,
+        });
+      }
+      if (call.url.startsWith('/api/v1/core/state')) {
+        return json({
+          requestId: 'req_stop',
+          status: 'running',
+          executionAvailability: {
+            state: 'stopped',
+            title: 'Execution computer is stopped',
+            detail:
+              'The execution computer was stopped. This request will not resume on its own. You can cancel it.',
+          },
+        });
+      }
+      return json({}, 500);
+    };
+    render(<CoreChat />);
+    expect((await screen.findAllByText('Execution computer is stopped')).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(
+        'The execution computer was stopped. This request will not resume on its own. You can cancel it.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('Waiting for execution computer')).toBeNull();
+  });
+
+  it('pauses status checks while the page is hidden and refreshes on return', async () => {
+    window.localStorage.setItem('rocket.core.latestRequestId', 'req_hide');
+    handler = (call) => {
+      if (call.url.startsWith('/api/v1/core/conversation')) {
+        return json({
+          items: [item({ requestId: 'req_hide', status: 'running', message: 'Keep working' })],
+          nextCursor: null,
+        });
+      }
+      if (call.url.startsWith('/api/v1/core/state')) {
+        return json({ requestId: 'req_hide', status: 'running' });
+      }
+      return json({}, 500);
+    };
+    render(<CoreChat />);
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.startsWith('/api/v1/core/state'))).toBe(true),
+    );
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    fireEvent(document, new Event('visibilitychange'));
+    const readsWhileHidden = calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state'))).toHaveLength(
+      readsWhileHidden,
+    );
+    expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length).toBeGreaterThan(
+        readsWhileHidden,
+      ),
+    );
+    expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
   });
 
   it('starts fresh when the remembered thread is gone', async () => {

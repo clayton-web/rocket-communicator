@@ -314,6 +314,13 @@
   flex-wrap: wrap;
 }
 
+.waitingDetail {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 .spinner {
   width: 14px;
   height: 14px;

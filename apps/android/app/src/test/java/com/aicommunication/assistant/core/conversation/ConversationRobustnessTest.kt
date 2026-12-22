@@ -8,8 +8,10 @@ import com.aicommunication.assistant.network.OwnerApiResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -164,5 +166,59 @@ class ConversationRobustnessTest {
         vm.start()
         advanceUntilIdle()
         assertFalse(vm.state.value.historyFailed)
+    }
+
+    @Test
+    fun backgroundingPausesStatusChecksWithoutCancellingTheRequest() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Success(payload("r1", "running"))
+        backend.stateSequence("r1", OwnerApiResult.Success(payload("r1", "running")))
+        val vm = viewModel()
+        vm.start()
+        vm.onDraftChanged("Keep going")
+        vm.send()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        val readsBeforePause = backend.stateReads.size
+        assertTrue(readsBeforePause > 0)
+
+        vm.onActivityStopped()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(readsBeforePause, backend.stateReads.size)
+        assertTrue(backend.cancels.isEmpty())
+
+        vm.onResume()
+        runCurrent()
+        assertTrue(backend.stateReads.size > readsBeforePause)
+        assertTrue(backend.cancels.isEmpty())
+        vm.onActivityStopped()
+    }
+
+    @Test
+    fun leavingConversationPausesStatusChecksUntilTheConversationReturns() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Success(payload("r1", "running"))
+        backend.stateSequence("r1", OwnerApiResult.Success(payload("r1", "running")))
+        val vm = viewModel()
+        vm.start()
+        vm.onDraftChanged("Keep going")
+        vm.send()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        val readsBeforeLeave = backend.stateReads.size
+        assertTrue(readsBeforeLeave > 0)
+
+        vm.setConversationVisible(false)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(readsBeforeLeave, backend.stateReads.size)
+        assertTrue(backend.cancels.isEmpty())
+
+        vm.setConversationVisible(true)
+        runCurrent()
+        assertTrue(backend.stateReads.size > readsBeforeLeave)
+        assertTrue(backend.cancels.isEmpty())
+        vm.setConversationVisible(false)
     }
 }

@@ -62,6 +62,7 @@ import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
 import { isRelayEnabled } from './relay/access';
+import { readExecutionAvailability, type ExecutionAvailability } from './execution-availability';
 import {
   handleRelayCallback,
   planRelay,
@@ -147,6 +148,11 @@ export interface TurnPresentation {
   };
   /** Step 6 answer text, once the worker has recorded it. */
   answer?: string;
+  /**
+   * Present only while an execution-host request is waiting because the worker is
+   * unavailable or intentionally stopped. Relay turns never carry this field.
+   */
+  executionAvailability?: ExecutionAvailability;
 }
 
 function capabilityIdFor(kind: TurnKind): string {
@@ -233,6 +239,12 @@ async function present(
     (await requestTextRetained(db, organizationId, request))
       ? await latestStep6Answer(db, organizationId, requestId)
       : null;
+  const executionAvailability = await readExecutionAvailability(db, {
+    organizationId,
+    requestId,
+    requestStatus: request.status,
+    engine: execution?.engine ?? null,
+  });
   const base = {
     requestId: request.id,
     status: request.status as CoreStatus,
@@ -248,6 +260,7 @@ async function present(
     visibility,
     history: await historyFor(db, organizationId),
     ...(answer ? { answer } : {}),
+    ...(executionAvailability ? { executionAvailability } : {}),
   };
   if (isAskDescription(request.derivedDescription)) {
     const askSpend = execution

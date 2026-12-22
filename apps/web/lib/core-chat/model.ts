@@ -40,6 +40,12 @@ export interface PendingApproval {
   s2?: unknown;
 }
 
+export interface ExecutionAvailabilityView {
+  state: 'waiting' | 'stopped';
+  title: string;
+  detail: string;
+}
+
 export interface ConversationTurn {
   /** Stable list key: the request id once recorded, else a local key. */
   key: string;
@@ -57,6 +63,8 @@ export interface ConversationTurn {
   pendingApproval: PendingApproval | null;
   /** The bounded follow ended before the turn settled. */
   stillChecking: boolean;
+  /** Worker unavailable or intentionally stopped; omitted when the worker is live. */
+  executionAvailability: ExecutionAvailabilityView | null;
 }
 
 /** One row of GET /api/v1/core/conversation. */
@@ -88,6 +96,7 @@ export interface TurnPayload {
   answer?: string | null;
   parentRequestId?: string | null;
   pendingApproval?: PendingApproval | null;
+  executionAvailability?: ExecutionAvailabilityView | null;
 }
 
 export const MESSAGE_MAX = 1_800;
@@ -138,6 +147,14 @@ export function pollDelayMs(attempt: number): number {
 
 export const MAX_POLL_DURATION_MS = 180_000;
 
+/** After the 180 s follow window, keep reading so a late answer still appears. */
+export const SLOW_POLL_MS = 15_000;
+
+export function pollWaitMs(attempt: number, elapsedMs: number): number {
+  if (elapsedMs >= MAX_POLL_DURATION_MS) return SLOW_POLL_MS;
+  return pollDelayMs(attempt);
+}
+
 export function kindOf(kind: string | null | undefined): TurnKind {
   switch (kind) {
     case 'ask':
@@ -167,12 +184,14 @@ export function itemToTurn(item: ConversationItem): ConversationTurn {
     idempotencyKey: null,
     pendingApproval: null,
     stillChecking: false,
+    executionAvailability: null,
   };
 }
 
 /** Applies a state read to a turn. Text the server no longer returns is kept as shown. */
 export function applyPayload(turn: ConversationTurn, payload: TurnPayload): ConversationTurn {
   const phase = phaseOf(payload.status);
+  const active = phase === 'queued' || phase === 'working';
   return {
     ...turn,
     requestId: payload.requestId ?? turn.requestId,
@@ -180,7 +199,8 @@ export function applyPayload(turn: ConversationTurn, payload: TurnPayload): Conv
     phase,
     answer: payload.answer ?? turn.answer,
     pendingApproval: phase === 'needs_approval' ? (payload.pendingApproval ?? null) : null,
-    stillChecking: false,
+    stillChecking: active ? turn.stillChecking : false,
+    executionAvailability: active ? (payload.executionAvailability ?? null) : null,
   };
 }
 

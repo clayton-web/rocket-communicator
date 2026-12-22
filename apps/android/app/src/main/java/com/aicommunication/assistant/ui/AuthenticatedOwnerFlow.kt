@@ -152,6 +152,12 @@ fun AuthenticatedOwnerFlow(
         messagesIntakeViewModel.consumeReviewResult()
     }
 
+    LaunchedEffect(destination, conversationViewModel) {
+        conversationViewModel?.setConversationVisible(
+            destination == AuthenticatedDestination.Conversation
+        )
+    }
+
     LaunchedEffect(destination, activeTaskId) {
         when (destination) {
             // Surfaces an unresolved capture after process death; never resends it.
@@ -170,7 +176,11 @@ fun AuthenticatedOwnerFlow(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, conversationViewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) conversationViewModel?.onResume()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> conversationViewModel?.onActivityStopped()
+                Lifecycle.Event.ON_RESUME -> conversationViewModel?.onResume()
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
