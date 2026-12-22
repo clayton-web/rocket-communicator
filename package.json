@@ -16,6 +16,7 @@
     "test:db": "pnpm --filter @aicaa/db test",
     "test:ai": "pnpm --filter @aicaa/ai test && pnpm --filter @aicaa/operator test",
     "test:execution-host": "pnpm --filter @aicaa/execution-host test",
+    "test:photo-enhance": "pnpm --filter @aicaa/photo-enhance test",
     "typecheck:web:tests": "pnpm --filter @aicaa/domain build && pnpm --filter @aicaa/ai build && pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/db build && pnpm --filter @aicaa/web exec tsc -p tsconfig.tests.json --noEmit --pretty false",
     "build": "pnpm build:domain && pnpm build:ai && pnpm build:db && pnpm build:web",
     "build:vercel": "pnpm build:domain && pnpm build:ai && pnpm build:db && pnpm --filter @aicaa/web build",
