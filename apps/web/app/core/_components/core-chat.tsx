@@ -858,7 +858,7 @@ export function CoreChat({
                 {theme === 'dark' ? '☾' : theme === 'light' ? '☀' : '◐'}
               </span>
             </button>
-            <form method="post" action="/auth/sign-out">
+            <form method="post" action="/core/auth/sign-out">
               <button type="submit" className={styles.textButton}>
                 Sign out
               </button>
@@ -876,7 +876,7 @@ export function CoreChat({
             </button>
           ) : null}
           {banner === 'signed_out' ? (
-            <a href="/login?next=%2Fcore" className={styles.textButton}>
+            <a href="/core/login?next=%2Fcore" className={styles.textButton}>
               Sign in
             </a>
           ) : null}

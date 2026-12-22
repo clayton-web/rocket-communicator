@@ -1,10 +1,12 @@
 /**
  * Browser calls to the Core routes, same-origin with the Owner session cookie.
- * Ask and cancel are POST /api/v1/core/turns, history is GET /api/v1/core/conversation,
- * previous threads are GET /api/v1/core/conversations, attachments use the existing
- * attachment routes, progress is GET /api/v1/core/state, and decisions are
- * POST /api/v1/core/reject (confirm needs the phone's owner signature).
+ * The web client uses the `/core/api/v1/core` prefix so rocketlogic.ca can forward the
+ * whole application under `/core`. Android and the public Vercel address keep calling
+ * `/api/v1/core`. Ask and cancel are POST turns, history is GET conversation, previous
+ * threads are GET conversations, attachments use the existing attachment routes, progress
+ * is GET state, and decisions are POST reject (confirm needs the phone's owner signature).
  */
+import { CORE_API_PREFIX } from '@/lib/core/website-paths';
 import type { ConversationList, ConversationPage, TurnPayload } from './model';
 
 export type ApiResult<T> =
@@ -62,7 +64,7 @@ export function sendAsk(
   parentRequestId: string | null,
   attachmentIds: readonly string[] = [],
 ): Promise<ApiResult<TurnPayload>> {
-  return post('/api/v1/core/turns', {
+  return post(`${CORE_API_PREFIX}/turns`, {
     idempotencyKey,
     kind: 'ask',
     message,
@@ -75,7 +77,7 @@ export function sendCancel(
   idempotencyKey: string,
   requestId: string,
 ): Promise<ApiResult<TurnPayload>> {
-  return post('/api/v1/core/turns', {
+  return post(`${CORE_API_PREFIX}/turns`, {
     idempotencyKey,
     kind: 'cancel',
     parentRequestId: requestId,
@@ -83,7 +85,7 @@ export function sendCancel(
 }
 
 export function readState(requestId: string): Promise<ApiResult<TurnPayload>> {
-  return call(`/api/v1/core/state?requestId=${encodeURIComponent(requestId)}`);
+  return call(`${CORE_API_PREFIX}/state?requestId=${encodeURIComponent(requestId)}`);
 }
 
 export function readConversation(
@@ -93,30 +95,30 @@ export function readConversation(
 ): Promise<ApiResult<ConversationPage>> {
   const params = new URLSearchParams({ requestId, limit: String(limit) });
   if (cursor) params.set('cursor', cursor);
-  return call(`/api/v1/core/conversation?${params.toString()}`);
+  return call(`${CORE_API_PREFIX}/conversation?${params.toString()}`);
 }
 
 export function listConversations(): Promise<ApiResult<ConversationList>> {
-  return call('/api/v1/core/conversations');
+  return call(`${CORE_API_PREFIX}/conversations`);
 }
 
 export async function uploadAttachment(file: File): Promise<ApiResult<{ attachmentId: string }>> {
   const body = new FormData();
   body.set('file', file, file.name);
-  return call('/api/v1/core/attachments', { method: 'POST', body });
+  return call(`${CORE_API_PREFIX}/attachments`, { method: 'POST', body });
 }
 
 export function readAttachment(
   attachmentId: string,
 ): Promise<ApiResult<{ downloadUrl?: string | null; available?: boolean; fileName?: string }>> {
-  return call(`/api/v1/core/attachments/${encodeURIComponent(attachmentId)}`);
+  return call(`${CORE_API_PREFIX}/attachments/${encodeURIComponent(attachmentId)}`);
 }
 
 export function rejectApproval(
   approvalId: string,
   actionHash: string,
 ): Promise<ApiResult<TurnPayload>> {
-  return post('/api/v1/core/reject', { approvalId, actionHash });
+  return post(`${CORE_API_PREFIX}/reject`, { approvalId, actionHash });
 }
 
 export function noticeForFailure(result: Failure): import('./model').TurnNotice {

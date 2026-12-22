@@ -70,6 +70,15 @@ const suggestionProcessRouteTraceFiles = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Keep Rocket Core assets off `/_next`, which rocketlogic.ca already uses for the marketing site.
+  // Root `/_next` remains available for the current Vercel address.
+  assetPrefix: '/core',
+  async rewrites() {
+    return [
+      { source: '/core/_next/:path*', destination: '/_next/:path*' },
+      { source: '/core/api/v1/core/:path*', destination: '/api/v1/core/:path*' },
+    ];
+  },
   transpilePackages: ['@aicaa/domain', '@aicaa/ai'],
   // @aicaa/db and google-auth-library are Node-only; keep them out of client/edge bundles.
   serverExternalPackages: ['@aicaa/db', 'google-auth-library'].concat('playwright-core'),

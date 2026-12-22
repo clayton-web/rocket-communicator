@@ -94,7 +94,7 @@ afterEach(() => {
 });
 
 function posts() {
-  return calls.filter((c) => c.method === 'POST' && c.url === '/api/v1/core/turns');
+  return calls.filter((c) => c.method === 'POST' && c.url === '/core/api/v1/core/turns');
 }
 
 async function type(text: string) {
@@ -152,7 +152,7 @@ describe('/core chat', () => {
   it('sends a follow-up with the newest request as parentRequestId', async () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_2');
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [
             item({ requestId: 'req_2', parentRequestId: 'req_1', message: 'Second', answer: 'B' }),
@@ -182,13 +182,13 @@ describe('/core chat', () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_9');
     let cancelStatus = 200;
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [item({ requestId: 'req_9', status: 'running', message: 'Draft the ad' })],
           nextCursor: null,
         });
       }
-      if (call.url.startsWith('/api/v1/core/state')) {
+      if (call.url.startsWith('/core/api/v1/core/state')) {
         return json({
           requestId: 'req_9',
           status: cancelStatus === 409 ? 'completed' : 'running',
@@ -239,7 +239,7 @@ describe('/core chat', () => {
   it('shows an inline approval with Reject, and reopens the remembered thread', async () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_a');
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [
             item({ requestId: 'req_a', status: 'awaiting_approval', message: 'Publish the ad' }),
@@ -247,7 +247,7 @@ describe('/core chat', () => {
           nextCursor: null,
         });
       }
-      if (call.url.startsWith('/api/v1/core/state')) {
+      if (call.url.startsWith('/core/api/v1/core/state')) {
         return json({
           requestId: 'req_a',
           status: 'awaiting_approval',
@@ -259,7 +259,7 @@ describe('/core chat', () => {
           },
         });
       }
-      if (call.url === '/api/v1/core/reject') {
+      if (call.url === '/core/api/v1/core/reject') {
         return json({ requestId: 'req_a', status: 'cancelled' });
       }
       return json({}, 500);
@@ -269,8 +269,8 @@ describe('/core chat', () => {
     expect(within(card).getByText('Post the synthetic ad to the test site.')).toBeTruthy();
     expect(within(card).queryByRole('button', { name: /approve|confirm/i })).toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: 'Reject' }));
-    await waitFor(() => expect(calls.some((c) => c.url === '/api/v1/core/reject')).toBe(true));
-    expect(calls.find((c) => c.url === '/api/v1/core/reject')?.body).toEqual({
+    await waitFor(() => expect(calls.some((c) => c.url === '/core/api/v1/core/reject')).toBe(true));
+    expect(calls.find((c) => c.url === '/core/api/v1/core/reject')?.body).toEqual({
       approvalId: 'ap_1',
       actionHash: 'hash_1',
     });
@@ -280,13 +280,13 @@ describe('/core chat', () => {
   it('shows waiting for the execution computer and keeps Cancel', async () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_wait');
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [item({ requestId: 'req_wait', status: 'running', message: 'Need the worker' })],
           nextCursor: null,
         });
       }
-      if (call.url.startsWith('/api/v1/core/state')) {
+      if (call.url.startsWith('/core/api/v1/core/state')) {
         return json({
           requestId: 'req_wait',
           status: 'running',
@@ -316,13 +316,13 @@ describe('/core chat', () => {
   it('shows an intentional stop without promising reconnection', async () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_stop');
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [item({ requestId: 'req_stop', status: 'running', message: 'Need the worker' })],
           nextCursor: null,
         });
       }
-      if (call.url.startsWith('/api/v1/core/state')) {
+      if (call.url.startsWith('/core/api/v1/core/state')) {
         return json({
           requestId: 'req_stop',
           status: 'running',
@@ -349,13 +349,13 @@ describe('/core chat', () => {
   it('pauses status checks while the page is hidden and refreshes on return', async () => {
     window.localStorage.setItem('rocket.core.latestRequestId', 'req_hide');
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         return json({
           items: [item({ requestId: 'req_hide', status: 'running', message: 'Keep working' })],
           nextCursor: null,
         });
       }
-      if (call.url.startsWith('/api/v1/core/state')) {
+      if (call.url.startsWith('/core/api/v1/core/state')) {
         return json({ requestId: 'req_hide', status: 'running' });
       }
       return json({}, 500);
@@ -363,7 +363,7 @@ describe('/core chat', () => {
     render(<CoreChat />);
     expect(await screen.findByRole('button', { name: 'Cancel' })).toBeTruthy();
     await waitFor(() =>
-      expect(calls.some((c) => c.url.startsWith('/api/v1/core/state'))).toBe(true),
+      expect(calls.some((c) => c.url.startsWith('/core/api/v1/core/state'))).toBe(true),
     );
 
     Object.defineProperty(document, 'visibilityState', {
@@ -371,9 +371,11 @@ describe('/core chat', () => {
       get: () => 'hidden',
     });
     fireEvent(document, new Event('visibilitychange'));
-    const readsWhileHidden = calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length;
+    const readsWhileHidden = calls.filter((c) =>
+      c.url.startsWith('/core/api/v1/core/state'),
+    ).length;
     await new Promise((resolve) => setTimeout(resolve, 1_200));
-    expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state'))).toHaveLength(
+    expect(calls.filter((c) => c.url.startsWith('/core/api/v1/core/state'))).toHaveLength(
       readsWhileHidden,
     );
     expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
@@ -384,9 +386,9 @@ describe('/core chat', () => {
     });
     fireEvent(document, new Event('visibilitychange'));
     await waitFor(() =>
-      expect(calls.filter((c) => c.url.startsWith('/api/v1/core/state')).length).toBeGreaterThan(
-        readsWhileHidden,
-      ),
+      expect(
+        calls.filter((c) => c.url.startsWith('/core/api/v1/core/state')).length,
+      ).toBeGreaterThan(readsWhileHidden),
     );
     expect(posts().some((c) => c.body?.kind === 'cancel')).toBe(false);
   });
@@ -412,7 +414,7 @@ describe('/core chat', () => {
 describe('/core chat and the owner latest thread from the server', () => {
   function threads(map: Record<string, string>) {
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         const id = new URL(call.url, 'http://127.0.0.1').searchParams.get('requestId') ?? '';
         if (!(id in map)) return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
         return json({
@@ -420,7 +422,7 @@ describe('/core chat and the owner latest thread from the server', () => {
           nextCursor: null,
         });
       }
-      if (call.method === 'POST' && call.url === '/api/v1/core/turns') {
+      if (call.method === 'POST' && call.url === '/core/api/v1/core/turns') {
         return json({ requestId: 'req_sent', status: 'completed', created: true }, 201);
       }
       return json({ requestId: 'x', status: 'completed' });
@@ -428,7 +430,7 @@ describe('/core chat and the owner latest thread from the server', () => {
   }
   const conversationReads = () =>
     calls
-      .filter((c) => c.url.startsWith('/api/v1/core/conversation'))
+      .filter((c) => c.url.startsWith('/core/api/v1/core/conversation'))
       .map((c) => new URL(c.url, 'http://127.0.0.1').searchParams.get('requestId'));
 
   it('opens the server latest thread on a browser that remembers nothing', async () => {
@@ -500,7 +502,7 @@ describe('/core chat and the owner latest thread from the server', () => {
   it('reopens a previous conversation from the list after New conversation', async () => {
     threads({ req_server: 'Earlier thread', req_old: 'Phone conversation' });
     handler = (call) => {
-      if (call.url.startsWith('/api/v1/core/conversations')) {
+      if (call.url.startsWith('/core/api/v1/core/conversations')) {
         return json({
           items: [
             {
@@ -518,7 +520,7 @@ describe('/core chat and the owner latest thread from the server', () => {
           ],
         });
       }
-      if (call.url.startsWith('/api/v1/core/conversation')) {
+      if (call.url.startsWith('/core/api/v1/core/conversation')) {
         const id = new URL(call.url, 'http://127.0.0.1').searchParams.get('requestId') ?? '';
         const map: Record<string, string> = {
           req_server: 'Earlier thread',
@@ -553,10 +555,10 @@ describe('/core desktop attachments', () => {
 
   it('uploads a picked file and sends its id with the ask', async () => {
     handler = (call) => {
-      if (call.url === '/api/v1/core/attachments' && call.method === 'POST') {
+      if (call.url === '/core/api/v1/core/attachments' && call.method === 'POST') {
         return json({ attachmentId: 'att_0123456789abcdef0123456789abcdef' }, 201);
       }
-      if (call.method === 'POST' && call.url === '/api/v1/core/turns') {
+      if (call.method === 'POST' && call.url === '/core/api/v1/core/turns') {
         return json({ requestId: 'req_att', status: 'completed', created: true }, 201);
       }
       return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
@@ -576,8 +578,8 @@ describe('/core desktop attachments', () => {
       message: 'See the kitchen',
       attachmentIds: ['att_0123456789abcdef0123456789abcdef'],
     });
-    expect(calls.some((c) => c.url === '/api/v1/core/attachments' && c.method === 'POST')).toBe(
-      true,
-    );
+    expect(
+      calls.some((c) => c.url === '/core/api/v1/core/attachments' && c.method === 'POST'),
+    ).toBe(true);
   });
 });

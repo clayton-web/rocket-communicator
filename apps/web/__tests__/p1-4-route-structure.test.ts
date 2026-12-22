@@ -63,6 +63,9 @@ describe('Owner route group changes no public URL', () => {
     expect(urls.has('/')).toBe(true);
     expect(urls.has('/login')).toBe(true);
     expect(urls.has('/auth/callback')).toBe(true);
+    expect(urls.has('/core')).toBe(true);
+    expect(urls.has('/core/login')).toBe(true);
+    expect(urls.has('/core/auth/callback')).toBe(true);
     expect(urls.has('/c/[token]')).toBe(true);
     expect(urls.has('/api/v1/session')).toBe(true);
     expect(urls.has('/api/v1/capabilities/[token]/tasks/[taskId]')).toBe(true);

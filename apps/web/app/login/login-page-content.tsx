@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { getPublicAuthConfig } from '@/lib/auth/config';
+import { resolveCoreBrowserOrigin } from '@/lib/auth/core-public-origin';
 import { resolveSafeNextPath } from '@/lib/auth/safe-next-path';
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -15,22 +16,36 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 interface LoginPageContentProps {
   workspaceDomainHint: string;
+  callbackPath?: string;
+  defaultNextPath?: string;
+  useCorePublicOrigin?: boolean;
 }
 
-export function LoginPageContent({ workspaceDomainHint }: LoginPageContentProps) {
+export function LoginPageContent({
+  workspaceDomainHint,
+  callbackPath = '/auth/callback',
+  defaultNextPath = '/',
+  useCorePublicOrigin = false,
+}: LoginPageContentProps) {
   const searchParams = useSearchParams();
   const errorCode = searchParams.get('error');
   const errorMessage = errorCode ? ERROR_MESSAGES[errorCode] : null;
-  const nextPath = resolveSafeNextPath(searchParams.get('next'), '/');
+  const nextPath = resolveSafeNextPath(searchParams.get('next'), defaultNextPath);
 
   const redirectTo = useMemo(() => {
     const { appUrl } = getPublicAuthConfig();
-    const callback = new URL('/auth/callback', `${appUrl}/`);
-    if (nextPath !== '/') {
+    const origin = useCorePublicOrigin
+      ? resolveCoreBrowserOrigin(
+          appUrl,
+          typeof window === 'undefined' ? undefined : window.location.origin,
+        )
+      : appUrl;
+    const callback = new URL(callbackPath, `${origin}/`);
+    if (nextPath !== defaultNextPath) {
       callback.searchParams.set('next', nextPath);
     }
     return callback.toString();
-  }, [nextPath]);
+  }, [callbackPath, defaultNextPath, nextPath, useCorePublicOrigin]);
 
   async function signInWithGoogle() {
     const supabase = createClient();

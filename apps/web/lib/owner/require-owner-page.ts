@@ -10,7 +10,8 @@ export async function requireOwnerPage(returnPath: string): Promise<Authenticate
   const owner = await getAuthenticatedOwner();
   if (!owner) {
     const safe = resolveSafeNextPath(returnPath, '/tasks');
-    redirect(`/login?next=${encodeURIComponent(safe)}`);
+    const loginPath = safe === '/core' || safe.startsWith('/core/') ? '/core/login' : '/login';
+    redirect(`${loginPath}?next=${encodeURIComponent(safe)}`);
   }
   return owner;
 }
