@@ -84,6 +84,31 @@ describe('A7.4 Gmail transport send', () => {
     if (!result.ok) {
       expect(result.failure.code).toBe('GMAIL_PROVIDER_UNAVAILABLE');
       expect(result.failure.retryable).toBe(true);
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.httpStatus).toBe(503);
+    }
+  });
+
+  it('keeps a redirect a non-ambiguous invalid-message failure in the shared taxonomy', async () => {
+    const transport = createGmailTransport({ sendRaw: vi.fn().mockResolvedValue({ status: 302 }) });
+    const result = await transport.send(command());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.code).toBe('GMAIL_INVALID_MESSAGE');
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.httpStatus).toBe(302);
+    }
+  });
+
+  it('keeps HTTP 408 a non-ambiguous rejection in the shared taxonomy', async () => {
+    const transport = createGmailTransport({ sendRaw: vi.fn().mockResolvedValue({ status: 408 }) });
+    const result = await transport.send(command());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.code).toBe('GMAIL_INVALID_MESSAGE');
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.retryable).toBe(false);
+      expect(result.failure.httpStatus).toBe(408);
     }
   });
 

@@ -1450,4 +1450,213 @@ describe('Email Intelligence replies, forwards, and audit', () => {
     });
     expect(sendRaw).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['reply', 500],
+    ['reply', 502],
+    ['reply', 503],
+    ['reply', 504],
+    ['reply', 408],
+    ['forward', 500],
+    ['forward', 502],
+    ['forward', 503],
+    ['forward', 504],
+    ['forward', 408],
+    ['invoice_forward', 500],
+    ['invoice_forward', 502],
+    ['invoice_forward', 503],
+    ['invoice_forward', 504],
+    ['invoice_forward', 408],
+  ] as const)(
+    'leaves a %s unresolved after HTTP %s and does not send again',
+    async (kind, status) => {
+      const eventId = `evt_d3_${kind}_${status}`;
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_compose',
+        eventId,
+        providerMessageId: 'msg_compose',
+      });
+      const sendRaw = vi.fn().mockResolvedValue({ status });
+      const deps = {
+        ...gmailReadDeps(),
+        getAttachment: async () => ({ data: '', size: 0 }),
+        sendRaw,
+      };
+      const firstKey = `ei-d3-${kind}-${status}-1`;
+      const secondKey = `ei-d3-${kind}-${status}-2`;
+      await expect(sendForKind(kind, eventId, firstKey, deps)).rejects.toMatchObject({
+        code: 'conflict',
+        message: 'This send is awaiting reconciliation and will not be retried automatically.',
+      });
+      expect(
+        await db.prisma.emailIntelligenceSend.findFirst({
+          where: { organizationId: ORG, communicationEventId: eventId },
+        }),
+      ).toMatchObject({ status: 'ambiguous' });
+      await expect(sendForKind(kind, eventId, firstKey, deps)).rejects.toMatchObject({
+        code: 'conflict',
+        message: 'This send is awaiting reconciliation and will not be retried automatically.',
+      });
+      await expect(sendForKind(kind, eventId, secondKey, deps)).rejects.toMatchObject({
+        code: 'conflict',
+        message: 'This send is awaiting reconciliation and will not be retried automatically.',
+      });
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['reply', 'timeout'],
+    ['forward', 'timeout'],
+    ['invoice_forward', 'timeout'],
+    ['reply', 'parse'],
+    ['forward', 'parse'],
+    ['invoice_forward', 'parse'],
+    ['reply', 'network'],
+    ['forward', 'network'],
+    ['invoice_forward', 'network'],
+    ['reply', 'unexpected'],
+    ['forward', 'unexpected'],
+    ['invoice_forward', 'unexpected'],
+    ['reply', 'missing-id'],
+    ['forward', 'missing-id'],
+    ['invoice_forward', 'missing-id'],
+    ['reply', 'redirect'],
+    ['forward', 'redirect'],
+    ['invoice_forward', 'redirect'],
+    ['reply', 'informational'],
+    ['forward', 'informational'],
+    ['invoice_forward', 'informational'],
+  ] as const)(
+    'leaves a %s unresolved after a %s post-submission outcome and blocks both keys',
+    async (kind, outcome) => {
+      const eventId = `evt_d3u_${kind}_${outcome}`;
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_compose',
+        eventId,
+        providerMessageId: 'msg_compose',
+      });
+      const sendRaw = uncertainSendRaw(outcome);
+      const deps = {
+        ...gmailReadDeps(),
+        getAttachment: async () => ({ data: '', size: 0 }),
+        sendRaw,
+      };
+      const key = `ei-d3u-${kind}-${outcome}`;
+      const conflict = {
+        code: 'conflict',
+        message: 'This send is awaiting reconciliation and will not be retried automatically.',
+      };
+      await expect(sendForKind(kind, eventId, key, deps)).rejects.toMatchObject(conflict);
+      expect(
+        await db.prisma.emailIntelligenceSend.findFirst({
+          where: { organizationId: ORG, communicationEventId: eventId },
+        }),
+      ).toMatchObject({ status: 'ambiguous' });
+      await expect(sendForKind(kind, eventId, key, deps)).rejects.toMatchObject(conflict);
+      await expect(sendForKind(kind, eventId, `${key}-new`, deps)).rejects.toMatchObject(conflict);
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['reply', 400],
+    ['reply', 401],
+    ['reply', 403],
+    ['reply', 404],
+    ['reply', 413],
+    ['reply', 422],
+    ['reply', 429],
+    ['forward', 400],
+    ['forward', 401],
+    ['forward', 403],
+    ['forward', 404],
+    ['forward', 413],
+    ['forward', 422],
+    ['forward', 429],
+    ['invoice_forward', 400],
+    ['invoice_forward', 401],
+    ['invoice_forward', 403],
+    ['invoice_forward', 404],
+    ['invoice_forward', 413],
+    ['invoice_forward', 422],
+    ['invoice_forward', 429],
+  ] as const)('settles a %s HTTP %s response as a definite failure', async (kind, status) => {
+    const eventId = `evt_d3_def_${kind}_${status}`;
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId,
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi.fn().mockResolvedValue({ status });
+    await expect(
+      sendForKind(kind, eventId, `ei-d3-def-${kind}-${status}`, {
+        ...gmailReadDeps(),
+        getAttachment: async () => ({ data: '', size: 0 }),
+        sendRaw,
+      }),
+    ).rejects.toMatchObject({
+      code: 'validation',
+      message: 'The message could not be sent.',
+    });
+    expect(
+      await db.prisma.emailIntelligenceSend.findFirst({
+        where: { organizationId: ORG, communicationEventId: eventId },
+      }),
+    ).toMatchObject({ status: 'failed' });
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
 });
+
+function uncertainSendRaw(
+  outcome:
+    'timeout' | 'parse' | 'network' | 'unexpected' | 'missing-id' | 'redirect' | 'informational',
+) {
+  if (outcome === 'timeout' || outcome === 'parse' || outcome === 'network') {
+    return vi.fn().mockRejectedValue(new GmailSendRawError(outcome));
+  }
+  if (outcome === 'unexpected') {
+    return vi.fn().mockRejectedValue(new Error('socket reset'));
+  }
+  if (outcome === 'missing-id') {
+    return vi.fn().mockResolvedValue({ status: 200 });
+  }
+  if (outcome === 'redirect') {
+    return vi.fn().mockResolvedValue({ status: 302 });
+  }
+  return vi.fn().mockResolvedValue({ status: 100 });
+}
+
+function sendForKind(
+  kind: 'reply' | 'forward' | 'invoice_forward',
+  eventId: string,
+  idempotencyKey: string,
+  deps: {
+    getAccessToken: () => Promise<string>;
+    getMessage: () => Promise<GmailMessage>;
+    getAttachment: () => Promise<{ data: string; size: number }>;
+    sendRaw: (input: { accessToken: string; raw: string; threadId?: string }) => Promise<unknown>;
+  },
+) {
+  if (kind === 'reply') {
+    return sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: `req_${idempotencyKey}` },
+      replySend({ communicationEventId: eventId, body: 'Hello', idempotencyKey }),
+      deps,
+    );
+  }
+  return sendOwnerEmailIntelligenceForward(
+    { owner, db: db.prisma, now, requestId: `req_${idempotencyKey}` },
+    {
+      communicationEventId: eventId,
+      kind,
+      recipientEmail: 'books@example.com',
+      ownerIntro: 'Please file this.',
+      idempotencyKey,
+    },
+    deps,
+  );
+}

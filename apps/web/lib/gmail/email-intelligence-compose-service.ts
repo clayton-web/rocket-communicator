@@ -229,9 +229,27 @@ async function rejectIfUnresolvedSend(
   }
 }
 
-function submissionAmbiguous(failure: { code: string; ambiguous: boolean }): boolean {
-  // A connection error during users.messages.send cannot prove the body was not accepted.
-  return failure.ambiguous || failure.code === 'GMAIL_NETWORK_ERROR';
+function submissionAmbiguous(failure: {
+  code: string;
+  ambiguous: boolean;
+  httpStatus?: number;
+}): boolean {
+  // Used only after Email Intelligence has called the Gmail send transport. A failure is definite
+  // only when non-delivery is established. The shared taxonomy is left unchanged for other callers.
+  if (failure.ambiguous || failure.code === 'GMAIL_NETWORK_ERROR') {
+    return true;
+  }
+  const status = failure.httpStatus;
+  if (status == null) {
+    // No HTTP response. MIME and configuration failures happen before sendRaw, so nothing was sent.
+    return false;
+  }
+  // 408 is the one 4xx that does not prove Gmail rejected the body. Every other 4xx is a refusal.
+  if (status >= 400 && status <= 499) {
+    return status === 408;
+  }
+  // 1xx, 3xx, 5xx, and any other status are not a completed rejection.
+  return true;
 }
 
 async function resolveAccessToken(
