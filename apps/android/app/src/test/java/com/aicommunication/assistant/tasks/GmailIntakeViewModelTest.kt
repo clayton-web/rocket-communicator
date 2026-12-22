@@ -56,6 +56,184 @@ class GmailIntakeViewModelTest {
     }
 
     @Test
+    fun select_loadsHistoryAndAttachmentsWithoutRequestingASuggestedReply() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[${itemJson("evt_ei", "Invoice")}],"nextCursor":null}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
+        )
+        val vm = viewModel()
+        vm.load()
+        vm.awaitSettled()
+        vm.select("evt_ei")
+        vm.awaitSettled()
+
+        val ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertTrue(ready.emailIntelligenceEnabled)
+        assertEquals("", ready.suggestedReply)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals("/api/v1/gmail/intelligence/review/evt_ei/history", server.takeRequest().path)
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_ei/attachments",
+            server.takeRequest().path
+        )
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun suggestReply_requestsADraftOnlyAfterTheOwnerAsks() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[${itemJson("evt_ei", "Invoice")}],"nextCursor":null}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "communicationEventId":"evt_ei",
+                      "toAddress":"pat@example.com",
+                      "subject":"Re: Invoice",
+                      "suggestedBody":"[Basic draft — contextual suggestion unavailable]",
+                      "suggestedHash":"abc",
+                      "suggestionSource":"fallback",
+                      "invoiceLikely":true
+                    }
+                    """.trimIndent()
+                )
+        )
+        val vm = viewModel()
+        vm.load()
+        vm.awaitSettled()
+        vm.select("evt_ei")
+        vm.awaitSettled()
+        vm.suggestReply()
+        vm.awaitSettled()
+
+        val ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals("fallback", ready.suggestionSource)
+        assertEquals("pat@example.com", ready.replyRecipient)
+        assertEquals("pat@example.com", ready.preparedReplyRecipient)
+        assertTrue(ready.suggestedReply.startsWith("[Basic draft"))
+        server.takeRequest()
+        server.takeRequest()
+        server.takeRequest()
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_ei/suggested-reply",
+            server.takeRequest().path
+        )
+    }
+
+    @Test
+    fun sendReply_doesNotReportFailedOrPendingAsSent() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[${itemJson("evt_ei", "Invoice")}],"nextCursor":null}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "communicationEventId":"evt_ei",
+                      "toAddress":"pat@example.com",
+                      "subject":"Re: Invoice",
+                      "suggestedBody":"Thanks",
+                      "suggestedHash":"abc",
+                      "suggestionSource":"fallback",
+                      "invoiceLikely":false
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody(
+                    """
+                    {"error":{"code":"VALIDATION_ERROR","message":"not sent","requestId":"r"}}
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody(
+                    """
+                    {"error":{"code":"DOMAIN_CONFLICT","message":"pending","requestId":"r"}}
+                    """.trimIndent()
+                )
+        )
+        val vm = viewModel()
+        vm.load()
+        vm.awaitSettled()
+        vm.select("evt_ei")
+        vm.awaitSettled()
+        vm.suggestReply()
+        vm.awaitSettled()
+        vm.sendSuggestedReply()
+        vm.awaitSettled()
+        var ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals(null, ready.sendMessage)
+        assertEquals("The reply was not sent.", ready.errorMessage)
+
+        vm.sendSuggestedReply()
+        vm.awaitSettled()
+        ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals(null, ready.sendMessage)
+        assertEquals(
+            "Send status is unknown. Check Gmail Sent before trying again.",
+            ready.errorMessage
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody(
+                    """
+                    {"error":{"code":"DOMAIN_CONFLICT","message":"The reply recipient changed. Review the recipient again before sending.","requestId":"r"}}
+                    """.trimIndent()
+                )
+        )
+        vm.sendSuggestedReply()
+        vm.awaitSettled()
+        ready = vm.uiState.value as GmailIntakeUiState.Ready
+        assertEquals(null, ready.sendMessage)
+        assertEquals(
+            "The reply recipient changed. Review the recipient again before sending.",
+            ready.errorMessage
+        )
+    }
+
+    @Test
     fun load_mapsIntakeItemsIntoReadyState() = runTest {
         enqueueIntake(itemJson("evt_1", "Please review"))
         val vm = viewModel()

@@ -22,10 +22,27 @@ sealed class GmailIntakeUiState {
         val errorMessage: String? = null,
         val connectivityIssue: Boolean = false,
         val emailIntelligenceEnabled: Boolean = false,
+        val sendingEnabled: Boolean = true,
         val history: List<EmailIntelligenceHistoryMessageWire> = emptyList(),
         val attachments: List<EmailIntelligenceAttachmentItemWire> = emptyList(),
         val attachmentPreview: String? = null,
-        val deciding: Boolean = false
+        val deciding: Boolean = false,
+        val suggestedReply: String = "",
+        val suggestedReplyOriginal: String = "",
+        val replyRecipient: String = "",
+        val preparedReplyRecipient: String = "",
+        val suggestionSource: String = "",
+        val replyInstruction: String = "",
+        val invoiceLikely: Boolean = false,
+        val accountingRecipient: String? = null,
+        val forwardRecipient: String = "",
+        val forwardIntro: String = "",
+        val forwardIntroOriginal: String = "",
+        val forwardPreview: String? = null,
+        val forwardKind: String = "forward",
+        val sending: Boolean = false,
+        val drafting: Boolean = false,
+        val sendMessage: String? = null
     ) : GmailIntakeUiState() {
         val canReview: Boolean
             get() =
@@ -53,7 +70,36 @@ sealed class GmailIntakeUiState {
                     !reviewing &&
                     !excluding &&
                     !deciding &&
+                    !sending &&
                     items.any { it.id == selectedId }
+
+        val canSendReply: Boolean
+            get() =
+                emailIntelligenceEnabled &&
+                    sendingEnabled &&
+                    selectedId != null &&
+                    suggestedReply.isNotBlank() &&
+                    replyRecipient.isNotBlank() &&
+                    !reviewing &&
+                    !excluding &&
+                    !deciding &&
+                    !sending
+
+        val canPrepareForward: Boolean
+            get() =
+                emailIntelligenceEnabled &&
+                    selectedId != null &&
+                    !reviewing &&
+                    !excluding &&
+                    !deciding &&
+                    !sending
+
+        val canSendForward: Boolean
+            get() =
+                canPrepareForward &&
+                    sendingEnabled &&
+                    forwardPreview != null &&
+                    forwardRecipient.isNotBlank()
     }
 
     data class Error(

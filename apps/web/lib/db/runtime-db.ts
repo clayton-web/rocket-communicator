@@ -115,6 +115,12 @@ const REQUIRED_EXPORTS = [
   'listEmailAttentionByThreadId',
   'recordEmailAttentionDecision',
   'markEmailAttentionShown',
+  'correctEmailAttentionClassification',
+  'getEmailIntelligenceSendByIdempotencyKey',
+  'findUnresolvedEmailIntelligenceSend',
+  'claimEmailIntelligenceSend',
+  'createEmailIntelligenceSend',
+  'settleEmailIntelligenceSend',
   'listGmailExcludedSenderAddresses',
   // D181 Messages Review. Reached from the Owner review route after D161 classifies a request
   // as new, so a missing binding must fail at load rather than at first persist.

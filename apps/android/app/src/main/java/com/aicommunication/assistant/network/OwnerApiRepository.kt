@@ -27,13 +27,15 @@ abstract class OwnerApiRepository(
         path: String,
         clazz: Class<T>,
         jsonBody: String? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        readTimeoutSeconds: Long? = null
     ): OwnerApiResult<T> = executor.execute(
         OwnerApiRequest(
             method = method,
             path = path,
             headers = headers,
-            jsonBody = jsonBody
+            jsonBody = jsonBody,
+            readTimeoutSeconds = readTimeoutSeconds
         ),
         clazz
     )

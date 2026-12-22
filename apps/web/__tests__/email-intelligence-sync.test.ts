@@ -173,5 +173,101 @@ describe('Email Intelligence sync foundation', () => {
       where: { organizationId: org, communicationEventId: event!.id },
     });
     expect(attention?.state).toBe('open');
+    expect(
+      await db.prisma.auditEvent.count({
+        where: { organizationId: org, action: 'email_intelligence.draft_generate' },
+      }),
+    ).toBe(0);
+  });
+
+  it('writes one recognition audit when the same message is synced again', async () => {
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    process.env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV] = 'Label_craigslist';
+    const client = historyClient('msg_resync', ['INBOX']);
+    await runOwnerGmailSync(ctx('req_ei_resync_1'), {
+      gmailClient: client,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '2100', historyState: 'valid' },
+    });
+    await runOwnerGmailSync(ctx('req_ei_resync_2'), {
+      gmailClient: {
+        ...client,
+        listHistory: vi.fn(async () => ({
+          historyId: '2200',
+          history: [
+            {
+              id: '2150',
+              labelsAdded: [{ message: { id: 'msg_resync' }, labelIds: ['INBOX'] }],
+            },
+          ],
+        })),
+      },
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    const event = await getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_resync');
+    expect(
+      await db.prisma.auditEvent.count({
+        where: {
+          organizationId: org,
+          communicationEventId: event!.id,
+          action: 'email_intelligence.attention_recognized',
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('syncs a message when an allow-listed label is added after arrival', async () => {
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    process.env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV] = 'Label_craigslist';
+    const result = await runOwnerGmailSync(ctx('req_ei_later_label'), {
+      gmailClient: {
+        getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+        sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+        getProfile: vi.fn(),
+        listHistory: vi.fn(async () => ({
+          historyId: '2100',
+          history: [
+            {
+              id: '2050',
+              labelsAdded: [{ message: { id: 'msg_later_label' }, labelIds: ['Label_craigslist'] }],
+            },
+          ],
+        })),
+        getMessage: vi.fn(async () => gmailMessage('msg_later_label', ['Label_craigslist'])),
+      },
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(result.run.eventsCreated).toBe(1);
+    expect(
+      await getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_later_label'),
+    ).not.toBeNull();
+  });
+
+  it('does not sync a later non-Inbox label change when EI is disabled', async () => {
+    process.env[EMAIL_INTELLIGENCE_LABEL_ALLOWLIST_ENV] = 'Label_craigslist';
+    const getMessage = vi.fn(async () => gmailMessage('msg_later_off', ['Label_craigslist']));
+    const result = await runOwnerGmailSync(ctx('req_ei_later_off'), {
+      gmailClient: {
+        getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+        sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+        getProfile: vi.fn(),
+        listHistory: vi.fn(async () => ({
+          historyId: '2100',
+          history: [
+            {
+              id: '2050',
+              labelsAdded: [{ message: { id: 'msg_later_off' }, labelIds: ['Label_craigslist'] }],
+            },
+          ],
+        })),
+        getMessage,
+      },
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(result.run.eventsCreated).toBe(0);
+    expect(getMessage).not.toHaveBeenCalled();
   });
 });

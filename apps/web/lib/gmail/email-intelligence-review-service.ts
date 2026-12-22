@@ -1,12 +1,18 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import {
   buildEmailAttentionAuditNote,
+  buildEmailIntelligenceCorrectionAuditNote,
+  isEmailAttentionCategory,
+  isEmailAttentionLevel,
   isGmailInboxEligible,
   isGmailPersistEligible,
   normalizeEmailIntelligenceSender,
   recognizeProfessionalEmail,
   shouldSurfaceEmailAttention,
   type CommunicationEvent,
+  type EmailAttentionCategory,
+  type EmailAttentionLevel,
   type EmailAttentionRecord,
   type EmailAttentionState,
   type OwnerActor,
@@ -38,8 +44,6 @@ export interface OwnerEmailIntelligenceContext {
   requestId: string;
 }
 
-const REVIEW_SCAN_LIMIT = 250;
-
 function isExcerptCurrentlyAvailable(
   excerpt: TemporaryCommunicationExcerpt | null,
   now: string,
@@ -66,7 +70,7 @@ function eventIsReviewEligible(event: CommunicationEvent, excludedSenders: Set<s
   return isGmailPersistEligible(event.labelIds, resolveGmailPersistPolicy());
 }
 
-async function loadAuthorizedEvent(
+export async function loadAuthorizedEvent(
   ctx: OwnerEmailIntelligenceContext,
   communicationEventId: string,
 ): Promise<CommunicationEvent> {
@@ -154,7 +158,10 @@ export async function listOwnerEmailIntelligenceReview(
   }> = [];
   const seenThreads = new Set<string>();
 
-  for (const attention of attentionRows.slice(0, REVIEW_SCAN_LIMIT)) {
+  for (const attention of attentionRows) {
+    if (attention.state === 'dismiss') {
+      continue;
+    }
     if (seenThreads.has(attention.providerThreadId)) {
       continue;
     }
@@ -177,15 +184,6 @@ export async function listOwnerEmailIntelligenceReview(
     if (!eventIsProfessionalReview(event, contacts, excludedAddresses)) {
       continue;
     }
-    const excerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
-      ctx.db,
-      ctx.owner.organizationId,
-      event.id,
-    );
-    if (!isExcerptCurrentlyAvailable(excerpt, ctx.now)) {
-      continue;
-    }
-
     const threadEvents = (
       await runtime.listCommunicationEventsByProviderThreadId(
         ctx.db,
@@ -222,16 +220,6 @@ export async function listOwnerEmailIntelligenceReview(
       seenThreads.add(attention.providerThreadId);
       continue;
     }
-    const headExcerpt = await runtime.getTemporaryCommunicationExcerptByEventId(
-      ctx.db,
-      ctx.owner.organizationId,
-      head.id,
-    );
-    if (!isExcerptCurrentlyAvailable(headExcerpt, ctx.now)) {
-      seenThreads.add(attention.providerThreadId);
-      continue;
-    }
-
     seenThreads.add(attention.providerThreadId);
     surfaced.push({
       event: head,
@@ -307,7 +295,7 @@ export async function recordOwnerEmailIntelligenceDecision(
       decidedAt: ctx.now,
     });
     await runtime.createAuditEvent(tx, {
-      id: `aei_dec_${event.id}_${Date.parse(ctx.now)}`.slice(0, 64),
+      id: `aei_dec_${randomBytes(12).toString('hex')}`.slice(0, 64),
       organizationId: ctx.owner.organizationId,
       actorKind: 'owner',
       ownerId: ctx.owner.ownerId,
@@ -321,7 +309,9 @@ export async function recordOwnerEmailIntelligenceDecision(
         providerThreadId: event.providerThreadId,
         category: attention.category,
         attentionLevel: attention.attentionLevel,
+        previousState: existing.state,
         state: attention.state,
+        laterUntil: attention.laterUntil,
       }),
       requestId: ctx.requestId,
       recordedAt: ctx.now,
@@ -329,6 +319,58 @@ export async function recordOwnerEmailIntelligenceDecision(
     return attention;
   });
   return decided;
+}
+
+export async function correctOwnerEmailIntelligenceClassification(
+  ctx: OwnerEmailIntelligenceContext,
+  input: {
+    communicationEventId: string;
+    category: EmailAttentionCategory;
+    attentionLevel: EmailAttentionLevel;
+  },
+): Promise<EmailAttentionRecord> {
+  if (!isEmailAttentionCategory(input.category) || !isEmailAttentionLevel(input.attentionLevel)) {
+    throw new GmailRequestError('validation', 'Category or attention level is invalid.');
+  }
+  const event = await loadAuthorizedEvent(ctx, input.communicationEventId);
+  const runtime = await loadDbRuntime();
+  const existing = await runtime.getEmailAttentionByEventId(
+    ctx.db,
+    ctx.owner.organizationId,
+    event.id,
+  );
+  if (!existing) {
+    throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  return ctx.db.$transaction(async (tx) => {
+    const attention = await runtime.correctEmailAttentionClassification(tx, {
+      organizationId: ctx.owner.organizationId,
+      communicationEventId: event.id,
+      category: input.category,
+      attentionLevel: input.attentionLevel,
+    });
+    await runtime.createAuditEvent(tx, {
+      id: `aei_cor_${randomBytes(12).toString('hex')}`.slice(0, 64),
+      organizationId: ctx.owner.organizationId,
+      actorKind: 'owner',
+      ownerId: ctx.owner.ownerId,
+      communicationAccountId: event.accountId ?? undefined,
+      communicationEventId: event.id,
+      action: 'email_intelligence.correction',
+      outcome: 'succeeded',
+      note: buildEmailIntelligenceCorrectionAuditNote({
+        communicationEventId: event.id,
+        providerThreadId: event.providerThreadId,
+        previousCategory: existing.category,
+        previousLevel: existing.attentionLevel,
+        category: attention.category,
+        attentionLevel: attention.attentionLevel,
+      }),
+      requestId: ctx.requestId,
+      recordedAt: ctx.now,
+    });
+    return attention;
+  });
 }
 
 export async function listOwnerEmailIntelligenceHistory(
@@ -376,7 +418,7 @@ export async function listOwnerEmailIntelligenceHistory(
   };
 }
 
-async function loadOwnerGmailAccessToken(ctx: OwnerEmailIntelligenceContext): Promise<{
+export async function loadOwnerGmailAccessToken(ctx: OwnerEmailIntelligenceContext): Promise<{
   accessToken: string;
   accountId: string;
 }> {
@@ -421,6 +463,9 @@ export async function listOwnerEmailIntelligenceAttachments(
     : await loadOwnerGmailAccessToken(ctx);
   if (event.accountId !== token.accountId && !deps?.getAccessToken) {
     throw new GmailRequestError('not_found', 'This Gmail message was not found.');
+  }
+  if (!event.hasAttachments && event.attachmentMetadata.length === 0) {
+    return [];
   }
   const message = await (deps?.getMessage ?? getMessage)({
     accessToken: token.accessToken,

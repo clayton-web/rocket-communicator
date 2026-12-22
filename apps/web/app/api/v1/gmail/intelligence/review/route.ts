@@ -5,6 +5,7 @@ import { listOwnerEmailIntelligenceReview } from '@/lib/gmail/email-intelligence
 import {
   emailIntelligenceUnavailableResponse,
   isEmailIntelligenceEnabled,
+  isEmailIntelligenceSendEnabled,
 } from '@/lib/gmail/email-intelligence-config';
 
 export const runtime = 'nodejs';
@@ -37,7 +38,10 @@ export async function GET(request: Request) {
       },
       { cursor: url.searchParams.get('cursor'), limit: limitParsed.limit },
     );
-    return NextResponse.json(page, { headers: NO_STORE });
+    return NextResponse.json(
+      { ...page, sendingEnabled: isEmailIntelligenceSendEnabled() },
+      { headers: NO_STORE },
+    );
   });
 }
 

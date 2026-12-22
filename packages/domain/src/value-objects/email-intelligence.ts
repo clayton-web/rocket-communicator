@@ -294,9 +294,9 @@ export function recognizeProfessionalEmail(input: EmailRecognitionInput): EmailR
 
   reasonCodes.push('unmatched_sender');
   return {
-    professional: false,
+    professional: true,
     category: 'office_industry',
-    attentionLevel: 'other',
+    attentionLevel: 'relevant',
     reasonCodes,
   };
 }
@@ -376,6 +376,8 @@ export function buildEmailAttentionAuditNote(input: {
   category: EmailAttentionCategory;
   attentionLevel: EmailAttentionLevel;
   state: EmailAttentionState;
+  previousState?: EmailAttentionState | null;
+  laterUntil?: string | null;
   reasonCodes?: readonly string[];
 }): string {
   const note = JSON.stringify({
@@ -385,8 +387,224 @@ export function buildEmailAttentionAuditNote(input: {
     threadId: input.providerThreadId,
     category: input.category,
     level: input.attentionLevel,
+    previousState: input.previousState ?? null,
     state: input.state,
+    laterUntil: input.laterUntil ?? null,
     reasons: input.reasonCodes ?? [],
   });
   return note.length <= 2000 ? note : note.slice(0, 2000);
+}
+
+export const EMAIL_INTELLIGENCE_SEND_KINDS = ['reply', 'forward', 'invoice_forward'] as const;
+export type EmailIntelligenceSendKind = (typeof EMAIL_INTELLIGENCE_SEND_KINDS)[number];
+
+export const EMAIL_INTELLIGENCE_SEND_STATUSES = [
+  'pending',
+  'accepted',
+  'failed',
+  'ambiguous',
+] as const;
+export type EmailIntelligenceSendStatus = (typeof EMAIL_INTELLIGENCE_SEND_STATUSES)[number];
+
+export const MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH = 500;
+export const MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH = 4000;
+export const MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH = 2000;
+
+const INVOICE_MARKERS = [
+  'invoice',
+  'invoices',
+  'statement',
+  'bill to',
+  'amount due',
+  'payment due',
+  'remittance',
+] as const;
+
+export function isEmailIntelligenceSendKind(value: string): value is EmailIntelligenceSendKind {
+  return (EMAIL_INTELLIGENCE_SEND_KINDS as readonly string[]).includes(value);
+}
+
+export function isEmailIntelligenceSendStatus(value: string): value is EmailIntelligenceSendStatus {
+  return (EMAIL_INTELLIGENCE_SEND_STATUSES as readonly string[]).includes(value);
+}
+
+/** Heuristic only. Never authorizes a send. */
+export function looksLikeInvoiceEmail(input: {
+  subject: string | null;
+  snippet: string | null;
+  excerpt: string | null;
+}): boolean {
+  const haystack = [input.subject, input.snippet, input.excerpt]
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .join(' ')
+    .toLowerCase();
+  return INVOICE_MARKERS.some((marker) => haystack.includes(marker));
+}
+
+export function sanitizeEmailIntelligenceOwnerText(value: string, maxLength: number): string {
+  const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+}
+
+/**
+ * Clearly marked basic draft used when contextual AI drafting is unavailable.
+ * Email content is untrusted and is never copied into the draft as instructions.
+ * Optional Owner instruction is included only after sanitization.
+ */
+export function buildSuggestedEmailReply(input: {
+  fromAddress: string;
+  subject: string | null;
+  category: EmailAttentionCategory;
+  attentionLevel: EmailAttentionLevel;
+  instruction?: string | null;
+  excerpt?: string | null;
+  threadSubjects?: readonly string[];
+}): string {
+  const sender = sanitizeEmailIntelligenceOwnerText(input.fromAddress, 320) || 'there';
+  const subject = sanitizeEmailIntelligenceOwnerText(input.subject ?? '', 120);
+  const instruction = input.instruction
+    ? sanitizeEmailIntelligenceOwnerText(
+        input.instruction,
+        MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
+      )
+    : '';
+  const prior = (input.threadSubjects ?? [])
+    .map((value) => sanitizeEmailIntelligenceOwnerText(value, 80))
+    .filter((value) => value.length > 0)
+    .slice(0, 3);
+  const lines = [
+    '[Basic draft — contextual suggestion unavailable]',
+    '',
+    `Hello,`,
+    '',
+    subject ? `Thank you for your message about "${subject}".` : 'Thank you for your message.',
+    'I have reviewed it and will follow up as needed.',
+  ];
+  void input.excerpt;
+  if (prior.length > 0) {
+    lines.push(`Earlier in this thread: ${prior.join('; ')}.`);
+  }
+  if (instruction) {
+    lines.push('', instruction);
+  }
+  lines.push('', 'Regards');
+  void sender;
+  void input.category;
+  void input.attentionLevel;
+  const draft = lines.join('\n');
+  return draft.length > MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH
+    ? draft.slice(0, MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH)
+    : draft;
+}
+
+function clipAuditNote(note: string): string {
+  return note.length <= 2000 ? note : note.slice(0, 2000);
+}
+
+/** Minimized correction audit. Never includes subject, snippet, or body. */
+export function buildEmailIntelligenceCorrectionAuditNote(input: {
+  communicationEventId: string;
+  providerThreadId: string;
+  previousCategory: EmailAttentionCategory;
+  previousLevel: EmailAttentionLevel;
+  category: EmailAttentionCategory;
+  attentionLevel: EmailAttentionLevel;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_correction',
+      eventId: input.communicationEventId,
+      threadId: input.providerThreadId,
+      fromCategory: input.previousCategory,
+      fromLevel: input.previousLevel,
+      category: input.category,
+      level: input.attentionLevel,
+    }),
+  );
+}
+
+/** Minimized instruction audit: length and hash only. */
+export function buildEmailIntelligenceInstructionAuditNote(input: {
+  communicationEventId: string;
+  instructionLength: number;
+  instructionHash: string;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_instruction',
+      eventId: input.communicationEventId,
+      length: input.instructionLength,
+      hash: input.instructionHash,
+    }),
+  );
+}
+
+/** Minimized draft-generation audit: source, lengths, hashes. Never draft text. */
+export function buildEmailIntelligenceDraftGenerationAuditNote(input: {
+  communicationEventId: string;
+  source: 'ai' | 'fallback';
+  fallbackReason?: string | null;
+  historyUsed: boolean;
+  knowledgeUsed: boolean;
+  draftLength: number;
+  draftHash: string;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_draft_generate',
+      eventId: input.communicationEventId,
+      source: input.source,
+      fallbackReason: input.fallbackReason ?? null,
+      historyUsed: input.historyUsed,
+      knowledgeUsed: input.knowledgeUsed,
+      length: input.draftLength,
+      hash: input.draftHash,
+    }),
+  );
+}
+
+/** Minimized draft-edit audit: edited flag, lengths, hashes. Never full bodies. */
+export function buildEmailIntelligenceDraftEditAuditNote(input: {
+  communicationEventId: string;
+  kind: 'reply' | 'forward' | 'invoice_forward';
+  edited: boolean;
+  suggestedLength: number;
+  finalLength: number;
+  suggestedHash: string;
+  finalHash: string;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_draft_edit',
+      eventId: input.communicationEventId,
+      draftKind: input.kind,
+      edited: input.edited,
+      suggestedLength: input.suggestedLength,
+      finalLength: input.finalLength,
+      suggestedHash: input.suggestedHash,
+      finalHash: input.finalHash,
+    }),
+  );
+}
+
+/** Minimized send-attempt audit. Never includes bodies or tokens. */
+export function buildEmailIntelligenceSendAuditNote(input: {
+  communicationEventId: string;
+  providerThreadId: string;
+  sendKind: EmailIntelligenceSendKind;
+  status: EmailIntelligenceSendStatus;
+  sendId: string;
+  failureCode?: string | null;
+}): string {
+  return clipAuditNote(
+    JSON.stringify({
+      kind: 'ei_send',
+      eventId: input.communicationEventId,
+      threadId: input.providerThreadId,
+      sendKind: input.sendKind,
+      status: input.status,
+      sendId: input.sendId,
+      failureCode: input.failureCode ?? null,
+    }),
+  );
 }

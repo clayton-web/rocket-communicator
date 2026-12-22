@@ -123,6 +123,21 @@ export {
   isEmailAttentionState,
   shouldSurfaceEmailAttention,
   buildEmailAttentionAuditNote,
+  EMAIL_INTELLIGENCE_SEND_KINDS,
+  EMAIL_INTELLIGENCE_SEND_STATUSES,
+  MAX_EMAIL_INTELLIGENCE_INSTRUCTION_LENGTH,
+  MAX_EMAIL_INTELLIGENCE_DRAFT_LENGTH,
+  MAX_EMAIL_INTELLIGENCE_FORWARD_INTRO_LENGTH,
+  isEmailIntelligenceSendKind,
+  isEmailIntelligenceSendStatus,
+  looksLikeInvoiceEmail,
+  sanitizeEmailIntelligenceOwnerText,
+  buildSuggestedEmailReply,
+  buildEmailIntelligenceDraftGenerationAuditNote,
+  buildEmailIntelligenceCorrectionAuditNote,
+  buildEmailIntelligenceInstructionAuditNote,
+  buildEmailIntelligenceDraftEditAuditNote,
+  buildEmailIntelligenceSendAuditNote,
 } from './value-objects/email-intelligence.js';
 export type {
   GmailPersistPolicy,
@@ -133,6 +148,8 @@ export type {
   EmailRecognitionContact,
   EmailRecognitionInput,
   EmailRecognitionResult,
+  EmailIntelligenceSendKind,
+  EmailIntelligenceSendStatus,
 } from './value-objects/email-intelligence.js';
 export type { TaskAssignment } from './value-objects/task-assignment.js';
 export type {

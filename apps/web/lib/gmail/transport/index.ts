@@ -14,11 +14,21 @@ export * from './gmail-transport';
 export { buildAssignmentEmail, type AssignmentEmailInput } from '../outbound/assignment-email';
 export {
   buildGmailForward,
+  buildOwnerGmailForward,
   type GmailForwardInput,
   type GmailForwardDeps,
   type GmailForwardSource,
   type GmailForwardBuildResult,
+  type OwnerGmailForwardInput,
 } from '../outbound/gmail-forward';
+export {
+  buildGmailReply,
+  bracketMessageId,
+  replySubjectLine,
+  buildReplyReferences,
+  type GmailReplyInput,
+  type GmailReplyBuildResult,
+} from '../outbound/gmail-reply';
 export {
   escapeHtml,
   escapeHtmlAttribute,

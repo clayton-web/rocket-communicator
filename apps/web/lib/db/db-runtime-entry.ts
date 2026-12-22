@@ -138,6 +138,12 @@ export type TracedRuntimeModule = {
   listEmailAttentionByThreadId: typeof TracedRuntimeBindings.listEmailAttentionByThreadId;
   recordEmailAttentionDecision: typeof TracedRuntimeBindings.recordEmailAttentionDecision;
   markEmailAttentionShown: typeof TracedRuntimeBindings.markEmailAttentionShown;
+  correctEmailAttentionClassification: typeof TracedRuntimeBindings.correctEmailAttentionClassification;
+  getEmailIntelligenceSendByIdempotencyKey: typeof TracedRuntimeBindings.getEmailIntelligenceSendByIdempotencyKey;
+  findUnresolvedEmailIntelligenceSend: typeof TracedRuntimeBindings.findUnresolvedEmailIntelligenceSend;
+  claimEmailIntelligenceSend: typeof TracedRuntimeBindings.claimEmailIntelligenceSend;
+  createEmailIntelligenceSend: typeof TracedRuntimeBindings.createEmailIntelligenceSend;
+  settleEmailIntelligenceSend: typeof TracedRuntimeBindings.settleEmailIntelligenceSend;
   listGmailExcludedSenderAddresses: typeof TracedRuntimeBindings.listGmailExcludedSenderAddresses;
   findGmailSenderExclusionByOrgAndAddress: typeof TracedRuntimeBindings.findGmailSenderExclusionByOrgAndAddress;
   persistGmailSenderExclusion: typeof TracedRuntimeBindings.persistGmailSenderExclusion;
@@ -280,6 +286,13 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
     listEmailAttentionByThreadId: tracedRuntime.listEmailAttentionByThreadId,
     recordEmailAttentionDecision: tracedRuntime.recordEmailAttentionDecision,
     markEmailAttentionShown: tracedRuntime.markEmailAttentionShown,
+    correctEmailAttentionClassification: tracedRuntime.correctEmailAttentionClassification,
+    getEmailIntelligenceSendByIdempotencyKey:
+      tracedRuntime.getEmailIntelligenceSendByIdempotencyKey,
+    findUnresolvedEmailIntelligenceSend: tracedRuntime.findUnresolvedEmailIntelligenceSend,
+    claimEmailIntelligenceSend: tracedRuntime.claimEmailIntelligenceSend,
+    createEmailIntelligenceSend: tracedRuntime.createEmailIntelligenceSend,
+    settleEmailIntelligenceSend: tracedRuntime.settleEmailIntelligenceSend,
     listGmailExcludedSenderAddresses: tracedRuntime.listGmailExcludedSenderAddresses,
     findGmailSenderExclusionByOrgAndAddress: tracedRuntime.findGmailSenderExclusionByOrgAndAddress,
     persistGmailSenderExclusion: tracedRuntime.persistGmailSenderExclusion,

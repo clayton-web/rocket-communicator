@@ -507,6 +507,12 @@ paths:
                   - $ref: '../openapi.yaml#/components/schemas/CursorPage'
                   - type: object
                     properties:
+                      sendingEnabled:
+                        type: boolean
+                        description: |
+                          True only when ENABLE_EMAIL_INTELLIGENCE_SEND is exactly "true".
+                          Review, history, attachments, decisions, and drafts stay available
+                          when this is false.
                       items:
                         type: array
                         items:
@@ -666,5 +672,237 @@ paths:
             application/json:
               schema:
                 $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/corrections:
+    post:
+      operationId: createEmailIntelligenceCorrection
+      tags: [Gmail]
+      summary: Record an Owner category or attention-level correction
+      description: |
+        Records a minimized audit note. Unavailable unless ENABLE_EMAIL_INTELLIGENCE is exactly true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/CreateEmailIntelligenceCorrectionRequest'
+      responses:
+        '200':
+          description: Correction recorded
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceDecisionResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/suggested-reply:
+    get:
+      operationId: getEmailIntelligenceSuggestedReply
+      tags: [Gmail]
+      summary: Get an editable suggested reply
+      description: Never sends. Email content is treated as untrusted.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Suggested reply for Owner review
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceSuggestedReply'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+    post:
+      operationId: regenerateEmailIntelligenceSuggestedReply
+      tags: [Gmail]
+      summary: Regenerate a suggested reply from an Owner instruction
+      description: Never sends. Instruction text is audited as length and hash only.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                instruction:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Suggested reply for Owner review
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceSuggestedReply'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/reply:
+    post:
+      operationId: sendEmailIntelligenceReply
+      tags: [Gmail]
+      summary: Send a reviewed Owner-edited reply
+      description: |
+        Explicit Owner send only. Sets Gmail threadId and In-Reply-To / References.
+        Uses existing gmail.send. Never sends automatically.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - $ref: '../components/parameters.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/SendEmailIntelligenceReplyRequest'
+      responses:
+        '200':
+          description: Send accepted or replayed
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceSendResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '../components/responses.yaml#/components/responses/Conflict'
+        '428':
+          $ref: '../components/responses.yaml#/components/responses/PreconditionRequired'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/forward/prepare:
+    post:
+      operationId: prepareEmailIntelligenceForward
+      tags: [Gmail]
+      summary: Prepare an Owner-reviewed forward
+      description: |
+        Review recipient and content before send. Surfaces a configured accounting
+        recipient when present. Never sends.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/PrepareEmailIntelligenceForwardRequest'
+      responses:
+        '200':
+          description: Forward preview for Owner review
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceForwardPreview'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/forward:
+    post:
+      operationId: sendEmailIntelligenceForward
+      tags: [Gmail]
+      summary: Send an Owner-reviewed forward
+      description: Explicit Owner send only. Invoice forwards use this same path. Never automatic.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - $ref: '../components/parameters.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/SendEmailIntelligenceForwardRequest'
+      responses:
+        '200':
+          description: Send accepted or replayed
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceSendResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '../components/responses.yaml#/components/responses/Conflict'
+        '428':
+          $ref: '../components/responses.yaml#/components/responses/PreconditionRequired'
         '500':
           $ref: '../components/responses.yaml#/components/responses/InternalError'

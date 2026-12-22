@@ -28,7 +28,10 @@ import { buildGmailHistoryPageExcerptIntents } from './gmail-history-page-excerp
 import { persistEncryptedGmailCredential } from '../repositories/gmail-credential-repository.js';
 import { listActiveRecipients } from '../repositories/recipient-repository.js';
 import { listGmailExcludedSenderAddresses } from '../repositories/gmail-sender-exclusion-repository.js';
-import { upsertEmailAttentionRecognition } from '../repositories/email-attention-repository.js';
+import {
+  getEmailAttentionByEventId,
+  upsertEmailAttentionRecognition,
+} from '../repositories/email-attention-repository.js';
 import { disconnectCommunicationAccount } from '../repositories/communication-account-repository.js';
 import { createAuditEvent, type CreateAuditEventInput } from '../repositories/audit-repository.js';
 import {
@@ -225,6 +228,11 @@ export async function persistGmailHistoryPageTransaction(input: {
             contacts,
             excludedSenders,
           });
+          const priorAttention = await getEmailAttentionByEventId(
+            tx,
+            input.organizationId,
+            event.id,
+          );
           const attention = await upsertEmailAttentionRecognition(tx, {
             organizationId: input.organizationId,
             communicationEventId: event.id,
@@ -235,6 +243,9 @@ export async function persistGmailHistoryPageTransaction(input: {
             recognizedAt: input.syncedAt,
           });
           recognitionIndex += 1;
+          if (priorAttention) {
+            continue;
+          }
           await createAuditEvent(tx, {
             id: `aei_${input.ingestRunId}_${recognitionIndex}`.slice(0, 64),
             organizationId: input.organizationId,

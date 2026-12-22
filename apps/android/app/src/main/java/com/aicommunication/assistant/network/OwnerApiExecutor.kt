@@ -61,8 +61,9 @@ class OwnerApiExecutor(
         }
 
         val httpRequest = buildHttpRequest(request, accessToken)
+        val client = clientFor(request)
         return try {
-            httpClient.newCall(httpRequest).execute().use { response ->
+            client.newCall(httpRequest).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 when {
                     response.isSuccessful -> {
@@ -165,6 +166,14 @@ class OwnerApiExecutor(
         } catch (error: Exception) {
             OwnerApiResult.Unexpected(error.message ?: "Unexpected networking failure.")
         }
+    }
+
+    private fun clientFor(request: OwnerApiRequest): OkHttpClient {
+        val timeoutSeconds = request.readTimeoutSeconds ?: return httpClient
+        return httpClient
+            .newBuilder()
+            .readTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
     }
 
     private fun buildHttpRequest(request: OwnerApiRequest, accessToken: String?): Request {

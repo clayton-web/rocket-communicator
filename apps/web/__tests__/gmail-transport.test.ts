@@ -84,6 +84,31 @@ describe('A7.4 Gmail transport send', () => {
     if (!result.ok) {
       expect(result.failure.code).toBe('GMAIL_PROVIDER_UNAVAILABLE');
       expect(result.failure.retryable).toBe(true);
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.httpStatus).toBe(503);
+    }
+  });
+
+  it('keeps a redirect a non-ambiguous invalid-message failure in the shared taxonomy', async () => {
+    const transport = createGmailTransport({ sendRaw: vi.fn().mockResolvedValue({ status: 302 }) });
+    const result = await transport.send(command());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.code).toBe('GMAIL_INVALID_MESSAGE');
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.httpStatus).toBe(302);
+    }
+  });
+
+  it('keeps HTTP 408 a non-ambiguous rejection in the shared taxonomy', async () => {
+    const transport = createGmailTransport({ sendRaw: vi.fn().mockResolvedValue({ status: 408 }) });
+    const result = await transport.send(command());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.code).toBe('GMAIL_INVALID_MESSAGE');
+      expect(result.failure.ambiguous).toBe(false);
+      expect(result.failure.retryable).toBe(false);
+      expect(result.failure.httpStatus).toBe(408);
     }
   });
 
@@ -137,5 +162,33 @@ describe('A7.4 Gmail transport send', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.failure.code).toBe('GMAIL_INVALID_RECIPIENT');
     expect(sendRaw).not.toHaveBeenCalled();
+  });
+
+  it('passes threadId only when a reply caller opts in', async () => {
+    const sendRaw = vi
+      .fn()
+      .mockResolvedValue({ status: 200, id: 'gmail_msg_2', threadId: 't_src' });
+    const transport = createGmailTransport({ sendRaw, now: fixedNow });
+    const result = await transport.send({
+      ...command(),
+      threadId: 't_src',
+      message: {
+        ...message(),
+        subject: 'Re: Assignment',
+        inReplyTo: '<src@example.com>',
+        references: '<src@example.com>',
+        deliveryPath: 'gmail_reply',
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(sendRaw).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: SECRET_TOKEN, threadId: 't_src' }),
+    );
+    const raw = Buffer.from(
+      sendRaw.mock.calls[0][0].raw.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64',
+    ).toString('utf8');
+    expect(raw).toContain('In-Reply-To: <src@example.com>');
+    expect(raw).toContain('References: <src@example.com>');
   });
 });

@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildGmailForward,
+  buildOwnerGmailForward,
   type GmailForwardDeps,
   type GmailForwardInput,
 } from '@/lib/gmail/outbound/gmail-forward';
@@ -298,5 +299,25 @@ describe('A7.4 gmail_forward builder', () => {
     if (!result.ok) return;
     expect(result.message.textBody).not.toContain('Assignment summary:');
     expect(result.message.textBody).toContain('This is the original body.');
+  });
+
+  it('builds an owner-initiated forward without a capability URL or reply threading', async () => {
+    const result = await buildOwnerGmailForward(
+      {
+        from: { email: 'owner@example.com' },
+        to: { email: 'books@example.com' },
+        ownerIntro: 'Please find the invoice attached.',
+        source: { ...SOURCE },
+      },
+      makeDeps(plainTextMessage()),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.message.textBody).toContain('Please find the invoice attached.');
+    expect(result.message.textBody).toContain('This is the original body.');
+    expect(result.message.textBody).not.toContain('Open your assignment');
+    const raw = buildMimeMessage(result.message);
+    expect(raw).not.toContain('In-Reply-To');
+    expect(raw).not.toContain('References:');
   });
 });

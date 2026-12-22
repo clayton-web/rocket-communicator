@@ -1373,6 +1373,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/gmail/intelligence/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record an Owner category or attention-level correction
+         * @description Records a minimized audit note. Unavailable unless ENABLE_EMAIL_INTELLIGENCE is exactly true.
+         *
+         */
+        post: operations["createEmailIntelligenceCorrection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gmail/intelligence/review/{eventId}/suggested-reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an editable suggested reply
+         * @description Never sends. Email content is treated as untrusted.
+         */
+        get: operations["getEmailIntelligenceSuggestedReply"];
+        put?: never;
+        /**
+         * Regenerate a suggested reply from an Owner instruction
+         * @description Never sends. Instruction text is audited as length and hash only.
+         */
+        post: operations["regenerateEmailIntelligenceSuggestedReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gmail/intelligence/review/{eventId}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a reviewed Owner-edited reply
+         * @description Explicit Owner send only. Sets Gmail threadId and In-Reply-To / References.
+         *     Uses existing gmail.send. Never sends automatically.
+         *
+         */
+        post: operations["sendEmailIntelligenceReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gmail/intelligence/review/{eventId}/forward/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare an Owner-reviewed forward
+         * @description Review recipient and content before send. Surfaces a configured accounting
+         *     recipient when present. Never sends.
+         *
+         */
+        post: operations["prepareEmailIntelligenceForward"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gmail/intelligence/review/{eventId}/forward": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send an Owner-reviewed forward
+         * @description Explicit Owner send only. Invoice forwards use this same path. Never automatic.
+         */
+        post: operations["sendEmailIntelligenceForward"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/gmail/reviews": {
         parameters: {
             query?: never;
@@ -2934,6 +3043,62 @@ export interface components {
             filename: string;
             mimeType: string;
             sizeBytes?: number | null;
+        };
+        CreateEmailIntelligenceCorrectionRequest: {
+            communicationEventId: string;
+            /** @enum {string} */
+            category: "clients" | "tenants" | "vendors" | "office_industry";
+            /** @enum {string} */
+            attentionLevel: "urgent" | "relevant" | "other";
+        };
+        EmailIntelligenceSuggestedReply: {
+            communicationEventId: string;
+            toAddress: string;
+            subject: string;
+            suggestedBody: string;
+            suggestedHash: string;
+            /** @enum {string} */
+            suggestionSource: "ai" | "fallback";
+            fallbackReason?: string | null;
+            invoiceLikely: boolean;
+            accountingRecipient?: string | null;
+        };
+        SendEmailIntelligenceReplyRequest: {
+            body: string;
+            suggestedBody?: string | null;
+            toAddress: string;
+            preparedToAddress: string;
+        };
+        PrepareEmailIntelligenceForwardRequest: {
+            /** @enum {string} */
+            kind?: "forward" | "invoice_forward";
+            recipientEmail?: string | null;
+            ownerIntro?: string | null;
+        };
+        EmailIntelligenceForwardPreview: {
+            communicationEventId: string;
+            /** @enum {string} */
+            kind: "forward" | "invoice_forward";
+            recipientEmail?: string | null;
+            accountingRecipient?: string | null;
+            invoiceLikely: boolean;
+            subject: string;
+            ownerIntro: string;
+            previewText: string;
+        };
+        SendEmailIntelligenceForwardRequest: {
+            /** @enum {string} */
+            kind?: "forward" | "invoice_forward";
+            recipientEmail: string;
+            ownerIntro: string;
+            suggestedIntro?: string | null;
+        };
+        EmailIntelligenceSendResponse: {
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "accepted" | "failed" | "ambiguous";
+            providerMessageId?: string | null;
+            providerThreadId?: string | null;
         };
         /** @description Owner request to Review one eligible Google Messages occurrence with Rocket (D181).
          *     Provenance is fixed server-side as `google_messages`. The organization comes from the
@@ -5509,6 +5674,11 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CursorPage"] & {
+                        /** @description True only when ENABLE_EMAIL_INTELLIGENCE_SEND is exactly "true".
+                         *     Review, history, attachments, decisions, and drafts stay available
+                         *     when this is false.
+                         *      */
+                        sendingEnabled?: boolean;
                         items?: components["schemas"]["EmailIntelligenceReviewItem"][];
                     };
                 };
@@ -5666,6 +5836,255 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    createEmailIntelligenceCorrection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEmailIntelligenceCorrectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Correction recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceDecisionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getEmailIntelligenceSuggestedReply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Suggested reply for Owner review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceSuggestedReply"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    regenerateEmailIntelligenceSuggestedReply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    instruction?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Suggested reply for Owner review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceSuggestedReply"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    sendEmailIntelligenceReply: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Client-generated idempotency key for safe retries of side-effecting Owner mutations (D094).
+                 *     Introduced for A7 handoff; reuse the same key only with an identical request payload for the
+                 *     same operation and resource. Replay of a completed success returns the original success body
+                 *     with `idempotentReplay: true`. Reuse with a conflicting payload returns 409 IDEMPOTENCY_KEY_CONFLICT.
+                 *     Missing header → 428 PRECONDITION_REQUIRED.
+                 *
+                 * @example handoff-01JXYZ-attempt-1
+                 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendEmailIntelligenceReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Send accepted or replayed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceSendResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+            428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    prepareEmailIntelligenceForward: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepareEmailIntelligenceForwardRequest"];
+            };
+        };
+        responses: {
+            /** @description Forward preview for Owner review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceForwardPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    sendEmailIntelligenceForward: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Client-generated idempotency key for safe retries of side-effecting Owner mutations (D094).
+                 *     Introduced for A7 handoff; reuse the same key only with an identical request payload for the
+                 *     same operation and resource. Replay of a completed success returns the original success body
+                 *     with `idempotentReplay: true`. Reuse with a conflicting payload returns 409 IDEMPOTENCY_KEY_CONFLICT.
+                 *     Missing header → 428 PRECONDITION_REQUIRED.
+                 *
+                 * @example handoff-01JXYZ-attempt-1
+                 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendEmailIntelligenceForwardRequest"];
+            };
+        };
+        responses: {
+            /** @description Send accepted or replayed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceSendResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Email Intelligence surface unavailable or item not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["InternalError"];
         };
     };
