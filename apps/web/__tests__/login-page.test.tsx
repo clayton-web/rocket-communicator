@@ -45,4 +45,29 @@ describe('LoginPage', () => {
       });
     });
   });
+
+  it('returns Core sign-in through /core/auth/callback on the current origin', async () => {
+    render(
+      <LoginPageContent
+        workspaceDomainHint="example.com"
+        callbackPath="/core/auth/callback"
+        defaultNextPath="/core"
+        useCorePublicOrigin
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+
+    await waitFor(() => {
+      expect(signInWithOAuth).toHaveBeenCalledWith({
+        provider: 'google',
+        options: {
+          redirectTo: 'http://localhost:3000/core/auth/callback',
+          queryParams: {
+            hd: 'example.com',
+          },
+        },
+      });
+    });
+  });
 });
