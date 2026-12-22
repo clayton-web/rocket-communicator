@@ -121,6 +121,30 @@ class MessagesAutomaticIntakeTest {
     }
 
     @Test
+    fun knownProfessionalRecipient_uploadsWithoutKeywords() = runBlocking {
+        settings.setEnabled(true)
+        enqueueRecipientPage()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"accepted":true,"duplicate":false,""" +
+                        """"communicationEventId":"cmsg_2","exclusionReason":null}"""
+                )
+        )
+        intake.onEligible(
+            observation(
+                title = "Pat Tenant",
+                text = "Can you call me tomorrow",
+                singlePersonName = "Pat Tenant"
+            ),
+            MessagesEligibilityDecision.Eligible("Can you call me tomorrow", "Pat Tenant")
+        )
+        assertEquals(2, server.requestCount)
+        assertTrue(pending.readAll().isEmpty())
+    }
+
+    @Test
     fun otpAndKnownPersonal_areNotUploaded() = runBlocking {
         settings.setEnabled(true)
         val otp =
@@ -128,6 +152,11 @@ class MessagesAutomaticIntakeTest {
                 observation(text = "Your verification code is 482910")
             )
         assertTrue(otp is MessagesEligibilityDecision.NotReviewable)
+        val financial =
+            MessagesEligibility.classify(
+                observation(text = "Fraud alert: $450.00 charged to card ending 1234")
+            )
+        assertTrue(financial is MessagesEligibilityDecision.NotReviewable)
 
         enqueueRecipientPage(
             """{"items":[{"id":"rcp_family","displayName":"Alex Family",""" +
@@ -143,6 +172,36 @@ class MessagesAutomaticIntakeTest {
             MessagesEligibilityDecision.Eligible("Dinner at 6?", "Alex Family")
         )
         assertEquals(1, server.requestCount)
+        assertTrue(pending.readAll().isEmpty())
+    }
+
+    @Test
+    fun ambiguousUnknownSender_isNotUploaded() = runBlocking {
+        settings.setEnabled(true)
+        enqueueRecipientPage()
+        intake.onEligible(
+            observation(
+                title = "Unknown",
+                text = "Dinner at 6?",
+                singlePersonName = "Unknown"
+            ),
+            MessagesEligibilityDecision.Eligible("Dinner at 6?", "Unknown")
+        )
+        assertEquals(1, server.requestCount)
+        assertTrue(pending.readAll().isEmpty())
+    }
+
+    @Test
+    fun financialAlert_isNotUploadedWhenEligibilityIsBypassed() = runBlocking {
+        settings.setEnabled(true)
+        intake.onEligible(
+            observation(text = "Fraud alert: $450.00 charged to card ending 1234"),
+            MessagesEligibilityDecision.Eligible(
+                "Fraud alert: $450.00 charged to card ending 1234",
+                "Bank"
+            )
+        )
+        assertEquals(0, server.requestCount)
         assertTrue(pending.readAll().isEmpty())
     }
 

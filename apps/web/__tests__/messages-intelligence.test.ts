@@ -186,6 +186,35 @@ describe('Messages Intelligence automatic intake', () => {
     expect(await db.prisma.temporaryCommunicationExcerpt.count()).toBe(0);
   });
 
+  it('does not persist ambiguous unknown-sender messages', async () => {
+    const response = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'ambiguous-1',
+          selectedText: 'Dinner at 6?',
+          senderLabel: 'Unknown',
+          senderPhone: '555-555-0111',
+        }),
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).exclusionReason).toBe('not_professional');
+    expect(await db.prisma.communicationEvent.count()).toBe(0);
+    expect(await db.prisma.temporaryCommunicationExcerpt.count()).toBe(0);
+  });
+
+  it('hides Messages attention items when the server flag is turned off', async () => {
+    const created = await createIntake(intakeRequest(eligibleBody()));
+    expect(created.status).toBe(200);
+
+    delete process.env[ENABLE_MESSAGES_INTELLIGENCE_ENV];
+    const listed = await listAttention(
+      new Request('http://localhost/api/v1/attention/communications'),
+    );
+    expect(listed.status).toBe(404);
+    expect(await db.prisma.communicationEvent.count()).toBe(1);
+  });
+
   it('lists the item in shared attention and records Keep, Later, and Dismiss', async () => {
     const created = await createIntake(intakeRequest(eligibleBody()));
     const eventId = (await created.json()).communicationEventId as string;

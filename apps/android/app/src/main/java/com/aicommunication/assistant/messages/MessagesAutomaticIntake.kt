@@ -44,9 +44,10 @@ class MessagesAutomaticIntake(
             MessagesPhone.normalize(eligible.senderLabel)
                 ?: MessagesPhone.normalize(observation.title)
         val recipientList = loadRecipients() ?: return
-        if (MessagesPersonalFilter.isKnownPersonal(
+        if (!MessagesProfessionalGate.isAuthorizedForUpload(
                 eligible.senderLabel,
                 senderPhone,
+                eligible.displayText,
                 recipientList
             )
         ) {
