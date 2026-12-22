@@ -1,15 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import type { DbClient } from '@aicaa/db';
-import {
-  createKnowledgeEntry,
-  findKnowledgeByProposalId,
-  listKnowledgeBySourceRequest,
-  listKnowledgeForOwner,
-  updateKnowledgeStatus,
-  type CoreKnowledgeRecord,
-} from '@aicaa/db';
+import type { CoreKnowledgeRecord, DbClient } from '@aicaa/db';
 
+import { loadCoreIndex } from '../core-db';
 import { selectFolders, type InstructionFolder } from './policy';
 
 /**
@@ -296,6 +289,7 @@ async function bindDirectReplyProposal(
       notice: 'I need the proposal id unless this is a direct reply to that proposal.',
     };
   }
+  const { listKnowledgeForOwner } = await loadCoreIndex();
   const pending = await listKnowledgeForOwner(db, owner.organizationId, owner.actorId, 'proposed');
   if (pending.length !== 1) {
     return {
@@ -323,6 +317,7 @@ async function supersedeTopic(
   topic: string,
   exceptId?: string,
 ): Promise<CoreKnowledgeRecord | null> {
+  const { listKnowledgeForOwner, updateKnowledgeStatus } = await loadCoreIndex();
   const active = await listKnowledgeForOwner(db, organizationId, ownerId, 'active');
   let previous: CoreKnowledgeRecord | null = null;
   for (const row of active) {
@@ -339,6 +334,7 @@ async function confirmProposal(
   proposal: CoreKnowledgeRecord,
 ): Promise<string> {
   await supersedeTopic(db, owner.organizationId, owner.actorId, proposal.topic, proposal.id);
+  const { updateKnowledgeStatus } = await loadCoreIndex();
   const saved = await updateKnowledgeStatus(
     db,
     owner.organizationId,
@@ -363,6 +359,13 @@ export async function applyLearningTurn(
   message: string,
   parentRequestId: string | null = null,
 ): Promise<LearningTurnResult> {
+  const {
+    createKnowledgeEntry,
+    findKnowledgeByProposalId,
+    listKnowledgeBySourceRequest,
+    listKnowledgeForOwner,
+    updateKnowledgeStatus,
+  } = await loadCoreIndex();
   const already = await listKnowledgeBySourceRequest(
     db,
     owner.organizationId,
