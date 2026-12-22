@@ -323,8 +323,14 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     reconnectDatabase: () => db.$disconnect(),
     livePlanner: options.livePlanner,
     lookupContact: async (organizationId, message) => {
-      const lookup = await lookupContactIntelligence(db, organizationId, message);
-      return lookup.answer;
+      try {
+        const lookup = await lookupContactIntelligence(db, organizationId, message);
+        return lookup.answer;
+      } catch {
+        // The worker role has no grant on contact-intelligence tables. A lookup
+        // miss or permission error falls through to the existing read-only answer.
+        return null;
+      }
     },
     step6Spend,
     ...(options.conversation ? { conversation: options.conversation } : {}),
