@@ -155,6 +155,16 @@ export function encodeUnstructuredHeader(name: string, value: string): string {
   return foldHeaderLine(`${name}: ${value}`);
 }
 
+const THREADING_ID = /^<[^<>\s]+>(?:\s+<[^<>\s]+>)*$/;
+
+function assertThreadingHeader(name: string, value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed || containsControlChars(trimmed) || !THREADING_ID.test(trimmed)) {
+    throw new MimeConstructionError('INVALID_HEADER', `Header ${name} is invalid.`);
+  }
+  return trimmed;
+}
+
 /** Fold a long ASCII header line at whitespace boundaries (RFC 5322 §2.2.3). */
 function foldHeaderLine(line: string): string {
   const softLimit = 78;
@@ -482,6 +492,13 @@ export function buildMimeMessage(
     toHeader,
     subjectHeader,
   ];
+
+  if (message.inReplyTo !== undefined || message.references !== undefined) {
+    const inReplyTo = assertThreadingHeader('In-Reply-To', message.inReplyTo);
+    const references = assertThreadingHeader('References', message.references ?? message.inReplyTo);
+    topHeaders.push(`In-Reply-To: ${inReplyTo}`);
+    topHeaders.push(foldHeaderLine(`References: ${references}`));
+  }
 
   if (message.rocketGenerated !== undefined) {
     // One push from one scalar field, so a duplicate marker is not something this builder can emit

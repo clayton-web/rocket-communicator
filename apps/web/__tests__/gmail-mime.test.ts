@@ -193,5 +193,20 @@ describe('A7.4 MIME construction', () => {
     expect(header).not.toMatch(/\r\nBcc:/i);
     expect(header).not.toMatch(/\r\nCc:/i);
     expect(header).not.toMatch(/\r\nX-/i);
+    expect(header).not.toMatch(/\r\nIn-Reply-To:/i);
+    expect(header).not.toMatch(/\r\nReferences:/i);
+  });
+
+  it('emits In-Reply-To and References only when a reply caller supplies them', () => {
+    const raw = buildMimeMessage(
+      {
+        ...baseMessage({ subject: 'Re: Lease renewal' }),
+        inReplyTo: '<src@example.com>',
+        references: '<prev@example.com> <src@example.com>',
+      },
+      deterministicOptions(),
+    );
+    expect(raw).toContain('In-Reply-To: <src@example.com>');
+    expect(raw).toContain('References: <prev@example.com> <src@example.com>');
   });
 });

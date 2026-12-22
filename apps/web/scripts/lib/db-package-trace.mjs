@@ -41,6 +41,7 @@ export const REQUIRED_RUNTIME_EXPORTS = [
   'createRecipient',
   'updateRecipient',
   'deactivateRecipient',
+  'listActiveRecipients',
   'listActiveRecipientsPage',
   'createAuditEvent',
   'persistOwnerTaskMutation',

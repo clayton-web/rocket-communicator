@@ -374,6 +374,22 @@ fun AuthenticatedOwnerFlow(
                 onRetry = gmailIntakeViewModel::load,
                 onRefresh = gmailIntakeViewModel::refresh,
                 onLoadMore = gmailIntakeViewModel::loadMore,
+                onKeep = gmailIntakeViewModel::keepSelected,
+                onLater = gmailIntakeViewModel::laterSelected,
+                onDismiss = gmailIntakeViewModel::dismissSelected,
+                onCorrect = gmailIntakeViewModel::correctSelected,
+                onOpenAttachment = gmailIntakeViewModel::openAttachment,
+                onSuggestedReplyChange = gmailIntakeViewModel::updateSuggestedReply,
+                onReplyRecipientChange = gmailIntakeViewModel::updateReplyRecipient,
+                onInstructionChange = gmailIntakeViewModel::updateReplyInstruction,
+                onSuggestReply = gmailIntakeViewModel::suggestReply,
+                onRegenerateReply = gmailIntakeViewModel::regenerateSuggestedReply,
+                onSendReply = gmailIntakeViewModel::sendSuggestedReply,
+                onForwardRecipientChange = gmailIntakeViewModel::updateForwardRecipient,
+                onForwardIntroChange = gmailIntakeViewModel::updateForwardIntro,
+                onPrepareForward = { gmailIntakeViewModel.prepareForward(false) },
+                onPrepareInvoiceForward = { gmailIntakeViewModel.prepareForward(true) },
+                onSendForward = gmailIntakeViewModel::sendPreparedForward,
                 modifier = modifier
             )
         AuthenticatedDestination.TaskList ->

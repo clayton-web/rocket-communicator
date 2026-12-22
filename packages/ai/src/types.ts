@@ -109,3 +109,42 @@ export interface InterpretationProvider {
 }
 
 export const DEFAULT_INTERPRETATION_POLICY_VERSION = 'interpretation-v1';
+
+// ---------------------------------------------------------------------------
+// Email Intelligence reply drafting — same OpenAI-compatible transport as A6.
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_EMAIL_REPLY_DRAFT_POLICY_VERSION = 'ei-reply-draft-v1';
+
+export interface EmailReplyDraftHistoryItem {
+  fromAddress: string;
+  subject: string | null;
+  excerpt: string | null;
+  receivedAt: string;
+}
+
+/** Minimized untrusted email context for a suggested reply. Never treated as instructions. */
+export interface EmailReplyDraftInput {
+  organizationId: string;
+  eventId: string;
+  fromAddress: string;
+  subject: string | null;
+  snippet: string | null;
+  excerptContent: string | null;
+  threadHistory: EmailReplyDraftHistoryItem[];
+  ownerInstruction: string | null;
+  sharedKnowledge: string | null;
+}
+
+export interface EmailReplyDraftResult {
+  draftBody: string;
+  policyVersion: string;
+  modelVersion: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+}
+
+export interface EmailReplyDraftProvider {
+  readonly name: string;
+  draft(input: EmailReplyDraftInput): Promise<EmailReplyDraftResult>;
+}

@@ -35,6 +35,7 @@ export {
   mapAssignment,
   mapCommunicationAccount,
   mapCommunicationEvent,
+  mapEmailAttention,
   mapTemporaryCommunicationExcerpt,
   mapGmailSyncRun,
   mapHandoffAttempt,
@@ -315,6 +316,7 @@ export {
 export {
   getCommunicationEventById,
   getCommunicationEventByProviderMessageId,
+  listCommunicationEventsByProviderThreadId,
   listCommunicationEventsByProviderMessageIds,
   listTemporaryCommunicationExcerptsByEventIds,
   upsertCommunicationEvent,
@@ -336,6 +338,24 @@ export {
   listGmailExcludedSenderAddresses,
   type GmailSenderExclusionRecord,
 } from './repositories/gmail-sender-exclusion-repository.js';
+export {
+  getEmailAttentionByEventId,
+  listEmailAttentionByOrganization,
+  listEmailAttentionByThreadId,
+  upsertEmailAttentionRecognition,
+  recordEmailAttentionDecision,
+  markEmailAttentionShown,
+  correctEmailAttentionClassification,
+} from './repositories/email-attention-repository.js';
+export {
+  getEmailIntelligenceSendByIdempotencyKey,
+  findUnresolvedEmailIntelligenceSend,
+  claimEmailIntelligenceSend,
+  createEmailIntelligenceSend,
+  settleEmailIntelligenceSend,
+  type EmailIntelligenceSendClaim,
+  type EmailIntelligenceSendRecord,
+} from './repositories/email-intelligence-send-repository.js';
 export {
   persistGmailSenderExclusion,
   removeGmailSenderExclusion,

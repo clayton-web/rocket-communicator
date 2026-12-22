@@ -1,12 +1,16 @@
 import {
   assertExcerptWithinCap,
   buildGmailDedupeKey,
+  EI_NON_INBOX_SUGGESTION_POLICY_VERSION,
+  INBOX_ONLY_GMAIL_PERSIST_POLICY,
   isGmailInboxEligible,
+  isGmailPersistEligible,
   measureExcerptByteLength,
   truncateGmailSnippet,
   truncateGmailSubject,
   type CommunicationEvent,
   type ParsedGmailMessageFixture,
+  type GmailPersistPolicy,
   type TemporaryCommunicationExcerpt,
 } from '../../../domain/dist/index.js';
 import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
@@ -60,6 +64,23 @@ export async function getCommunicationEventByProviderMessageId(
   return row ? mapCommunicationEvent(row) : null;
 }
 
+export async function listCommunicationEventsByProviderThreadId(
+  db: Client,
+  organizationId: string,
+  providerThreadId: string,
+): Promise<CommunicationEvent[]> {
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      sourceType: 'gmail',
+      providerThreadId,
+      status: 'active',
+    },
+    orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
 export async function listCommunicationEventsByProviderMessageIds(
   db: Client,
   organizationId: string,
@@ -109,6 +130,8 @@ export async function upsertCommunicationEvent(
      * Create still relies on the unique constraint if a concurrent insert wins.
      */
     existingEvent?: CommunicationEvent | null;
+    persistPolicy?: GmailPersistPolicy;
+    syncedAt?: string;
   },
 ): Promise<{ event: CommunicationEvent; created: boolean }> {
   const dedupeKey = buildGmailDedupeKey(input.message.providerMessageId);
@@ -130,6 +153,10 @@ export async function upsertCommunicationEvent(
     if (existing.organizationId !== input.organizationId) {
       throw organizationMismatch('CommunicationEvent belongs to a different organization.');
     }
+    const becameInboxEligible =
+      isGmailInboxEligible(input.message.labelIds) &&
+      existing.suggestionPolicyVersion === EI_NON_INBOX_SUGGESTION_POLICY_VERSION &&
+      existing.suggestionProcessingAttempts === 0;
     const row = await db.communicationEvent.update({
       where: { id: existing.id },
       data: {
@@ -143,12 +170,21 @@ export async function upsertCommunicationEvent(
         attachmentMetadata: asJson(attachmentMetadata),
         ingestRunId: input.ingestRunId ?? existing.ingestRunId,
         status: 'active',
+        ...(becameInboxEligible
+          ? {
+              suggestionProcessingStatus: 'unprocessed',
+              suggestionProcessedAt: null,
+              suggestionPolicyVersion: null,
+              suggestionLastErrorCode: null,
+            }
+          : {}),
       },
     });
     return { event: mapCommunicationEvent(row), created: false };
   }
 
-  if (!isGmailInboxEligible(input.message.labelIds)) {
+  const persistPolicy = input.persistPolicy ?? INBOX_ONLY_GMAIL_PERSIST_POLICY;
+  if (!isGmailPersistEligible(input.message.labelIds, persistPolicy)) {
     throw persistenceValidation('New CommunicationEvent requires INBOX label eligibility (D068).');
   }
 
@@ -173,6 +209,13 @@ export async function upsertCommunicationEvent(
       status: 'active',
       ingestRunId: input.ingestRunId ?? null,
       purgeAt: null,
+      ...(isGmailInboxEligible(input.message.labelIds)
+        ? {}
+        : {
+            suggestionProcessingStatus: 'skipped_irrelevant',
+            suggestionProcessedAt: fromIso(input.syncedAt ?? input.message.internalDate),
+            suggestionPolicyVersion: EI_NON_INBOX_SUGGESTION_POLICY_VERSION,
+          }),
     },
   });
 

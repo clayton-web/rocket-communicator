@@ -546,6 +546,13 @@ class AuthenticatedOwnerFlowTest {
     private fun enqueueIntake() {
         server.enqueue(
             MockResponse()
+                .setResponseCode(404)
+                .setBody(
+                    """{"error":{"code":"NOT_FOUND","message":"off","requestId":"r"}}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
                 .setResponseCode(200)
                 .setBody(
                     """
