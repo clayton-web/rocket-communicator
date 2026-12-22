@@ -1,6 +1,9 @@
 package com.aicommunication.assistant
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.aicommunication.assistant.auth.AuthConfig
 import com.aicommunication.assistant.auth.OwnerAuthRepository
@@ -13,6 +16,7 @@ import com.aicommunication.assistant.capture.ManualCaptureUseCase
 import com.aicommunication.assistant.capture.PendingCaptureStore
 import com.aicommunication.assistant.capture.ProposalOwnerRepository
 import com.aicommunication.assistant.capture.TaskOwnerRepository
+import com.aicommunication.assistant.messages.AndroidMessagesNotificationAccess
 import com.aicommunication.assistant.messages.MessagesAutomaticIntake
 import com.aicommunication.assistant.messages.MessagesAutomaticIntakeSettings
 import com.aicommunication.assistant.messages.MessagesLocalReviewStore
@@ -30,6 +34,10 @@ import com.aicommunication.assistant.tasks.PendingHandoffStore
 import com.aicommunication.assistant.tasks.RecipientOwnerRepository
 import com.aicommunication.assistant.tasks.ReminderOwnerRepository
 import io.github.jan.supabase.SupabaseClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AicaaApplication : Application() {
     lateinit var authConfig: AuthConfig
@@ -99,6 +107,8 @@ class AicaaApplication : Application() {
     lateinit var messagesAutomaticIntake: MessagesAutomaticIntake
         private set
 
+    private val intakeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         authConfig = AuthConfig.fromBuildConfig()
@@ -140,8 +150,10 @@ class AicaaApplication : Application() {
                 settings = messagesAutomaticIntakeSettings,
                 pendingStore = messagesPendingIntakeStore,
                 repository = messagesOwnerRepository,
-                recipients = recipientOwnerRepository
+                recipients = recipientOwnerRepository,
+                access = AndroidMessagesNotificationAccess(this)
             )
+        registerMessagesIntakeNetworkRetry()
 
         val sessionClient =
             if (authConfig.isConfigured) {
@@ -155,6 +167,26 @@ class AicaaApplication : Application() {
                 supabase = supabaseClient,
                 sessionClient = sessionClient
             )
+    }
+
+    /**
+     * Reuses the same validated-network callback pattern as conversation reload.
+     * Restoring connectivity retries pending automatic Messages intake; it does not send SMS.
+     */
+    private fun registerMessagesIntakeNetworkRetry() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback =
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    capabilities: NetworkCapabilities
+                ) {
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        intakeScope.launch { messagesAutomaticIntake.flush() }
+                    }
+                }
+            }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
     }
 
     /**

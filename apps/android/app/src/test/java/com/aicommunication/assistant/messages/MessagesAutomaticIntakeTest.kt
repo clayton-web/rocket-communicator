@@ -4,13 +4,14 @@ import android.app.Application
 import android.content.Context
 import com.aicommunication.assistant.network.AccessTokenProvider
 import com.aicommunication.assistant.network.ApiConfig
-import com.aicommunication.assistant.network.FixedConnectivityMonitor
+import com.aicommunication.assistant.network.ConnectivityMonitor
 import com.aicommunication.assistant.network.OwnerApiExecutor
 import com.aicommunication.assistant.network.OwnerHttpClientFactory
 import com.aicommunication.assistant.tasks.RecipientOwnerRepository
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,8 @@ class MessagesAutomaticIntakeTest {
     private lateinit var intake: MessagesAutomaticIntake
     private lateinit var settings: MessagesAutomaticIntakeSettings
     private lateinit var pending: MessagesPendingIntakeStore
+    private lateinit var connectivity: MutableConnectivityMonitor
+    private lateinit var access: FakeMessagesNotificationAccess
 
     @Before
     fun setUp() {
@@ -47,6 +50,8 @@ class MessagesAutomaticIntakeTest {
                     it.edit().clear().commit()
                 }
             )
+        connectivity = MutableConnectivityMonitor(validated = true)
+        access = FakeMessagesNotificationAccess(enabled = true)
         val executor =
             OwnerApiExecutor(
                 apiConfig = ApiConfig(server.url("/").toString().trimEnd('/')),
@@ -56,14 +61,15 @@ class MessagesAutomaticIntakeTest {
                     override suspend fun currentAccessToken(): String? = "access-token"
                     override suspend fun refreshAccessToken(): String? = null
                 },
-                connectivity = FixedConnectivityMonitor(validated = true)
+                connectivity = connectivity
             )
         intake =
             MessagesAutomaticIntake(
                 settings = settings,
                 pendingStore = pending,
                 repository = MessagesOwnerRepository(executor),
-                recipients = RecipientOwnerRepository(executor)
+                recipients = RecipientOwnerRepository(executor),
+                access = access
             )
     }
 
@@ -225,6 +231,183 @@ class MessagesAutomaticIntakeTest {
         assertEquals(0, server.requestCount)
     }
 
+    @Test
+    fun offlineContactLoad_keepsPendingThenUploadsOnceOnRecovery() = runBlocking {
+        settings.setEnabled(true)
+        connectivity.validated = false
+        intake.onEligible(
+            observation(
+                title = "Pat Tenant",
+                text = "Tenant in Unit 304 reports a water leak",
+                singlePersonName = "Pat Tenant"
+            ),
+            MessagesEligibilityDecision.Eligible(
+                "Tenant in Unit 304 reports a water leak",
+                "Pat Tenant"
+            )
+        )
+        assertEquals(0, server.requestCount)
+        assertEquals(1, pending.readAll().size)
+        val key = pending.readAll().single().idempotencyKey
+
+        connectivity.validated = true
+        enqueueRecipientPage()
+        enqueueIntakeSuccess("cmsg_offline")
+        intake.flush()
+        assertEquals(2, server.requestCount)
+        assertEquals(key, takeIntakeIdempotencyKey())
+        assertTrue(pending.readAll().isEmpty())
+
+        intake.flush()
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun networkFailure_thenConnectivityRestored_uploadsOnce() = runBlocking {
+        settings.setEnabled(true)
+        enqueueRecipientPage()
+        server.enqueue(
+            MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
+        )
+        intake.onEligible(
+            observation(
+                title = "Pat Tenant",
+                text = "Tenant in Unit 304 reports a water leak",
+                singlePersonName = "Pat Tenant"
+            ),
+            MessagesEligibilityDecision.Eligible(
+                "Tenant in Unit 304 reports a water leak",
+                "Pat Tenant"
+            )
+        )
+        assertEquals(1, pending.readAll().size)
+        val key = pending.readAll().single().idempotencyKey
+
+        enqueueRecipientPage()
+        enqueueIntakeSuccess("cmsg_network")
+        intake.flush()
+        assertEquals(key, takeIntakeIdempotencyKey())
+        assertTrue(pending.readAll().isEmpty())
+        val afterRecovery = server.requestCount
+        intake.flush()
+        assertEquals(afterRecovery, server.requestCount)
+    }
+
+    @Test
+    fun serverError_isKeptAndRetriedWithTheSameIdempotencyKey() = runBlocking {
+        settings.setEnabled(true)
+        enqueueRecipientPage()
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}"""))
+        intake.onEligible(
+            observation(
+                title = "Pat Tenant",
+                text = "Tenant in Unit 304 reports a water leak",
+                singlePersonName = "Pat Tenant"
+            ),
+            MessagesEligibilityDecision.Eligible(
+                "Tenant in Unit 304 reports a water leak",
+                "Pat Tenant"
+            )
+        )
+        assertEquals(2, server.requestCount)
+        assertEquals(1, pending.readAll().size)
+        val key = pending.readAll().single().idempotencyKey
+
+        enqueueRecipientPage()
+        enqueueIntakeSuccess("cmsg_retry")
+        intake.flush()
+        assertEquals(key, takeIntakeIdempotencyKey())
+        assertTrue(pending.readAll().isEmpty())
+    }
+
+    @Test
+    fun serverDisabled404_doesNotDropOrKeepUploadingInTheSameFlush() = runBlocking {
+        settings.setEnabled(true)
+        enqueueRecipientPage()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"unavailable"}"""))
+        intake.onEligible(
+            observation(
+                title = "Pat Tenant",
+                text = "Tenant in Unit 304 reports a water leak",
+                singlePersonName = "Pat Tenant"
+            ),
+            MessagesEligibilityDecision.Eligible(
+                "Tenant in Unit 304 reports a water leak",
+                "Pat Tenant"
+            )
+        )
+        assertEquals(2, server.requestCount)
+        assertEquals(1, pending.readAll().size)
+        enqueueRecipientPage()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"unavailable"}"""))
+        intake.flush()
+        assertEquals(4, server.requestCount)
+        assertEquals(1, pending.readAll().size)
+    }
+
+    @Test
+    fun notificationAccessRevoked_clearsPendingAndStopsUpload() = runBlocking {
+        settings.setEnabled(true)
+        pending.enqueue(
+            PendingMessagesIntake(
+                idempotencyKey = "messages-intake-pending-2",
+                sourceOccurrenceId = "occ-2",
+                selectedText = "Tenant leak",
+                observedAt = "2026-12-22T12:00:00Z",
+                senderLabel = "Pat Tenant",
+                createdAt = "2026-12-22T12:00:00Z"
+            )
+        )
+        access.enabled = false
+        intake.flush()
+        assertTrue(pending.readAll().isEmpty())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun excludedContent_isNeverQueuedWhenContactsCannotLoadThenRecover() = runBlocking {
+        settings.setEnabled(true)
+        connectivity.validated = false
+        intake.onEligible(
+            observation(text = "Fraud alert: $450.00 charged to card ending 1234"),
+            MessagesEligibilityDecision.Eligible(
+                "Fraud alert: $450.00 charged to card ending 1234",
+                "Bank"
+            )
+        )
+        assertTrue(pending.readAll().isEmpty())
+
+        intake.onEligible(
+            observation(
+                notificationKey = "occ-family",
+                title = "Alex Family",
+                text = "Dinner at 6?",
+                singlePersonName = "Alex Family"
+            ),
+            MessagesEligibilityDecision.Eligible("Dinner at 6?", "Alex Family")
+        )
+        intake.onEligible(
+            observation(
+                notificationKey = "occ-unknown",
+                title = "Unknown",
+                text = "Dinner at 6?",
+                singlePersonName = "Unknown"
+            ),
+            MessagesEligibilityDecision.Eligible("Dinner at 6?", "Unknown")
+        )
+        assertEquals(2, pending.readAll().size)
+
+        connectivity.validated = true
+        enqueueRecipientPage(
+            """{"items":[{"id":"rcp_family","displayName":"Alex Family",""" +
+                """"email":"alex@example.com","active":true,"phone":"555-555-0199",""" +
+                """"relationshipLabel":"family"}],"nextCursor":null}"""
+        )
+        intake.flush()
+        assertEquals(1, server.requestCount)
+        assertTrue(pending.readAll().isEmpty())
+    }
+
     private fun enqueueRecipientPage(
         body: String =
             """{"items":[{"id":"rcp_tenant","displayName":"Pat Tenant",""" +
@@ -233,4 +416,32 @@ class MessagesAutomaticIntakeTest {
     ) {
         server.enqueue(MockResponse().setResponseCode(200).setBody(body))
     }
+
+    private fun enqueueIntakeSuccess(eventId: String) {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"accepted":true,"duplicate":false,""" +
+                        """"communicationEventId":"$eventId","exclusionReason":null}"""
+                )
+        )
+    }
+
+    private fun takeIntakeIdempotencyKey(): String {
+        var key: String? = null
+        repeat(server.requestCount) {
+            val request = server.takeRequest()
+            if (request.path?.contains("/api/v1/messages/intake") == true) {
+                key = request.getHeader("Idempotency-Key")
+            }
+        }
+        return requireNotNull(key)
+    }
+}
+
+private class MutableConnectivityMonitor(
+    var validated: Boolean
+) : ConnectivityMonitor {
+    override fun isNetworkValidated(): Boolean = validated
 }

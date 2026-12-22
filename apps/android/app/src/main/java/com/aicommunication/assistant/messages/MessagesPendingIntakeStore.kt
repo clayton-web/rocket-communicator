@@ -13,8 +13,9 @@ import java.time.Instant
 /**
  * Bounded encrypted retry queue for automatic Messages intake.
  *
- * At most 25 items, 24-hour TTL, no archive. Cleared on successful upload or when
- * the Owner turns automatic intake off.
+ * At most 25 items, 24-hour TTL, no archive. Cleared on successful upload, when
+ * the Owner turns automatic intake off, or when notification access is revoked.
+ * A repeated occurrence keeps the original idempotency key.
  */
 class MessagesPendingIntakeStore private constructor(
     private val prefs: SharedPreferences
@@ -42,12 +43,11 @@ class MessagesPendingIntakeStore private constructor(
     }
 
     fun enqueue(item: PendingMessagesIntake, nowMs: Long = System.currentTimeMillis()) {
-        val next =
-            (
-                readAll(nowMs).filterNot { it.sourceOccurrenceId == item.sourceOccurrenceId } +
-                    item
-                ).takeLast(MAX_ITEMS)
-        writeAll(next)
+        val current = readAll(nowMs)
+        if (current.any { it.sourceOccurrenceId == item.sourceOccurrenceId }) {
+            return
+        }
+        writeAll((current + item).takeLast(MAX_ITEMS))
     }
 
     fun remove(sourceOccurrenceId: String, nowMs: Long = System.currentTimeMillis()) {

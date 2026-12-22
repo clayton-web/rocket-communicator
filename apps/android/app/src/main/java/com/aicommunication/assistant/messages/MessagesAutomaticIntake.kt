@@ -13,12 +13,18 @@ import kotlinx.coroutines.sync.withLock
  * Runs only when the Owner enabled automatic intake. Filters OTP/financial content
  * through existing eligibility, excludes known personal Recipients, and uploads with
  * Owner authentication. Does not send messages or mark conversations read.
+ *
+ * Temporary interruptions keep the minimum pending tuple and retry with the same
+ * idempotency key. Device toggle off and notification-access revocation clear that
+ * queue. A server-disabled 404 pauses further POSTs in the current flush and keeps
+ * the item until a later recovery trigger or the 24-hour pending TTL.
  */
 class MessagesAutomaticIntake(
     private val settings: MessagesAutomaticIntakeSettings,
     private val pendingStore: MessagesPendingIntakeStore,
     private val repository: MessagesOwnerRepository,
     private val recipients: RecipientOwnerRepository,
+    private val access: MessagesNotificationAccess? = null,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val mutex = Mutex()
@@ -32,19 +38,24 @@ class MessagesAutomaticIntake(
         }
     }
 
+    fun onNotificationAccessRevoked() {
+        pendingStore.clear()
+    }
+
     suspend fun onEligible(
         observation: MessagesNotificationObservation,
         eligible: MessagesEligibilityDecision.Eligible
     ) {
-        if (!settings.isEnabled()) return
+        if (!canCollect()) return
         if (MessagesSensitiveContent.isOtpOrFinancial(eligible.displayText, eligible.senderLabel)) {
             return
         }
         val senderPhone =
             MessagesPhone.normalize(eligible.senderLabel)
                 ?: MessagesPhone.normalize(observation.title)
-        val recipientList = loadRecipients() ?: return
-        if (!MessagesProfessionalGate.isAuthorizedForUpload(
+        val recipientList = loadRecipients()
+        if (recipientList != null &&
+            !MessagesProfessionalGate.isAuthorizedForUpload(
                 eligible.senderLabel,
                 senderPhone,
                 eligible.displayText,
@@ -53,7 +64,7 @@ class MessagesAutomaticIntake(
         ) {
             return
         }
-        val pending =
+        pendingStore.enqueue(
             PendingMessagesIntake(
                 idempotencyKey = MessagesOwnerRepository.newIntakeIdempotencyKey(),
                 sourceOccurrenceId = observation.notificationKey,
@@ -62,15 +73,33 @@ class MessagesAutomaticIntake(
                 senderLabel = eligible.senderLabel,
                 senderPhone = senderPhone,
                 createdAt = Instant.ofEpochMilli(clock()).toString()
-            )
-        pendingStore.enqueue(pending, clock())
-        flush()
+            ),
+            clock()
+        )
+        flush(recipientList)
     }
 
-    suspend fun flush() {
-        if (!settings.isEnabled()) return
+    suspend fun flush(knownRecipients: List<RecipientWire>? = null) {
+        if (!canCollect()) return
         mutex.withLock {
+            if (pendingStore.readAll(clock()).isEmpty()) return
+            val recipientList = knownRecipients ?: loadRecipients() ?: return
             pendingStore.readAll(clock()).forEach { item ->
+                if (!canCollect()) return
+                val otp = MessagesSensitiveContent.isOtpOrFinancial(
+                    item.selectedText,
+                    item.senderLabel
+                )
+                val authorized = MessagesProfessionalGate.isAuthorizedForUpload(
+                    item.senderLabel,
+                    item.senderPhone,
+                    item.selectedText,
+                    recipientList
+                )
+                if (otp || !authorized) {
+                    pendingStore.remove(item.sourceOccurrenceId, clock())
+                    return@forEach
+                }
                 when (
                     val result =
                         repository.createIntake(
@@ -87,13 +116,26 @@ class MessagesAutomaticIntake(
                         clock()
                     )
                     is OwnerApiResult.HttpError ->
-                        if (result.httpStatus == 404 || result.httpStatus == 400) {
-                            pendingStore.remove(item.sourceOccurrenceId, clock())
+                        when {
+                            result.httpStatus == 400 ->
+                                pendingStore.remove(item.sourceOccurrenceId, clock())
+                            result.httpStatus == 404 -> return
+                            isTemporaryHttpStatus(result.httpStatus) -> Unit
+                            else -> Unit
                         }
                     else -> Unit
                 }
             }
         }
+    }
+
+    private fun canCollect(): Boolean {
+        if (!settings.isEnabled()) return false
+        if (access != null && !access.isEnabled()) {
+            pendingStore.clear()
+            return false
+        }
+        return true
     }
 
     private suspend fun loadRecipients(): List<RecipientWire>? {
@@ -110,5 +152,10 @@ class MessagesAutomaticIntake(
             }
         }
         return collected
+    }
+
+    companion object {
+        fun isTemporaryHttpStatus(status: Int): Boolean =
+            status == 408 || status == 429 || status in 500..599
     }
 }

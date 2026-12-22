@@ -144,6 +144,7 @@ class MessagesIntakeViewModel(
         canRetryReview: Boolean? = null
     ) {
         if (!access.isEnabled()) {
+            automaticIntake?.onNotificationAccessRevoked()
             _uiState.value = MessagesIntakeUiState.AccessDisabled
             return
         }

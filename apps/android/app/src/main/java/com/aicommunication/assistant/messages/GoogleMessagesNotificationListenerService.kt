@@ -61,6 +61,10 @@ class GoogleMessagesNotificationListenerService : NotificationListenerService() 
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        val deps = deps() ?: return
+        if (!AndroidMessagesNotificationAccess(application).isEnabled()) {
+            deps.automaticIntake.onNotificationAccessRevoked()
+        }
     }
 
     private fun launchUpload(block: suspend () -> Unit) {
