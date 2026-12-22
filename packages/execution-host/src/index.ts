@@ -22,6 +22,12 @@ export {
 } from './live-planner.js';
 export { createMemoryUsage } from './usage.js';
 export {
+  contactIntelligenceIngestCursor,
+  ingestContactIntelligence,
+  lookupContactIntelligence,
+  type ContactLookupHandlerResult,
+} from './contact-intelligence.js';
+export {
   APPROVAL_WINDOW_MS,
   LEASE_MS,
   createExecutionHost,

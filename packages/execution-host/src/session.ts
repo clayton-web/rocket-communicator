@@ -33,6 +33,7 @@ import { readOrgStop, recordSpendOverrun, setOrgStop } from './org-stop.js';
 import { createDurableUsage } from './usage-durable.js';
 import type { GuestFirewallState } from './guest-firewall.js';
 import { STEP6_READONLY_CAPABILITY, type LivePlanner } from './live-planner.js';
+import { lookupContactIntelligence } from './contact-intelligence.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import { createExecutionHost, type ExecutionHost, type HostReport } from './worker.js';
 import type { TransientFailureLog } from './transient-failures.js';
@@ -321,6 +322,10 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     transientFailures: options.transientFailures,
     reconnectDatabase: () => db.$disconnect(),
     livePlanner: options.livePlanner,
+    lookupContact: async (organizationId, message) => {
+      const lookup = await lookupContactIntelligence(db, organizationId, message);
+      return lookup.answer;
+    },
     step6Spend,
     ...(options.conversation ? { conversation: options.conversation } : {}),
     readStep6Spend: async (taskId, nowMs) => {

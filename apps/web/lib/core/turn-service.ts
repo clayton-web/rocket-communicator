@@ -58,6 +58,7 @@ import {
   latestStep6Answer,
 } from './step6-queue';
 import { loadPreparedOwnerCopy } from './s2-owner-store';
+import { answerContactIntelligenceAsk } from './contact-intelligence';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
@@ -986,6 +987,7 @@ async function performAsk(
   if (message.length === 0) {
     throw new CoreCoordinationError('message is required');
   }
+  const contactAnswer = await answerContactIntelligenceAsk(db, command.organizationId, message);
   const created = await runtime.createCoreRequest(db, {
     organizationId: command.organizationId,
     actorId: command.actorId,
@@ -998,6 +1000,48 @@ async function performAsk(
     correlationId,
   });
   const record = created.record;
+  if (contactAnswer && (created.created || record.status === 'pending')) {
+    const startedAt = new Date();
+    await runtime.markCoreRequestStatus(db, command.organizationId, record.id, 'running', {
+      onlyIfCurrentStatus: 'pending',
+    });
+    const execution = await runtime.createCoreExecution(db, {
+      requestId: record.id,
+      organizationId: command.organizationId,
+      method: 'deterministic-lookup',
+      engine: 'contact-intelligence',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+    });
+    await runtime.createCoreAuditEvent(db, {
+      organizationId: command.organizationId,
+      actorKind: 'system',
+      ownerId: command.actorId,
+      action: 'step6_answer',
+      outcome: 'recorded',
+      requestId: record.id,
+      executionId: execution.id,
+      correlationId,
+      note: contactAnswer,
+    });
+    await runtime.finishCoreExecution(db, {
+      organizationId: command.organizationId,
+      executionId: execution.id,
+      status: 'completed',
+      completedAt: new Date(),
+      durationMs: Math.max(0, Date.now() - startedAt.getTime()),
+      outcomeKind: 'contact_intelligence_lookup',
+      verificationReference: null,
+      errorClass: null,
+      stepCount: 0,
+      attempt: 1,
+      isRetry: false,
+    });
+    await runtime.markCoreRequestStatus(db, command.organizationId, record.id, 'completed');
+    return present(db, command.organizationId, record.id, created.created, null);
+  }
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
     const v2 = conversationV2Enabled();

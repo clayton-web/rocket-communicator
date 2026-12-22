@@ -157,6 +157,15 @@ export interface ExecutionHostOptions {
    * Step 6 JSON path for every row, including rows that carry a v2 payload.
    */
   readonly conversation?: ConversationConfig;
+  /**
+   * Optional read-only Professional Contact Intelligence lookup. When the owner
+   * message is a contact or property lookup, the host answers from recorded rows
+   * and does not call the model.
+   */
+  readonly lookupContact?: (
+    organizationId: string,
+    message: string,
+  ) => Promise<string | null> | string | null;
   /** Durable totals. A null result refuses the call. Omitted uses the in-memory ledger. */
   readonly readStep6Spend?: (
     taskId: string,
@@ -729,20 +738,37 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }, 50);
     let outcome: Step6Outcome;
     try {
-      outcome = await options.livePlanner.answer({
-        objective,
-        signal: stop.signal,
-        ...(conversation && conversationConfig
-          ? {
-              conversation: {
-                payload: conversation,
-                reasoning: conversationConfig.reasoning,
-                maxOutputTokens: conversationConfig.maxOutputTokens,
-                nowMs: conversationNowMs,
-              },
-            }
-          : {}),
-      });
+      const lookupMessage = conversation?.message ?? objective;
+      const lookupAnswer = options.lookupContact
+        ? await options.lookupContact(options.organizationId, lookupMessage)
+        : null;
+      if (lookupAnswer) {
+        outcome = {
+          kind: 'answer',
+          text: lookupAnswer,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: null,
+            source: 'provider',
+          },
+        };
+      } else {
+        outcome = await options.livePlanner.answer({
+          objective,
+          signal: stop.signal,
+          ...(conversation && conversationConfig
+            ? {
+                conversation: {
+                  payload: conversation,
+                  reasoning: conversationConfig.reasoning,
+                  maxOutputTokens: conversationConfig.maxOutputTokens,
+                  nowMs: conversationNowMs,
+                },
+              }
+            : {}),
+        });
+      }
     } finally {
       clearInterval(watch);
     }

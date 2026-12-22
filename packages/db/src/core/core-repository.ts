@@ -18,7 +18,11 @@ export const CORE_STATUSES = [
 
 export type CoreStatus = (typeof CORE_STATUSES)[number];
 
-export const CORE_METHODS = ['browser-deterministic', 'browser-ai'] as const;
+export const CORE_METHODS = [
+  'browser-deterministic',
+  'browser-ai',
+  'deterministic-lookup',
+] as const;
 export type CoreMethod = (typeof CORE_METHODS)[number];
 
 const TRANSITIONS: Record<CoreStatus, readonly CoreStatus[]> = {

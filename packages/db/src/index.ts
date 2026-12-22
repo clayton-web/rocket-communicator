@@ -614,3 +614,17 @@ export {
   type ExecutionLivenessInput,
   type ExecutionTaskRunInput,
 } from './core/execution-liveness.js';
+
+export { loadContactIntelligenceSnapshot } from './contact-intelligence/snapshot.js';
+export {
+  ingestContactIntelligenceBatch,
+  readContactIngestCursor,
+  type ContactIngestBatch,
+  type ContactIngestConflict,
+  type ContactIngestDocument,
+  type ContactIngestEvidence,
+  type ContactIngestParty,
+  type ContactIngestProperty,
+  type ContactIngestRelationship,
+  type ContactIngestResult,
+} from './contact-intelligence/ingest.js';

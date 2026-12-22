@@ -16,6 +16,7 @@ describe('coordination registry', () => {
       'report',
       'cancel',
       'synthetic-ai-browse',
+      'contact-intelligence-lookup',
     ]);
     expect(
       CORE_CAPABILITY_REGISTRY.filter((entry) => entry.kind === 'ai').map((entry) => entry.id),

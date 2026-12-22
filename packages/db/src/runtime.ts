@@ -388,3 +388,9 @@ export {
   type CreateCoreUsageInput,
   type FinishCoreExecutionInput,
 } from './core/core-repository.js';
+
+export { loadContactIntelligenceSnapshot } from './contact-intelligence/snapshot.js';
+export {
+  ingestContactIntelligenceBatch,
+  readContactIngestCursor,
+} from './contact-intelligence/ingest.js';
