@@ -379,7 +379,7 @@ Buckets: **S** sequencing change accepted · **R** existing control retained · 
 ## 4. Communicator decisions (`docs/DECISIONS.md`, read-only)
 
 - The live register runs D001–D182; the frozen harness baseline is D001–D165; D158 is the authority model; D165 the register charter and harness. **This register adds no communicator decision** (EDD-06).
-- Touched by Rocket Core work, with the minimum amendment named (OPEN_ITEMS §2): **D157** one canonical domain, one proposal path, one interpretation capability → AM-4. **D113** operational-data taxonomy and **D155** observation-only learning → AM-5. **D162** and DATA_RETENTION's 30-day scrub → AM-6 (with OD-4). **D114, D115** telemetry privacy and no session-replay vendor → bind unchanged unless AM-5 says otherwise. **D168** responsibility persistence → preserved by D-C.
+- Touched by Rocket Core work, with the minimum amendment named (OPEN_ITEMS §2): **D157** one canonical domain, one proposal path, one interpretation capability → AM-4. **D113** operational-data taxonomy and **D155** observation-only learning → AM-5. **D162** and DATA_RETENTION's 30-day scrub → AM-6 (with OD-4). **D114, D115** telemetry privacy and no session-replay vendor → bind unchanged unless AM-5 says otherwise. **D168** responsibility persistence → preserved by D-C. **D187** (2026-12-21) narrowly clarifies D155 and D184 for OL-002 controlled conversational learning in development and test only; communicator dormant evidence stays inactive, and production activation needs separate Owner authorization.
 
 ## 5. Rocket Core rulings and owner directives
 
