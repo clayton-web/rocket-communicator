@@ -856,16 +856,14 @@ async function runHistoryCursorReseed(
  * Capture the current profile historyId before listing, persist through the existing
  * history-page transaction, and advance the cursor only after the bounded window is done.
  */
-function gapRecoverySince(account: CommunicationAccount): Date | null {
-  const anchor = account.lastErrorAt ?? account.lastSuccessAt ?? account.connectedAt;
-  return anchor ? new Date(anchor) : null;
-}
-
 async function loadGapRecoveryCheckpoint(
   ctx: GmailAccountSyncContext,
   account: CommunicationAccount,
 ): Promise<{ capturedHistoryId: string | null; skippedIds: Set<string> }> {
-  const since = gapRecoverySince(account);
+  // Anchor on the last completed sync, not lastErrorAt. Marking resync_required writes
+  // lastErrorAt at the same instant as the first recovery audits, and needs_reauth or
+  // reconnect can move lastErrorAt/connectedAt without ending the recovery episode.
+  const since = account.lastSuccessAt ? new Date(account.lastSuccessAt) : null;
   const rows = await ctx.db.auditEvent.findMany({
     where: {
       organizationId: ctx.organizationId,

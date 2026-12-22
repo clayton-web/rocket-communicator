@@ -37,8 +37,8 @@ function b64url(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64url');
 }
 
-function ctx(requestId: string) {
-  return { owner, db: db.prisma, now, requestId };
+function ctx(requestId: string, at = now) {
+  return { owner, db: db.prisma, now: at, requestId };
 }
 
 function inboxMessage(id: string) {
@@ -462,5 +462,91 @@ describe('Gmail Inbox gap recovery', () => {
     await expect(
       getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_left_inbox'),
     ).resolves.not.toBeNull();
+  });
+
+  it('keeps the first capture and skipped ids when recovery starts from an expired cursor', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '2000',
+        historyState: 'valid',
+        status: 'connected',
+        lastSuccessAt: new Date('2026-12-01T21:50:00.000Z'),
+        lastErrorAt: null,
+        lastErrorCode: null,
+      },
+    });
+
+    const mailIds = Array.from({ length: MAX_MESSAGES_PER_RUN + 1 }, (_, index) => `exp_${index}`);
+    const messageIds = ['skip_expired_a', 'skip_expired_b', ...mailIds];
+    const clientFor = (historyId: string) => {
+      const client = recoveryClient({ historyId, messageIds });
+      client.listHistory = vi.fn(async () => {
+        throw new GmailSyncError('invalid_history');
+      });
+      client.getMessage = vi.fn(async ({ messageId }) => {
+        if (messageId.startsWith('skip_')) {
+          return {
+            ...inboxMessage(messageId),
+            payload: {
+              ...inboxMessage(messageId).payload,
+              headers: [
+                ...inboxMessage(messageId).payload.headers,
+                { name: 'X-Rocket-Generated', value: 'owner-event-notification' },
+              ],
+            },
+          };
+        }
+        return inboxMessage(messageId);
+      });
+      return client;
+    };
+
+    const firstClient = clientFor('7000');
+    const first = await runOwnerGmailSync(ctx('req_expired_1', '2026-12-22T12:00:00.000Z'), {
+      gmailClient: firstClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(first.run.outcome).toBe('partial');
+    expect(firstClient.listHistory).toHaveBeenCalled();
+    const mid = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(mid?.status).toBe('resync_required');
+    expect(mid?.lastErrorAt).toBe('2026-12-22T12:00:00.000Z');
+
+    const secondClient = clientFor('7500');
+    const second = await runOwnerGmailSync(ctx('req_expired_2', '2026-12-22T12:05:00.000Z'), {
+      gmailClient: secondClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.historyIdAfter).toBe('7000');
+    expect(secondClient.getProfile).not.toHaveBeenCalled();
+    expect(secondClient.getMessage).toHaveBeenCalledTimes(1);
+    expect(secondClient.getMessage).toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      messageId: 'exp_50',
+    });
+    const done = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(done?.historyId).toBe('7000');
+    expect(done?.historyState).toBe('valid');
+
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '7000',
+        historyState: 'resync_required',
+        status: 'resync_required',
+        lastErrorAt: new Date('2026-12-22T13:00:00.000Z'),
+        lastErrorCode: 'invalid_history',
+      },
+    });
+    const laterEpisode = recoveryClient({ historyId: '8100', messageIds: ['msg_later_episode'] });
+    const later = await runOwnerGmailSync(ctx('req_expired_later', '2026-12-22T13:05:00.000Z'), {
+      gmailClient: laterEpisode,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(later.run.outcome).toBe('succeeded');
+    expect(later.run.historyIdAfter).toBe('8100');
+    expect(laterEpisode.getProfile).toHaveBeenCalled();
   });
 });
