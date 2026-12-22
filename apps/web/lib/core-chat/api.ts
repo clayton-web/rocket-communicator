@@ -1,10 +1,11 @@
 /**
- * Browser calls to the existing Core routes, same-origin with the Owner session cookie.
- * No new routes: ask and cancel are POST /api/v1/core/turns, history is
- * GET /api/v1/core/conversation, progress is GET /api/v1/core/state, and decisions are
+ * Browser calls to the Core routes, same-origin with the Owner session cookie.
+ * Ask and cancel are POST /api/v1/core/turns, history is GET /api/v1/core/conversation,
+ * previous threads are GET /api/v1/core/conversations, attachments use the existing
+ * attachment routes, progress is GET /api/v1/core/state, and decisions are
  * POST /api/v1/core/reject (confirm needs the phone's owner signature).
  */
-import type { ConversationPage, TurnPayload } from './model';
+import type { ConversationList, ConversationPage, TurnPayload } from './model';
 
 export type ApiResult<T> =
   | { ok: true; status: number; value: T }
@@ -59,12 +60,14 @@ export function sendAsk(
   idempotencyKey: string,
   message: string,
   parentRequestId: string | null,
+  attachmentIds: readonly string[] = [],
 ): Promise<ApiResult<TurnPayload>> {
   return post('/api/v1/core/turns', {
     idempotencyKey,
     kind: 'ask',
     message,
     ...(parentRequestId ? { parentRequestId } : {}),
+    ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
   });
 }
 
@@ -91,6 +94,22 @@ export function readConversation(
   const params = new URLSearchParams({ requestId, limit: String(limit) });
   if (cursor) params.set('cursor', cursor);
   return call(`/api/v1/core/conversation?${params.toString()}`);
+}
+
+export function listConversations(): Promise<ApiResult<ConversationList>> {
+  return call('/api/v1/core/conversations');
+}
+
+export async function uploadAttachment(file: File): Promise<ApiResult<{ attachmentId: string }>> {
+  const body = new FormData();
+  body.set('file', file, file.name);
+  return call('/api/v1/core/attachments', { method: 'POST', body });
+}
+
+export function readAttachment(
+  attachmentId: string,
+): Promise<ApiResult<{ downloadUrl?: string | null; available?: boolean; fileName?: string }>> {
+  return call(`/api/v1/core/attachments/${encodeURIComponent(attachmentId)}`);
 }
 
 export function rejectApproval(

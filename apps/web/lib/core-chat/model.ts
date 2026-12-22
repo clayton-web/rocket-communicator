@@ -65,9 +65,21 @@ export interface ConversationTurn {
   stillChecking: boolean;
   /** Worker unavailable or intentionally stopped; omitted when the worker is live. */
   executionAvailability: ExecutionAvailabilityView | null;
+  attachments: TurnAttachment[];
+  pendingAttachments: PendingAttachment[];
+  uploadedAttachmentIds: string[];
 }
 
 /** One row of GET /api/v1/core/conversation. */
+export interface ConversationAttachment {
+  attachmentId: string;
+  kind?: string;
+  contentType?: string;
+  fileName?: string;
+  origin?: string;
+  available?: boolean;
+}
+
 export interface ConversationItem {
   requestId: string;
   parentRequestId?: string | null;
@@ -80,6 +92,33 @@ export interface ConversationItem {
   textRetained: boolean;
   outcomeKind?: string | null;
   errorClass?: string | null;
+  attachments?: ConversationAttachment[];
+}
+
+export interface ConversationSummary {
+  requestId: string;
+  updatedAt: string;
+  preview: string | null;
+  textRetained: boolean;
+}
+
+export interface ConversationList {
+  items: ConversationSummary[];
+}
+
+export interface TurnAttachment {
+  attachmentId: string;
+  fileName: string;
+  isImage: boolean;
+  fromAssistant: boolean;
+  available: boolean;
+}
+
+export interface PendingAttachment {
+  key: string;
+  file: File;
+  fileName: string;
+  isImage: boolean;
 }
 
 export interface ConversationPage {
@@ -185,6 +224,15 @@ export function itemToTurn(item: ConversationItem): ConversationTurn {
     pendingApproval: null,
     stillChecking: false,
     executionAvailability: null,
+    attachments: (item.attachments ?? []).map((attachment) => ({
+      attachmentId: attachment.attachmentId,
+      fileName: attachment.fileName ?? 'attachment',
+      isImage: attachment.kind === 'image',
+      fromAssistant: attachment.origin === 'assistant_result',
+      available: attachment.available ?? true,
+    })),
+    pendingAttachments: [],
+    uploadedAttachmentIds: [],
   };
 }
 

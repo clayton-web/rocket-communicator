@@ -15,11 +15,14 @@ import {
   bannerForFailure,
   isAlreadyTerminal,
   noticeForFailure,
+  listConversations,
+  readAttachment,
   readConversation,
   readState,
   rejectApproval,
   sendAsk,
   sendCancel,
+  uploadAttachment,
 } from '@/lib/core-chat/api';
 import {
   MAX_POLL_DURATION_MS,
@@ -35,8 +38,15 @@ import {
   pollWaitMs,
   shouldStopPolling,
   type ConversationBanner,
+  type ConversationSummary,
   type ConversationTurn,
+  type PendingAttachment,
 } from '@/lib/core-chat/model';
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENTS_PER_TURN_MAX,
+  attachmentPickError,
+} from '@/lib/core-chat/attachments';
 import {
   SERVER_LATEST_UNKNOWN,
   chooseThreadOnOpen,
@@ -60,6 +70,11 @@ const KEY_THEME = 'rocket.core.theme';
  * so reopening /core in the same tab stays empty instead of reopening the latest thread.
  */
 const KEY_NEW = 'rocket.core.newConversation';
+/**
+ * Set for this tab while the owner reopened a previous conversation, so a later
+ * refresh does not jump back to the latest thread until they send or start a new one.
+ */
+const KEY_CHOSEN = 'rocket.core.chosenConversation';
 
 type Theme = 'system' | 'light' | 'dark';
 
@@ -129,9 +144,12 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 export function CoreChat({
   serverLatest = SERVER_LATEST_UNKNOWN,
+  attachmentsEnabled = false,
 }: {
   /** The owner's latest thread, read on the server for this page load. */
   serverLatest?: ServerLatestThread;
+  /** ATTACHMENTS_ENABLED on the server. Hidden when false. */
+  attachmentsEnabled?: boolean;
 } = {}) {
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [draft, setDraftState] = useState('');
@@ -142,6 +160,12 @@ export function CoreChat({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [banner, setBanner] = useState<ConversationBanner | null>(null);
   const [correctingKey, setCorrectingKey] = useState<string | null>(null);
+  const [conversationsOpen, setConversationsOpen] = useState(false);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [conversationsFailed, setConversationsFailed] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   // The saved theme lives in localStorage, which the server cannot see. Render "system" on
   // the server and during hydration, then the saved choice, so hydration never mismatches.
   const theme = useSyncExternalStore(subscribeTheme, readTheme, serverTheme);
@@ -250,6 +274,7 @@ export function CoreChat({
         localId: readStored(KEY_LATEST),
         server: serverLatestRef.current,
         newConversationPending: readSession(KEY_NEW) === '1',
+        chosenPreviousId: readSession(KEY_CHOSEN),
       });
     } else {
       head = readStored(KEY_LATEST);
@@ -377,6 +402,7 @@ export function CoreChat({
       openId,
       server: serverLatest,
       newConversationPending: readSession(KEY_NEW) === '1',
+      chosenPreviousId: readSession(KEY_CHOSEN),
     });
     if (next && next !== openId) {
       follows.current.forEach((t) => {
@@ -451,17 +477,66 @@ export function CoreChat({
     key: string,
     text: string,
     parent: string | null,
+    pending: PendingAttachment[],
+    alreadyUploaded: string[],
   ): Promise<void> => {
-    const sent = await sendAsk(key, text, parent);
+    const uploaded = [...alreadyUploaded];
+    if (attachmentsEnabled && pending.length > 0) {
+      for (let i = uploaded.length; i < pending.length; i += 1) {
+        const item = pending[i];
+        const up = await uploadAttachment(item.file);
+        if (!up.ok || !up.value.attachmentId) {
+          updateTurn(
+            (t) => t.key === localKey,
+            (t) => ({
+              ...t,
+              phase: 'not_sent',
+              notice: noticeForFailure(
+                up.ok ? { ok: false, status: 500, code: null, reason: 'http' } : up,
+              ),
+              uploadedAttachmentIds: uploaded,
+            }),
+          );
+          writeStored(KEY_DRAFT, text);
+          setBusy(false);
+          setBanner(up.ok ? null : bannerForFailure(up));
+          setAttachmentError(item.fileName);
+          return;
+        }
+        uploaded.push(up.value.attachmentId);
+      }
+      updateTurn(
+        (t) => t.key === localKey,
+        (t) => ({ ...t, uploadedAttachmentIds: uploaded }),
+      );
+    }
+    const sent = await sendAsk(key, text, parent, uploaded);
     if (sent.ok) {
       const id = sent.value.requestId;
       updateTurn(
         (t) => t.key === localKey,
-        (t) => ({ ...applyPayload(t, sent.value), key: id ?? t.key, idempotencyKey: null }),
+        (t) => ({
+          ...applyPayload(t, sent.value),
+          key: id ?? t.key,
+          idempotencyKey: null,
+          pendingAttachments: [],
+          uploadedAttachmentIds: [],
+          attachments:
+            pending.length === 0
+              ? t.attachments
+              : pending.map((item, index) => ({
+                  attachmentId: uploaded[index] ?? item.key,
+                  fileName: item.fileName,
+                  isImage: item.isImage,
+                  fromAssistant: false,
+                  available: true,
+                })),
+        }),
       );
       if (id) {
         writeStored(KEY_LATEST, id);
         writeSession(KEY_NEW, null);
+        writeSession(KEY_CHOSEN, null);
       }
       if (!pagingHead.current) pagingHead.current = id ?? null;
       setBusy(false);
@@ -507,10 +582,16 @@ export function CoreChat({
       pendingApproval: null,
       stillChecking: false,
       executionAvailability: null,
+      attachments: [],
+      pendingAttachments: attachmentsEnabled ? pendingAttachments : [],
+      uploadedAttachmentIds: [],
     };
+    const picked = attachmentsEnabled ? pendingAttachments : [];
     stickToBottom.current = true;
     setTurns((current) => [...current, turn]);
     setDraftState('');
+    setPendingAttachments([]);
+    setAttachmentError(null);
     setCorrectingKey(null);
     setBusy(true);
     writeStored(KEY_DRAFT, text);
@@ -519,7 +600,7 @@ export function CoreChat({
       await sendCancel(`web-cancel-${replaced.requestId}`, replaced.requestId);
       await refreshOnce(replaced.requestId);
     }
-    await submit(localKey, key, text, parent);
+    await submit(localKey, key, text, parent, picked, []);
     composerRef.current?.focus();
   };
 
@@ -532,7 +613,14 @@ export function CoreChat({
       (t) => ({ ...t, phase: 'sending', notice: null }),
     );
     setBusy(true);
-    await submit(turnKey, key, turn.message, turn.parentRequestId);
+    await submit(
+      turnKey,
+      key,
+      turn.message,
+      turn.parentRequestId,
+      turn.pendingAttachments,
+      turn.uploadedAttachmentIds,
+    );
   };
 
   const discardUnsent = (turnKey: string) => {
@@ -540,6 +628,7 @@ export function CoreChat({
     if (!turn || turn.phase !== 'not_sent') return;
     setTurns((current) => current.filter((t) => t.key !== turnKey));
     setDraft(turn.message ?? '');
+    if (turn.pendingAttachments.length > 0) setPendingAttachments(turn.pendingAttachments);
     composerRef.current?.focus();
   };
 
@@ -592,14 +681,78 @@ export function CoreChat({
     writeStored(KEY_LATEST, null);
     writeStored(KEY_DRAFT, null);
     writeSession(KEY_NEW, '1');
+    writeSession(KEY_CHOSEN, null);
     setTurns([]);
     setOlderCursor(null);
     setCorrectingKey(null);
     setDraftState('');
+    setPendingAttachments([]);
+    setAttachmentError(null);
     setBanner(null);
     setHistoryFailed(false);
     setBusy(false);
+    setConversationsOpen(false);
     composerRef.current?.focus();
+  };
+
+  const openConversations = async () => {
+    setConversationsOpen(true);
+    setConversationsFailed(false);
+    const result = await listConversations();
+    if (result.ok) {
+      setConversations(result.value.items);
+    } else {
+      setConversationsFailed(true);
+      setBanner(bannerForFailure(result) ?? 'history_unavailable');
+    }
+  };
+
+  const openPrevious = (requestId: string) => {
+    follows.current.forEach((t) => {
+      t.cancelled = true;
+    });
+    follows.current.clear();
+    writeSession(KEY_NEW, null);
+    writeSession(KEY_CHOSEN, requestId);
+    writeStored(KEY_LATEST, requestId);
+    setConversationsOpen(false);
+    setCorrectingKey(null);
+    stickToBottom.current = true;
+    void loadThread(requestId);
+  };
+
+  const addFiles = (files: FileList | null) => {
+    if (!attachmentsEnabled || !files) return;
+    const next = [...pendingAttachments];
+    for (const file of Array.from(files)) {
+      if (next.length >= ATTACHMENTS_PER_TURN_MAX) {
+        setAttachmentError(`You can attach at most ${ATTACHMENTS_PER_TURN_MAX} files.`);
+        break;
+      }
+      const problem = attachmentPickError(file);
+      if (problem) {
+        setAttachmentError(problem);
+        continue;
+      }
+      next.push({
+        key: newKey('file'),
+        file,
+        fileName: file.name || 'attachment',
+        isImage: file.type.startsWith('image/') || /\.(jpe?g|png|webp|heic)$/i.test(file.name),
+      });
+    }
+    setPendingAttachments(next);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const openTurnAttachment = async (attachmentId: string) => {
+    const detail = await readAttachment(attachmentId);
+    const url = detail.ok ? detail.value.downloadUrl : null;
+    if (url && (url.startsWith('https://') || url.startsWith('http://'))) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!detail.ok) setBanner(bannerForFailure(detail));
   };
 
   const reject = async (turnKey: string) => {
@@ -678,6 +831,15 @@ export function CoreChat({
           <div className={styles.headerActions}>
             <button
               type="button"
+              className={styles.textButton}
+              onClick={() => void openConversations()}
+              aria-label="Conversations"
+              title="Conversations"
+            >
+              Conversations
+            </button>
+            <button
+              type="button"
               className={styles.iconButton}
               onClick={newConversation}
               aria-label="New conversation"
@@ -726,6 +888,48 @@ export function CoreChat({
           >
             ×
           </button>
+        </div>
+      ) : null}
+
+      {conversationsOpen ? (
+        <div className={styles.conversationSheet} role="dialog" aria-label="Conversations">
+          <div className={styles.conversationSheetInner}>
+            <div className={styles.conversationSheetHeader}>
+              <h2>Conversations</h2>
+              <button
+                type="button"
+                className={styles.textButton}
+                onClick={() => setConversationsOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            {conversationsFailed ? (
+              <p>Couldn’t load conversations. Try again.</p>
+            ) : conversations.length === 0 ? (
+              <p>No earlier conversations yet.</p>
+            ) : (
+              <ul className={styles.conversationList}>
+                {conversations.map((item) => (
+                  <li key={item.requestId}>
+                    <button
+                      type="button"
+                      className={styles.conversationItem}
+                      onClick={() => openPrevious(item.requestId)}
+                    >
+                      <span className={styles.conversationPreview}>
+                        {item.preview ??
+                          (item.textRetained ? 'Conversation' : 'Earlier conversation')}
+                      </span>
+                      <span className={styles.conversationWhen}>
+                        {new Date(item.updatedAt).toLocaleString()}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -787,6 +991,7 @@ export function CoreChat({
                     onCancel={cancel}
                     onCheckAgain={checkAgain}
                     onReject={reject}
+                    onOpenAttachment={openTurnAttachment}
                   />
                 </li>
               ))}
@@ -813,7 +1018,55 @@ export function CoreChat({
               Rocket is on your last message. Cancel it or edit it to change course.
             </p>
           ) : null}
+          {attachmentsEnabled && pendingAttachments.length > 0 ? (
+            <ul className={styles.pendingAttachments} aria-label="Attachments to send">
+              {pendingAttachments.map((item) => (
+                <li key={item.key}>
+                  <span>
+                    {item.isImage ? 'Photo' : 'Document'} · {item.fileName}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.textButton}
+                    onClick={() =>
+                      setPendingAttachments((current) =>
+                        current.filter((attachment) => attachment.key !== item.key),
+                      )
+                    }
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {attachmentError ? (
+            <p className={styles.attachmentError} role="status">
+              {attachmentError}
+            </p>
+          ) : null}
           <div className={styles.composerRow}>
+            {attachmentsEnabled ? (
+              <>
+                <input
+                  ref={fileInputRef}
+                  className={styles.srOnly}
+                  type="file"
+                  accept={ATTACHMENT_ACCEPT}
+                  multiple
+                  onChange={(event) => addFiles(event.target.files)}
+                />
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach photo or document"
+                  title="Attach photo or document"
+                >
+                  <span aria-hidden="true">+</span>
+                </button>
+              </>
+            ) : null}
             <label htmlFor="core-composer" className={styles.srOnly}>
               Message Rocket
             </label>
@@ -870,6 +1123,7 @@ function TurnView(props: {
   onCancel: (key: string) => void;
   onCheckAgain: (requestId: string) => void;
   onReject: (key: string) => void;
+  onOpenAttachment: (attachmentId: string) => void;
 }) {
   const { turn, busy } = props;
   if (turn.kind === 'cancel') {
@@ -898,6 +1152,22 @@ function TurnView(props: {
         <div className={styles.ownerBubble}>
           <span className={styles.srOnly}>You said: </span>
           {ownerText}
+          {turn.attachments.length > 0 ? (
+            <ul className={styles.turnAttachments}>
+              {turn.attachments.map((attachment) => (
+                <li key={attachment.attachmentId}>
+                  <button
+                    type="button"
+                    className={styles.textButton}
+                    disabled={!attachment.available}
+                    onClick={() => props.onOpenAttachment(attachment.attachmentId)}
+                  >
+                    {attachment.isImage ? 'Photo' : 'Document'} · {attachment.fileName}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
         {turn.phase === 'not_sent' ? (
           <div className={styles.ownerActions}>

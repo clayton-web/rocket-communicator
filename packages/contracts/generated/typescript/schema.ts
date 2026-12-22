@@ -72,6 +72,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/core/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the signed-in owner's conversation threads, newest first */
+        get: operations["listCoreConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/core/confirm": {
         parameters: {
             query?: never;
@@ -1799,6 +1816,18 @@ export interface components {
             items: components["schemas"]["CoreConversationItem"][];
             /** @description Pass back as cursor for older turns. Null at the start of the thread. */
             nextCursor: string | null;
+        };
+        CoreConversationList: {
+            /** @description Newest first. Scoped to the signed-in owner. */
+            items: components["schemas"]["CoreConversationSummary"][];
+        };
+        CoreConversationSummary: {
+            /** @description Newest request of the thread. Open it with GET /api/v1/core/conversation. */
+            requestId: string;
+            updatedAt: string;
+            /** @description The owner's latest retained message in the thread, clipped for the list. Null when the text is no longer kept. */
+            preview?: string | null;
+            textRetained: boolean;
         };
         /** @description One photo or document in a Core conversation. General purpose: the same shape serves owner uploads and files an assistant or delegated bot returns. Visible only to the actor who owns it. No storage path, bucket name, or byte content is ever returned. */
         CoreAttachment: {
@@ -3648,6 +3677,31 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    listCoreConversations: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent conversation threads for this owner */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreConversationList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     confirmCoreTurn: {

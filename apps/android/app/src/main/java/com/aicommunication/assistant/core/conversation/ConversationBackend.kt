@@ -1,5 +1,6 @@
 package com.aicommunication.assistant.core.conversation
 
+import com.aicommunication.assistant.core.CoreConversationList
 import com.aicommunication.assistant.core.CoreConversationPage
 import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.core.CoreTurnPayload
@@ -28,6 +29,9 @@ interface ConversationBackend {
         requestId: String,
         cursor: String?
     ): OwnerApiResult<CoreConversationPage>
+
+    suspend fun listConversations(): OwnerApiResult<CoreConversationList> =
+        OwnerApiResult.Unexpected("conversation list unavailable")
 
     suspend fun cancel(idempotencyKey: String, requestId: String): OwnerApiResult<CoreTurnPayload>
 
@@ -61,6 +65,8 @@ class CoreConversationBackend(private val repository: CoreOwnerRepository) : Con
 
     override suspend fun conversation(requestId: String, cursor: String?) =
         repository.readConversation(requestId, cursor)
+
+    override suspend fun listConversations() = repository.listConversations()
 
     override suspend fun cancel(idempotencyKey: String, requestId: String) =
         repository.sendCancel(idempotencyKey, requestId)

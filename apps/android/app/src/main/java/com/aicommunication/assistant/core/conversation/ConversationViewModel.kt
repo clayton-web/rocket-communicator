@@ -224,10 +224,46 @@ class ConversationViewModel(
                 draft = "",
                 banner = null,
                 historyFailed = false,
-                busy = false
+                busy = false,
+                conversationsOpen = false
             )
         }
         threadStore.setDraft(null)
+    }
+
+    fun openConversations() {
+        _state.update { it.copy(conversationsOpen = true, conversationsFailed = false) }
+        viewModelScope.launch {
+            when (val list = backend.listConversations()) {
+                is OwnerApiResult.Success -> {
+                    val items = list.value.items.orEmpty().mapNotNull { row ->
+                        val id = row.requestId ?: return@mapNotNull null
+                        ConversationSummary(
+                            requestId = id,
+                            updatedAt = row.updatedAt.orEmpty(),
+                            preview = row.preview,
+                            textRetained = row.textRetained ?: true
+                        )
+                    }
+                    _state.update {
+                        it.copy(conversations = items, conversationsFailed = false)
+                    }
+                }
+                else -> {
+                    _state.update {
+                        it.copy(
+                            conversationsFailed = true,
+                            banner = bannerFor(list) ?: it.banner
+                        )
+                    }
+                    if (list == OwnerApiResult.Unauthorized) onSessionInvalidated()
+                }
+            }
+        }
+    }
+
+    fun closeConversations() {
+        _state.update { it.copy(conversationsOpen = false) }
     }
 
     /** Opens the thread that ends at [requestId] (from the Activity view). */
@@ -235,7 +271,14 @@ class ConversationViewModel(
         follows.values.forEach { it.cancel() }
         follows.clear()
         threadStore.setLatestRequestId(requestId)
-        _state.update { it.copy(turns = emptyList(), olderCursor = null, correctingKey = null) }
+        _state.update {
+            it.copy(
+                turns = emptyList(),
+                olderCursor = null,
+                correctingKey = null,
+                conversationsOpen = false
+            )
+        }
         load()
     }
 

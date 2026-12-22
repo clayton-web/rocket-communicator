@@ -42,6 +42,17 @@ describe('which thread /core opens', () => {
     ).toBeNull();
   });
 
+  it('reopens a previous conversation the owner picked in this tab', () => {
+    expect(
+      chooseThreadOnOpen({
+        localId: 'cr_old',
+        server: known('cr_new'),
+        newConversationPending: false,
+        chosenPreviousId: 'cr_old',
+      }),
+    ).toBe('cr_old');
+  });
+
   it('on return, switches only to a known, different latest thread', () => {
     expect(
       threadOnReturn({ openId: 'cr_a', server: known('cr_b'), newConversationPending: false }),
@@ -58,5 +69,13 @@ describe('which thread /core opens', () => {
     expect(
       threadOnReturn({ openId: null, server: known('cr_b'), newConversationPending: true }),
     ).toBeNull();
+    expect(
+      threadOnReturn({
+        openId: 'cr_old',
+        server: known('cr_new'),
+        newConversationPending: false,
+        chosenPreviousId: 'cr_old',
+      }),
+    ).toBe('cr_old');
   });
 });
