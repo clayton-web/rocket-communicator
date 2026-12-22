@@ -261,6 +261,45 @@ class GmailIntakeScreenTest {
         assertEquals(1, undone)
     }
 
+    @Test
+    fun emailIntelligence_showsKeepLaterDismissWhenEnabled() {
+        var kept = 0
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                GmailIntakeScreen(
+                    state =
+                    GmailIntakeUiState.Ready(
+                        items =
+                        listOf(
+                            item("evt_1", "Please review").copy(
+                                attentionLevel = "urgent",
+                                category = "tenants"
+                            )
+                        ),
+                        nextCursor = null,
+                        selectedId = "evt_1",
+                        emailIntelligenceEnabled = true
+                    ),
+                    onBack = {},
+                    onSelect = {},
+                    onReview = {},
+                    onExclude = {},
+                    onUndoExclude = {},
+                    onRetry = {},
+                    onRefresh = {},
+                    onLoadMore = {},
+                    onKeep = { kept += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gmail_ei_keep").assertIsEnabled()
+        composeRule.onNodeWithTag("gmail_ei_later").assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_dismiss").assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_keep").performClick()
+        assertEquals(1, kept)
+    }
+
     private fun item(id: String, subject: String) = GmailIntakeItemWire(
         id = id,
         fromAddress = "sender@example.com",

@@ -313,10 +313,23 @@ export function isEmailAttentionState(value: string): value is EmailAttentionSta
   return (EMAIL_ATTENTION_STATES as readonly string[]).includes(value);
 }
 
+function threadHasNewerMessage(
+  threadUpdatedAt: string | null | undefined,
+  lastShownAt: string | null,
+): boolean {
+  if (!threadUpdatedAt || !lastShownAt) {
+    return false;
+  }
+  const threadMs = Date.parse(threadUpdatedAt);
+  const shownMs = Date.parse(lastShownAt);
+  return Number.isFinite(threadMs) && Number.isFinite(shownMs) && threadMs > shownMs;
+}
+
 /**
  * Duplicate-processing / resurfacing predicate (EI-05 groundwork).
- * Dismissed items stay hidden. Later items stay hidden until laterUntil. A previously shown
- * open/keep item stays hidden unless the thread has a newer message than lastShownAt.
+ * Dismissed items stay hidden. Later items stay hidden until laterUntil, unless the thread
+ * has a newer message than lastShownAt. A previously shown open/keep item stays hidden
+ * unless the thread has a newer message than lastShownAt.
  */
 export function shouldSurfaceEmailAttention(input: {
   state: EmailAttentionState;
@@ -334,6 +347,9 @@ export function shouldSurfaceEmailAttention(input: {
     throw validationError('now must be a valid UTC instant.');
   }
   if (input.state === 'later') {
+    if (threadHasNewerMessage(input.threadUpdatedAt, input.lastShownAt)) {
+      return true;
+    }
     if (!input.laterUntil) {
       return false;
     }
@@ -346,12 +362,8 @@ export function shouldSurfaceEmailAttention(input: {
   if (input.firstShownAt == null) {
     return true;
   }
-  if (input.threadUpdatedAt && input.lastShownAt) {
-    const threadMs = Date.parse(input.threadUpdatedAt);
-    const shownMs = Date.parse(input.lastShownAt);
-    if (Number.isFinite(threadMs) && Number.isFinite(shownMs) && threadMs > shownMs) {
-      return true;
-    }
+  if (threadHasNewerMessage(input.threadUpdatedAt, input.lastShownAt)) {
+    return true;
   }
   return false;
 }

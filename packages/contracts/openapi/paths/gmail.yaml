@@ -483,3 +483,188 @@ paths:
                 $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
         '500':
           $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review:
+    get:
+      operationId: listEmailIntelligenceReview
+      tags: [Gmail]
+      summary: List Email Intelligence review conversations
+      description: |
+        Owner-authenticated Email Intelligence review list. Unavailable unless
+        `ENABLE_EMAIL_INTELLIGENCE` is exactly `"true"` (privacy-safe 404 before auth).
+        Includes authorized allow-listed non-Inbox mail that EI persisted. Conversation-first:
+        one item per thread. Duplicate prevention uses shown markers. Independent of S7
+        `GET /api/v1/gmail/intake`, which stays Inbox-only.
+      parameters:
+        - $ref: '../components/parameters.yaml#/components/parameters/Cursor'
+        - $ref: '../components/parameters.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated Email Intelligence review items
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '../openapi.yaml#/components/schemas/CursorPage'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceReviewItem'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/decisions:
+    post:
+      operationId: createEmailIntelligenceDecision
+      tags: [Gmail]
+      summary: Record Keep, Later, or Dismiss
+      description: |
+        Records an Owner Keep / Later / Dismiss decision and a minimized audit note.
+        Unavailable unless `ENABLE_EMAIL_INTELLIGENCE` is exactly `"true"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/CreateEmailIntelligenceDecisionRequest'
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceDecisionResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/history:
+    get:
+      operationId: listEmailIntelligenceHistory
+      tags: [Gmail]
+      summary: List stored thread history for an EI review item
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Stored thread messages. Excerpt text only while the temporary excerpt is live.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [threadId, messages]
+                properties:
+                  threadId:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceHistoryMessage'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/attachments:
+    get:
+      operationId: listEmailIntelligenceAttachments
+      tags: [Gmail]
+      summary: List read-only Gmail attachments for an EI review item
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Attachment metadata re-read from Gmail. Ids are not stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceAttachmentItem'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or item not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/gmail/intelligence/review/{eventId}/attachments/{attachmentId}:
+    get:
+      operationId: streamEmailIntelligenceAttachment
+      tags: [Gmail]
+      summary: Stream one authorized Gmail attachment
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - name: attachmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: Attachment bytes. Not stored. Safe content headers applied.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Email Intelligence surface unavailable or attachment not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'

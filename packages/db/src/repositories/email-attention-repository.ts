@@ -18,6 +18,29 @@ function attentionIdForEvent(communicationEventId: string): string {
   return candidate.length <= 64 ? candidate : candidate.slice(0, 64);
 }
 
+export async function listEmailAttentionByOrganization(
+  db: Client,
+  organizationId: string,
+): Promise<EmailAttentionRecord[]> {
+  const rows = await db.emailAttention.findMany({
+    where: { organizationId },
+    orderBy: [{ recognizedAt: 'desc' }, { id: 'desc' }],
+  });
+  return rows.map(mapEmailAttention);
+}
+
+export async function listEmailAttentionByThreadId(
+  db: Client,
+  organizationId: string,
+  providerThreadId: string,
+): Promise<EmailAttentionRecord[]> {
+  const rows = await db.emailAttention.findMany({
+    where: { organizationId, providerThreadId },
+    orderBy: [{ recognizedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map(mapEmailAttention);
+}
+
 export async function getEmailAttentionByEventId(
   db: Client,
   organizationId: string,

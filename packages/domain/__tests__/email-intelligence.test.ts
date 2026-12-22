@@ -115,11 +115,41 @@ describe('Email Intelligence recognition and attention', () => {
     ).toBe(true);
     expect(
       shouldSurfaceEmailAttention({
+        state: 'later',
+        laterUntil: '2026-12-22T12:00:00.000Z',
+        firstShownAt: '2026-12-21T12:00:00.000Z',
+        lastShownAt: '2026-12-21T12:00:00.000Z',
+        now: '2026-12-21T13:00:00.000Z',
+        threadUpdatedAt: '2026-12-21T12:30:00.000Z',
+      }),
+    ).toBe(true);
+    expect(
+      shouldSurfaceEmailAttention({
+        state: 'later',
+        laterUntil: '2026-12-22T12:00:00.000Z',
+        firstShownAt: '2026-12-21T12:00:00.000Z',
+        lastShownAt: '2026-12-21T12:00:00.000Z',
+        now: '2026-12-21T13:00:00.000Z',
+        threadUpdatedAt: '2026-12-21T11:30:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      shouldSurfaceEmailAttention({
         state: 'dismiss',
         laterUntil: null,
         firstShownAt: null,
         lastShownAt: null,
         now: '2026-12-21T13:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      shouldSurfaceEmailAttention({
+        state: 'dismiss',
+        laterUntil: null,
+        firstShownAt: '2026-12-21T12:00:00.000Z',
+        lastShownAt: '2026-12-21T12:00:00.000Z',
+        now: '2026-12-21T13:00:00.000Z',
+        threadUpdatedAt: '2026-12-21T12:30:00.000Z',
       }),
     ).toBe(false);
   });

@@ -64,6 +64,23 @@ export async function getCommunicationEventByProviderMessageId(
   return row ? mapCommunicationEvent(row) : null;
 }
 
+export async function listCommunicationEventsByProviderThreadId(
+  db: Client,
+  organizationId: string,
+  providerThreadId: string,
+): Promise<CommunicationEvent[]> {
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      sourceType: 'gmail',
+      providerThreadId,
+      status: 'active',
+    },
+    orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
 export async function listCommunicationEventsByProviderMessageIds(
   db: Client,
   organizationId: string,

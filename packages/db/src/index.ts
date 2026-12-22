@@ -316,6 +316,7 @@ export {
 export {
   getCommunicationEventById,
   getCommunicationEventByProviderMessageId,
+  listCommunicationEventsByProviderThreadId,
   listCommunicationEventsByProviderMessageIds,
   listTemporaryCommunicationExcerptsByEventIds,
   upsertCommunicationEvent,
@@ -339,6 +340,8 @@ export {
 } from './repositories/gmail-sender-exclusion-repository.js';
 export {
   getEmailAttentionByEventId,
+  listEmailAttentionByOrganization,
+  listEmailAttentionByThreadId,
   upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,

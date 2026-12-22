@@ -68,6 +68,7 @@ class GmailIntakeViewModelTest {
         assertEquals("evt_1", ready.items.single().id)
         assertEquals("Please review", ready.items.single().subject)
         assertNull(ready.selectedId)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
         assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
     }
 
@@ -80,6 +81,7 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
         assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
         val review = server.takeRequest()
         assertEquals("POST", review.method)
@@ -108,8 +110,9 @@ class GmailIntakeViewModelTest {
         assertTrue(result.proposals.isEmpty())
         assertEquals("Thinking out loud", result.sourceText)
         server.takeRequest()
+        server.takeRequest()
         assertEquals("/api/v1/gmail/reviews", server.takeRequest().path)
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -128,7 +131,8 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
-        assertEquals(3, server.requestCount)
+        assertEquals(4, server.requestCount)
+        server.takeRequest()
         server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         val retry = server.takeRequest()
@@ -152,6 +156,7 @@ class GmailIntakeViewModelTest {
         vm.awaitSettled()
 
         server.takeRequest()
+        server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         assertEquals(firstKey, server.takeRequest().getHeader("Idempotency-Key"))
     }
@@ -170,6 +175,7 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
+        server.takeRequest()
         server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         val secondKey = server.takeRequest().getHeader("Idempotency-Key")
@@ -194,6 +200,7 @@ class GmailIntakeViewModelTest {
         vm.awaitSettled()
 
         server.takeRequest()
+        server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         val secondKey = server.takeRequest().getHeader("Idempotency-Key")
         assertNotEquals(firstKey, secondKey)
@@ -210,8 +217,9 @@ class GmailIntakeViewModelTest {
 
         assertNull(vm.openReviewResult.value)
         server.takeRequest()
+        server.takeRequest()
         assertEquals("/api/v1/gmail/reviews", server.takeRequest().path)
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -224,7 +232,8 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
-        assertEquals(1, server.requestCount)
+        assertEquals(2, server.requestCount)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
         assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
     }
 
@@ -262,10 +271,12 @@ class GmailIntakeViewModelTest {
         assertNotNull(ready.excludeSuccessMessage)
         assertNull(ready.excludeError)
         server.takeRequest()
+        server.takeRequest()
         val exclude = server.takeRequest()
         assertEquals("POST", exclude.method)
         assertEquals("/api/v1/gmail/sender-exclusions", exclude.path)
         assertTrue(exclude.body.readUtf8().contains("\"communicationEventId\":\"evt_blocked\""))
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
         assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
     }
 
@@ -282,7 +293,7 @@ class GmailIntakeViewModelTest {
         assertEquals(listOf("evt_blocked"), ready.items.map { it.id })
         assertNull(ready.undoExclusionId)
         assertNotNull(ready.excludeError)
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -304,6 +315,8 @@ class GmailIntakeViewModelTest {
         val ready = vm.uiState.value as GmailIntakeUiState.Ready
         assertNull(ready.undoExclusionId)
         assertEquals(listOf("evt_blocked"), ready.items.map { it.id })
+        server.takeRequest()
+        server.takeRequest()
         server.takeRequest()
         server.takeRequest()
         server.takeRequest()
@@ -341,7 +354,18 @@ class GmailIntakeViewModelTest {
         connectivity = FixedConnectivityMonitor(validated = true)
     )
 
+    private fun enqueueEiOff() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(404)
+                .setBody(
+                    """{"error":{"code":"NOT_FOUND","message":"off","requestId":"r"}}"""
+                )
+        )
+    }
+
     private fun enqueueIntake(vararg items: String) {
+        enqueueEiOff()
         val joined = items.joinToString(",")
         server.enqueue(
             MockResponse()

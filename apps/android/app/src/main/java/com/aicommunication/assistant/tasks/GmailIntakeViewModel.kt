@@ -45,38 +45,7 @@ class GmailIntakeViewModel(
         if ((_uiState.value as? GmailIntakeUiState.Ready)?.excluding == true) return
         viewModelScope.launch {
             _uiState.value = GmailIntakeUiState.Loading
-            when (val result = repository.listIntake()) {
-                is OwnerApiResult.Success ->
-                    _uiState.value =
-                        GmailIntakeUiState.Ready(
-                            items = result.value.items,
-                            nextCursor = result.value.nextCursor
-                        )
-                OwnerApiResult.Unauthorized -> {
-                    _uiState.value =
-                        GmailIntakeUiState.Error(string(R.string.error_session_unavailable))
-                    onSessionInvalidated()
-                }
-                OwnerApiResult.Connectivity ->
-                    _uiState.value =
-                        GmailIntakeUiState.Error(
-                            message = string(R.string.error_connectivity),
-                            connectivityIssue = true
-                        )
-                OwnerApiResult.NotConfigured ->
-                    _uiState.value =
-                        GmailIntakeUiState.Error(string(R.string.error_auth_config))
-                is OwnerApiResult.HttpError ->
-                    _uiState.value =
-                        GmailIntakeUiState.Error(
-                            result.message.ifBlank { string(R.string.gmail_intake_error_generic) }
-                        )
-                is OwnerApiResult.Unexpected ->
-                    _uiState.value =
-                        GmailIntakeUiState.Error(
-                            result.message.ifBlank { string(R.string.gmail_intake_error_generic) }
-                        )
-            }
+            applyListResult(loadReviewPage())
         }
     }
 
@@ -90,33 +59,37 @@ class GmailIntakeViewModel(
                     errorMessage = null,
                     connectivityIssue = false
                 )
-            when (val result = repository.listIntake()) {
-                is OwnerApiResult.Success ->
+            when (val result = loadReviewPage()) {
+                is ReviewPage.Ready ->
                     _uiState.value =
                         current.copy(
-                            items = result.value.items,
-                            nextCursor = result.value.nextCursor,
+                            items = result.items,
+                            nextCursor = result.nextCursor,
                             selectedId =
                             current.selectedId?.takeIf { id ->
-                                result.value.items.any { it.id == id }
+                                result.items.any { it.id == id }
                             },
                             refreshing = false,
                             errorMessage = null,
-                            connectivityIssue = false
+                            connectivityIssue = false,
+                            emailIntelligenceEnabled = result.emailIntelligenceEnabled,
+                            history = emptyList(),
+                            attachments = emptyList(),
+                            attachmentPreview = null
                         )
-                OwnerApiResult.Unauthorized -> onSessionInvalidated()
-                OwnerApiResult.Connectivity ->
+                ReviewPage.Unauthorized -> onSessionInvalidated()
+                ReviewPage.Connectivity ->
                     _uiState.value =
                         current.copy(
                             refreshing = false,
                             errorMessage = string(R.string.error_connectivity),
                             connectivityIssue = true
                         )
-                else ->
+                is ReviewPage.Failed ->
                     _uiState.value =
                         current.copy(
                             refreshing = false,
-                            errorMessage = string(R.string.gmail_intake_error_generic)
+                            errorMessage = result.message
                         )
             }
         }
@@ -128,28 +101,34 @@ class GmailIntakeViewModel(
         if (current.loadingMore || current.reviewing || current.excluding) return
         viewModelScope.launch {
             _uiState.value = current.copy(loadingMore = true, errorMessage = null)
-            when (val result = repository.listIntake(cursor = cursor)) {
-                is OwnerApiResult.Success ->
+            when (
+                val result =
+                    loadReviewPage(
+                        cursor = cursor,
+                        emailIntelligence = current.emailIntelligenceEnabled
+                    )
+            ) {
+                is ReviewPage.Ready ->
                     _uiState.value =
                         current.copy(
-                            items = current.items + result.value.items,
-                            nextCursor = result.value.nextCursor,
+                            items = current.items + result.items,
+                            nextCursor = result.nextCursor,
                             loadingMore = false,
                             errorMessage = null
                         )
-                OwnerApiResult.Unauthorized -> onSessionInvalidated()
-                OwnerApiResult.Connectivity ->
+                ReviewPage.Unauthorized -> onSessionInvalidated()
+                ReviewPage.Connectivity ->
                     _uiState.value =
                         current.copy(
                             loadingMore = false,
                             errorMessage = string(R.string.error_connectivity),
                             connectivityIssue = true
                         )
-                else ->
+                is ReviewPage.Failed ->
                     _uiState.value =
                         current.copy(
                             loadingMore = false,
-                            errorMessage = string(R.string.gmail_intake_error_generic)
+                            errorMessage = result.message
                         )
             }
         }
@@ -167,8 +146,51 @@ class GmailIntakeViewModel(
                 selectedId = id,
                 reviewError = null,
                 reviewConnectivityIssue = false,
-                canRetryReview = false
+                canRetryReview = false,
+                history = emptyList(),
+                attachments = emptyList(),
+                attachmentPreview = null
             )
+        if (current.emailIntelligenceEnabled) {
+            loadSelectedConversation(id)
+        }
+    }
+
+    fun keepSelected() = decideSelected("keep", laterUntil = null)
+
+    fun laterSelected() {
+        val laterUntil =
+            java.time.Instant.now().plusSeconds(24 * 60 * 60).toString()
+        decideSelected("later", laterUntil)
+    }
+
+    fun dismissSelected() = decideSelected("dismiss", laterUntil = null)
+
+    fun openAttachment(attachmentId: String) {
+        val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
+        val selectedId = current.selectedId ?: return
+        if (!current.emailIntelligenceEnabled) return
+        viewModelScope.launch {
+            when (
+                val result =
+                    repository.downloadEmailIntelligenceAttachment(selectedId, attachmentId)
+            ) {
+                is OwnerApiResult.Success -> {
+                    val preview =
+                        result.value.toString(Charsets.UTF_8).take(4000).ifBlank {
+                            string(R.string.gmail_ei_attachment_binary)
+                        }
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value = ready.copy(attachmentPreview = preview)
+                }
+                OwnerApiResult.Unauthorized -> onSessionInvalidated()
+                else -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value =
+                        ready.copy(errorMessage = string(R.string.gmail_ei_attachment_error))
+                }
+            }
+        }
     }
 
     /**
@@ -309,24 +331,25 @@ class GmailIntakeViewModel(
     }
 
     private suspend fun refreshAfterExclusion(exclusionId: String, fromAddress: String) {
-        when (val result = repository.listIntake()) {
-            is OwnerApiResult.Success -> {
+        when (val result = loadReviewPage()) {
+            is ReviewPage.Ready -> {
                 val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
                 _uiState.value =
                     current.copy(
-                        items = result.value.items,
-                        nextCursor = result.value.nextCursor,
+                        items = result.items,
+                        nextCursor = result.nextCursor,
                         selectedId =
                         current.selectedId?.takeIf { id ->
-                            result.value.items.any { it.id == id }
+                            result.items.any { it.id == id }
                         },
                         undoExclusionId = exclusionId,
                         excludeSuccessMessage = current.excludeSuccessMessage,
                         refreshing = false,
-                        errorMessage = null
+                        errorMessage = null,
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
                     )
             }
-            OwnerApiResult.Unauthorized -> onSessionInvalidated()
+            ReviewPage.Unauthorized -> onSessionInvalidated()
             else -> {
                 val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
                 _uiState.value =
@@ -339,23 +362,24 @@ class GmailIntakeViewModel(
     }
 
     private suspend fun refreshIntakeAfterUndo() {
-        when (val result = repository.listIntake()) {
-            is OwnerApiResult.Success -> {
+        when (val result = loadReviewPage()) {
+            is ReviewPage.Ready -> {
                 val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
                 _uiState.value =
                     current.copy(
-                        items = result.value.items,
-                        nextCursor = result.value.nextCursor,
+                        items = result.items,
+                        nextCursor = result.nextCursor,
                         selectedId =
                         current.selectedId?.takeIf { id ->
-                            result.value.items.any { it.id == id }
+                            result.items.any { it.id == id }
                         },
                         excluding = false,
                         refreshing = false,
-                        errorMessage = null
+                        errorMessage = null,
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
                     )
             }
-            OwnerApiResult.Unauthorized -> onSessionInvalidated()
+            ReviewPage.Unauthorized -> onSessionInvalidated()
             else -> {
                 val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
                 _uiState.value =
@@ -439,6 +463,124 @@ class GmailIntakeViewModel(
         else -> string(R.string.gmail_review_error_generic)
     }
 
+    private suspend fun loadReviewPage(
+        cursor: String? = null,
+        emailIntelligence: Boolean? = null
+    ): ReviewPage {
+        if (emailIntelligence != false) {
+            when (val ei = repository.listEmailIntelligenceReview(cursor = cursor)) {
+                is OwnerApiResult.Success ->
+                    return ReviewPage.Ready(
+                        items = ei.value.items,
+                        nextCursor = ei.value.nextCursor,
+                        emailIntelligenceEnabled = true
+                    )
+                OwnerApiResult.Unauthorized -> return ReviewPage.Unauthorized
+                OwnerApiResult.Connectivity -> {
+                    if (emailIntelligence == true) return ReviewPage.Connectivity
+                }
+                else -> {
+                    if (emailIntelligence == true) {
+                        return ReviewPage.Failed(string(R.string.gmail_intake_error_generic))
+                    }
+                }
+            }
+        }
+        return when (val result = repository.listIntake(cursor = cursor)) {
+            is OwnerApiResult.Success ->
+                ReviewPage.Ready(
+                    items = result.value.items,
+                    nextCursor = result.value.nextCursor,
+                    emailIntelligenceEnabled = false
+                )
+            OwnerApiResult.Unauthorized -> ReviewPage.Unauthorized
+            OwnerApiResult.Connectivity -> ReviewPage.Connectivity
+            OwnerApiResult.NotConfigured ->
+                ReviewPage.Failed(string(R.string.error_auth_config))
+            is OwnerApiResult.HttpError ->
+                ReviewPage.Failed(
+                    result.message.ifBlank { string(R.string.gmail_intake_error_generic) }
+                )
+            is OwnerApiResult.Unexpected ->
+                ReviewPage.Failed(
+                    result.message.ifBlank { string(R.string.gmail_intake_error_generic) }
+                )
+        }
+    }
+
+    private fun applyListResult(result: ReviewPage) {
+        when (result) {
+            is ReviewPage.Ready ->
+                _uiState.value =
+                    GmailIntakeUiState.Ready(
+                        items = result.items,
+                        nextCursor = result.nextCursor,
+                        emailIntelligenceEnabled = result.emailIntelligenceEnabled
+                    )
+            ReviewPage.Unauthorized -> {
+                _uiState.value =
+                    GmailIntakeUiState.Error(string(R.string.error_session_unavailable))
+                onSessionInvalidated()
+            }
+            ReviewPage.Connectivity ->
+                _uiState.value =
+                    GmailIntakeUiState.Error(
+                        message = string(R.string.error_connectivity),
+                        connectivityIssue = true
+                    )
+            is ReviewPage.Failed ->
+                _uiState.value = GmailIntakeUiState.Error(result.message)
+        }
+    }
+
+    private fun loadSelectedConversation(id: String) {
+        viewModelScope.launch {
+            val history = repository.listEmailIntelligenceHistory(id)
+            val attachments = repository.listEmailIntelligenceAttachments(id)
+            val current = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+            if (current.selectedId != id) return@launch
+            _uiState.value =
+                current.copy(
+                    history =
+                    (history as? OwnerApiResult.Success)?.value?.messages ?: emptyList(),
+                    attachments =
+                    (attachments as? OwnerApiResult.Success)?.value?.items ?: emptyList()
+                )
+        }
+    }
+
+    private fun decideSelected(decision: String, laterUntil: String?) {
+        val current = _uiState.value as? GmailIntakeUiState.Ready ?: return
+        val selectedId = current.selectedId ?: return
+        if (!current.canDecide) return
+        _uiState.value = current.copy(deciding = true, errorMessage = null)
+        viewModelScope.launch {
+            when (
+                val result =
+                    repository.recordEmailIntelligenceDecision(selectedId, decision, laterUntil)
+            ) {
+                is OwnerApiResult.Success -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value = ready.copy(deciding = false)
+                    refresh()
+                }
+                OwnerApiResult.Unauthorized -> {
+                    onSessionInvalidated()
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value = ready.copy(deciding = false)
+                }
+                else -> {
+                    val ready = _uiState.value as? GmailIntakeUiState.Ready ?: return@launch
+                    _uiState.value =
+                        ready.copy(
+                            deciding = false,
+                            errorMessage = string(R.string.gmail_ei_decision_error)
+                        )
+                }
+            }
+        }
+    }
+
     private fun string(@StringRes id: Int): String = getApplication<Application>().getString(id)
 
     class Factory(
@@ -464,3 +606,17 @@ internal data class GmailReviewAttempt(
     val communicationEventId: String,
     val idempotencyKey: String
 )
+
+private sealed class ReviewPage {
+    data class Ready(
+        val items: List<GmailIntakeItemWire>,
+        val nextCursor: String?,
+        val emailIntelligenceEnabled: Boolean
+    ) : ReviewPage()
+
+    data object Unauthorized : ReviewPage()
+
+    data object Connectivity : ReviewPage()
+
+    data class Failed(val message: String) : ReviewPage()
+}
