@@ -18,6 +18,16 @@ import { listActiveRecipients } from '../repositories/recipient-repository.js';
 import { listGmailExcludedSenderAddresses } from '../repositories/gmail-sender-exclusion-repository.js';
 
 /**
+ * Recognition audit ids must stay unique across every history page in a run.
+ * `communicationEventId` is stable across retries, so a replayed page keeps the
+ * same id and `skipDuplicates` remains idempotent.
+ */
+export function attentionRecognizedAuditId(communicationEventId: string): string {
+  const id = `aei_${communicationEventId}`;
+  return id.length <= 64 ? id : `aei_${communicationEventId.slice(-60)}`;
+}
+
+/**
  * Page-level Email Intelligence recognition for a Gmail history commit.
  *
  * Prefetches contacts, exclusions, prior attention, and Owner corrections once,
@@ -93,7 +103,6 @@ export async function persistGmailHistoryPageEmailAttention(
     recordedAt: string;
   }> = [];
 
-  let recognitionIndex = 0;
   for (const event of eligibleEvents) {
     const recognition = recognizeProfessionalEmail({
       fromAddress: event.fromAddress,
@@ -103,7 +112,6 @@ export async function persistGmailHistoryPageEmailAttention(
       contacts,
       excludedSenders,
     });
-    recognitionIndex += 1;
     const priorAttention = attentionByEventId.get(event.id) ?? null;
     if (priorAttention) {
       await refreshEmailAttentionRecognition(tx, {
@@ -129,7 +137,7 @@ export async function persistGmailHistoryPageEmailAttention(
       recognizedAt: input.syncedAt,
     });
     createdAudits.push({
-      id: `aei_${input.ingestRunId}_${recognitionIndex}`.slice(0, 64),
+      id: attentionRecognizedAuditId(event.id),
       organizationId: input.organizationId,
       actorKind: 'system',
       systemId: 'email_intelligence',

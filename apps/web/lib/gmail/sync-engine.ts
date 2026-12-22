@@ -31,6 +31,7 @@ import {
   listMessages as defaultListMessages,
   type GmailApiClient,
   type GmailHistoryListResponse,
+  type GmailHistoryRecord,
 } from './gmail-api-client';
 import { getGmailAccessToken, type GmailAccessTokenProvider } from './access-token';
 import { normalizeGmailMessage } from './normalize';
@@ -269,6 +270,70 @@ export function resolveHistoryIdAfter(
     return maxId.toString();
   }
   return String(page.historyId ?? fallback);
+}
+
+/**
+ * Select a prefix of complete history records that fits in the remaining message
+ * budget. Gmail history.list pages are not all-or-nothing: advancing to the last
+ * completed record id lets the next poll continue without skipping messages.
+ *
+ * A single record larger than `maxMessagesPerRun` is still selected when the run
+ * has examined nothing yet, so a bulk label/archive event cannot livelock at
+ * examined=0. Later records on that page wait for a subsequent run.
+ */
+export function selectHistoryRecordsWithinBudget(input: {
+  history: readonly GmailHistoryRecord[] | undefined;
+  additionalLabelIds?: readonly string[];
+  fetchedMessageIds: ReadonlySet<string>;
+  remainingBudget: number;
+  examined: number;
+  maxMessagesPerRun?: number;
+}): {
+  records: GmailHistoryRecord[];
+  messageIds: string[];
+  processedEntirePage: boolean;
+} {
+  const additionalLabelIds = input.additionalLabelIds ?? [];
+  const maxMessagesPerRun = input.maxMessagesPerRun ?? MAX_MESSAGES_PER_RUN;
+  const pageRecords = input.history ?? [];
+  const records: GmailHistoryRecord[] = [];
+  const messageIds: string[] = [];
+  const seen = new Set(input.fetchedMessageIds);
+
+  for (let index = 0; index < pageRecords.length; index += 1) {
+    const record = pageRecords[index]!;
+    const recordMessageIds = extractMessageIdsFromHistory([record], additionalLabelIds).filter(
+      (messageId) => !seen.has(messageId),
+    );
+    const nextCount = messageIds.length + recordMessageIds.length;
+    if (nextCount > input.remainingBudget) {
+      if (
+        records.length === 0 &&
+        input.examined === 0 &&
+        recordMessageIds.length > maxMessagesPerRun
+      ) {
+        records.push(record);
+        for (const messageId of recordMessageIds) {
+          seen.add(messageId);
+          messageIds.push(messageId);
+        }
+        return {
+          records,
+          messageIds,
+          processedEntirePage: index === pageRecords.length - 1,
+        };
+      }
+      return { records, messageIds, processedEntirePage: false };
+    }
+
+    records.push(record);
+    for (const messageId of recordMessageIds) {
+      seen.add(messageId);
+      messageIds.push(messageId);
+    }
+  }
+
+  return { records, messageIds, processedEntirePage: true };
 }
 
 function needsInitialCursor(account: CommunicationAccount): boolean {
@@ -1175,18 +1240,22 @@ async function runIncrementalHistory(
       pageToken,
     });
 
-    const messageIds = extractMessageIdsFromHistory(
-      historyPage.history,
-      resolveGmailPersistPolicy().additionalLabelIds,
-    ).filter((messageId) => !fetchedMessageIds.has(messageId));
-    // All-or-nothing per page: do not advance past unfetched messages on this page.
-    if (messageIds.length > remainingMessages) {
+    const persistPolicy = resolveGmailPersistPolicy();
+    const selection = selectHistoryRecordsWithinBudget({
+      history: historyPage.history,
+      additionalLabelIds: persistPolicy.additionalLabelIds,
+      fetchedMessageIds,
+      remainingBudget: remainingMessages,
+      examined: messagesExamined,
+    });
+    // Do not skip unprocessed records: stop before a record that does not fit.
+    if (selection.records.length === 0 && !selection.processedEntirePage) {
       stoppedEarly = true;
       break;
     }
 
     const fixtures: ParsedGmailMessageFixture[] = [];
-    for (const messageId of messageIds) {
+    for (const messageId of selection.messageIds) {
       try {
         progress.stage = 'get_message';
         const raw = await gmailClient.getMessage({ accessToken, messageId });
@@ -1223,30 +1292,52 @@ async function runIncrementalHistory(
       }
     }
 
+    const pageFullyProcessed = selection.processedEntirePage;
     const hasMorePages = Boolean(historyPage.nextPageToken);
-    const historyIdAfter = resolveHistoryIdAfter(historyPage, hasMorePages, currentHistoryId);
+    const historyIdAfter = pageFullyProcessed
+      ? resolveHistoryIdAfter(historyPage, hasMorePages, currentHistoryId)
+      : resolveHistoryIdAfter({ history: selection.records }, true, currentHistoryId);
 
-    progress.stage = 'persist_history_page';
-    const persisted = await runtime.persistGmailHistoryPageTransaction({
-      db: ctx.db,
-      organizationId: ctx.organizationId,
-      accountId: account.id,
-      historyIdBefore: currentHistoryId,
-      historyIdAfter,
-      ingestRunId: runId,
-      syncedAt: ctx.now,
-      messages: fixtures,
-      persistPolicy: resolveGmailPersistPolicy(),
-      recordEmailAttention: isEmailIntelligenceEnabled(),
-    });
+    const recordEmailAttention = isEmailIntelligenceEnabled();
+    const persistBatches: ParsedGmailMessageFixture[][] = [];
+    if (fixtures.length === 0) {
+      persistBatches.push([]);
+    } else {
+      for (let offset = 0; offset < fixtures.length; offset += MAX_MESSAGES_PER_RUN) {
+        persistBatches.push(fixtures.slice(offset, offset + MAX_MESSAGES_PER_RUN));
+      }
+    }
 
-    eventsCreated += persisted.eventsCreated;
-    eventsUpdated += persisted.eventsUpdated;
-    messagesSkipped += persisted.messagesSkipped;
-    latestAccount = persisted.account;
+    for (let batchIndex = 0; batchIndex < persistBatches.length; batchIndex += 1) {
+      const isLastBatch = batchIndex === persistBatches.length - 1;
+      progress.stage = 'persist_history_page';
+      const persisted = await runtime.persistGmailHistoryPageTransaction({
+        db: ctx.db,
+        organizationId: ctx.organizationId,
+        accountId: account.id,
+        historyIdBefore: currentHistoryId,
+        // Keep the cursor in place until every batch of an oversized record commits.
+        historyIdAfter: isLastBatch ? historyIdAfter : currentHistoryId,
+        ingestRunId: runId,
+        syncedAt: ctx.now,
+        messages: persistBatches[batchIndex]!,
+        persistPolicy,
+        recordEmailAttention,
+      });
+
+      eventsCreated += persisted.eventsCreated;
+      eventsUpdated += persisted.eventsUpdated;
+      messagesSkipped += persisted.messagesSkipped;
+      latestAccount = persisted.account;
+    }
+
     currentHistoryId = historyIdAfter;
     pagesProcessed += 1;
 
+    if (!pageFullyProcessed) {
+      stoppedEarly = true;
+      break;
+    }
     if (!hasMorePages) {
       stoppedEarly = false;
       break;

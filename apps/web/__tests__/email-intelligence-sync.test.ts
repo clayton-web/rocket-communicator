@@ -270,4 +270,72 @@ describe('Email Intelligence sync foundation', () => {
     expect(result.run.eventsCreated).toBe(0);
     expect(getMessage).not.toHaveBeenCalled();
   });
+
+  it('writes one recognition audit per created attention row across history pages', async () => {
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    const pageOneIds = ['msg_audit_p1_a', 'msg_audit_p1_b', 'msg_audit_p1_c'];
+    const pageTwoIds = ['msg_audit_p2_a', 'msg_audit_p2_b', 'msg_audit_p2_c', 'msg_audit_p2_d'];
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async ({ pageToken }) => {
+        if (!pageToken) {
+          return {
+            historyId: '2299',
+            nextPageToken: 'audit_page_2',
+            history: [
+              {
+                id: '2050',
+                messagesAdded: pageOneIds.map((id) => ({ message: { id } })),
+              },
+            ],
+          };
+        }
+        return {
+          historyId: '2300',
+          history: [
+            {
+              id: '2250',
+              messagesAdded: pageTwoIds.map((id) => ({ message: { id } })),
+            },
+          ],
+        };
+      }),
+      getMessage: vi.fn(async ({ messageId }) => gmailMessage(messageId, ['INBOX'])),
+    };
+
+    const result = await runOwnerGmailSync(ctx('req_ei_audit_pages'), {
+      gmailClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+
+    expect(result.run.outcome).toBe('succeeded');
+    expect(result.run.eventsCreated).toBe(pageOneIds.length + pageTwoIds.length);
+
+    const events = await db.prisma.communicationEvent.findMany({
+      where: {
+        organizationId: org,
+        providerMessageId: { in: [...pageOneIds, ...pageTwoIds] },
+      },
+      select: { id: true },
+    });
+    const eventIds = events.map((event) => event.id);
+    const attentionCount = await db.prisma.emailAttention.count({
+      where: { organizationId: org, communicationEventId: { in: eventIds } },
+    });
+    const audits = await db.prisma.auditEvent.findMany({
+      where: {
+        organizationId: org,
+        action: 'email_intelligence.attention_recognized',
+        communicationEventId: { in: eventIds },
+      },
+      select: { id: true, communicationEventId: true },
+    });
+    expect(eventIds).toHaveLength(pageOneIds.length + pageTwoIds.length);
+    expect(attentionCount).toBe(eventIds.length);
+    expect(audits).toHaveLength(attentionCount);
+    expect(new Set(audits.map((audit) => audit.id)).size).toBe(audits.length);
+    expect(new Set(audits.map((audit) => audit.communicationEventId)).size).toBe(audits.length);
+  });
 });

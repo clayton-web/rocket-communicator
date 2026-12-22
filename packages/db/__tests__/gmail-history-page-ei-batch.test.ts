@@ -342,4 +342,50 @@ describe('Gmail history-page Email Intelligence batch persistence', () => {
     expect(after?.purgedAt).not.toBeNull();
     expect(after?.content).toBe('');
   });
+
+  it('writes unique recognition audit ids for later pages in the same ingest run', async () => {
+    const firstPage = [inboxMessage(1, 'auditpage1'), inboxMessage(2, 'auditpage1')];
+    const secondPage = [inboxMessage(1, 'auditpage2'), inboxMessage(2, 'auditpage2')];
+
+    await persistGmailHistoryPageTransaction({
+      db: db.prisma,
+      organizationId: org,
+      accountId,
+      historyIdBefore: 'hist_6',
+      historyIdAfter: 'hist_7',
+      ingestRunId: 'run_ei_multipage',
+      syncedAt: now,
+      messages: firstPage,
+      recordEmailAttention: true,
+    });
+    await persistGmailHistoryPageTransaction({
+      db: db.prisma,
+      organizationId: org,
+      accountId,
+      historyIdBefore: 'hist_7',
+      historyIdAfter: 'hist_8',
+      ingestRunId: 'run_ei_multipage',
+      syncedAt: now,
+      messages: secondPage,
+      recordEmailAttention: true,
+    });
+
+    const audits = await db.prisma.auditEvent.findMany({
+      where: { organizationId: org, action: 'email_intelligence.attention_recognized' },
+      select: { id: true, communicationEventId: true, gmailSyncRunId: true },
+    });
+    const multipageAudits = audits.filter((audit) => audit.gmailSyncRunId === 'run_ei_multipage');
+    expect(multipageAudits).toHaveLength(4);
+    expect(new Set(multipageAudits.map((audit) => audit.id)).size).toBe(4);
+    expect(
+      await db.prisma.emailAttention.count({
+        where: {
+          organizationId: org,
+          communicationEventId: {
+            in: [...firstPage, ...secondPage].map((message) => message.eventId),
+          },
+        },
+      }),
+    ).toBe(4);
+  });
 });

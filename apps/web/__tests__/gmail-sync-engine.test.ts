@@ -23,6 +23,7 @@ import {
 } from '@/lib/gmail/token-encryption';
 import {
   MAX_HISTORY_PAGES_PER_RUN,
+  MAX_MESSAGES_PER_RUN,
   runGmailAccountSync,
   runOwnerGmailSync,
 } from '@/lib/gmail/sync-engine';
@@ -701,6 +702,136 @@ describe('A5.4 Gmail sync engine', () => {
     expect(result.run.historyIdAfter).toBe('6050');
     const account = await getCommunicationAccountByOrganization(db.prisma, org);
     expect(account?.historyId).toBe('6050');
+  });
+
+  it('advances a history page with more than 50 messages across records without duplicates', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '7000', historyState: 'valid' },
+    });
+
+    const records = [
+      {
+        id: '7050',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_a_${index}` },
+        })),
+      },
+      {
+        id: '7060',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_b_${index}` },
+        })),
+      },
+      {
+        id: '7070',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_c_${index}` },
+        })),
+      },
+    ];
+    const allMessageIds = records.flatMap((record) =>
+      record.messagesAdded.map((added) => added.message.id),
+    );
+
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async ({ startHistoryId }) => ({
+        historyId: '7100',
+        history: records.filter((record) => BigInt(record.id) > BigInt(startHistoryId)),
+      })),
+      getMessage: vi.fn(async ({ messageId }) => inboxMessage(messageId)),
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_history_prefix_1'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(first.run.outcome).toBe('partial');
+    expect(first.run.messagesExamined).toBe(40);
+    expect(first.run.eventsCreated).toBe(40);
+    expect(first.run.historyIdAfter).toBe('7060');
+    expect((await getCommunicationAccountByOrganization(db.prisma, org))?.historyId).toBe('7060');
+
+    const second = await runOwnerGmailSync(ctx('req_history_prefix_2'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.messagesExamined).toBe(20);
+    expect(second.run.eventsCreated).toBe(20);
+    expect(second.run.historyIdAfter).toBe('7100');
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: allMessageIds } },
+      }),
+    ).toBe(60);
+    for (const messageId of allMessageIds) {
+      expect(
+        await getCommunicationEventByProviderMessageId(db.prisma, org, messageId),
+      ).not.toBeNull();
+    }
+  });
+
+  it('does not livelock when a single history record contains more than 50 messages', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8000', historyState: 'valid' },
+    });
+
+    const messageIds = Array.from(
+      { length: MAX_MESSAGES_PER_RUN + 1 },
+      (_, index) => `msg_bulk_${index}`,
+    );
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async ({ startHistoryId }) => ({
+        historyId: '8100',
+        history:
+          BigInt(startHistoryId) >= 8050n
+            ? []
+            : [
+                {
+                  id: '8050',
+                  messagesAdded: messageIds.map((id) => ({ message: { id } })),
+                },
+              ],
+      })),
+      getMessage: vi.fn(async ({ messageId }) => inboxMessage(messageId)),
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_history_bulk_1'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(first.run.messagesExamined).toBe(MAX_MESSAGES_PER_RUN + 1);
+    expect(first.run.eventsCreated).toBe(MAX_MESSAGES_PER_RUN + 1);
+    expect(first.run.outcome).toBe('succeeded');
+    expect(first.run.historyIdAfter).toBe('8100');
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: messageIds } },
+      }),
+    ).toBe(MAX_MESSAGES_PER_RUN + 1);
+
+    const second = await runOwnerGmailSync(ctx('req_history_bulk_2'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.eventsCreated).toBe(0);
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: messageIds } },
+      }),
+    ).toBe(MAX_MESSAGES_PER_RUN + 1);
   });
 
   it('replays the same message without creating a duplicate event', async () => {
