@@ -509,9 +509,25 @@ describe('Gmail Inbox gap recovery', () => {
     });
     expect(first.run.outcome).toBe('partial');
     expect(firstClient.listHistory).toHaveBeenCalled();
+    expect(first.run.historyIdAfter).toBe('2000');
     const mid = await getCommunicationAccountByOrganization(db.prisma, org);
     expect(mid?.status).toBe('resync_required');
+    expect(mid?.historyId).toBe('2000');
     expect(mid?.lastErrorAt).toBe('2026-12-22T12:00:00.000Z');
+    await expect(
+      db.prisma.auditEvent.count({
+        where: { organizationId: org, action: 'gmail_gap_recovery_cursor', note: '7000' },
+      }),
+    ).resolves.toBe(1);
+    await expect(
+      db.prisma.auditEvent.count({
+        where: {
+          organizationId: org,
+          action: 'gmail_gap_recovery_skip',
+          note: { in: ['skip_expired_a', 'skip_expired_b'] },
+        },
+      }),
+    ).resolves.toBe(2);
 
     const secondClient = clientFor('7500');
     const second = await runOwnerGmailSync(ctx('req_expired_2', '2026-12-22T12:05:00.000Z'), {
@@ -548,5 +564,225 @@ describe('Gmail Inbox gap recovery', () => {
     expect(later.run.outcome).toBe('succeeded');
     expect(later.run.historyIdAfter).toBe('8100');
     expect(laterEpisode.getProfile).toHaveBeenCalled();
+  });
+
+  it('resumes the expired-cursor episode after needs_reauth and reconnect', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '2000',
+        historyState: 'valid',
+        status: 'connected',
+        lastSuccessAt: new Date('2026-12-01T21:50:00.000Z'),
+        lastErrorAt: null,
+        lastErrorCode: null,
+      },
+    });
+    const mailIds = Array.from({ length: MAX_MESSAGES_PER_RUN + 1 }, (_, index) => `re_${index}`);
+    const messageIds = ['skip_reauth', ...mailIds];
+    const clientFor = (historyId: string) => {
+      const client = recoveryClient({ historyId, messageIds });
+      client.listHistory = vi.fn(async () => {
+        throw new GmailSyncError('invalid_history');
+      });
+      client.getMessage = vi.fn(async ({ messageId }) => {
+        if (messageId === 'skip_reauth') {
+          return {
+            ...inboxMessage(messageId),
+            payload: {
+              ...inboxMessage(messageId).payload,
+              headers: [
+                ...inboxMessage(messageId).payload.headers,
+                { name: 'X-Rocket-Generated', value: 'owner-event-notification' },
+              ],
+            },
+          };
+        }
+        return inboxMessage(messageId);
+      });
+      return client;
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_reauth_1', '2026-12-22T12:00:00.000Z'), {
+      gmailClient: clientFor('7000'),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(first.run.outcome).toBe('partial');
+
+    const interrupted = clientFor('7500');
+    interrupted.getMessage = vi.fn(async () => {
+      throw new GmailSyncError('needs_reauth');
+    });
+    const failed = await runOwnerGmailSync(ctx('req_reauth_2', '2026-12-22T12:05:00.000Z'), {
+      gmailClient: interrupted,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(failed.run.outcome).toBe('needs_reauth');
+
+    await persistGmailConnectionTransaction({
+      db: db.prisma,
+      organizationId: org,
+      accountId,
+      emailAddress: 'owner@example.com',
+      externalAccountId: 'google-sub-gap',
+      connectedAt: '2026-12-22T12:10:00.000Z',
+      credential: {
+        id: credentialId,
+        encryptedRefreshToken: encryptToken(
+          'rt_gap_recovery',
+          CIPHERTEXT_PURPOSE.GMAIL_REFRESH_TOKEN,
+          material,
+        ),
+        grantedScopes: GMAIL_READONLY_SCOPE,
+        encryptionKeyVersion: '1',
+      },
+      audit: {
+        id: `audit_reconnect_${Date.now()}`,
+        organizationId: org,
+        actorKind: 'owner',
+        ownerId: owner.ownerId,
+        action: 'gmail_connected',
+        outcome: 'succeeded',
+        recordedAt: '2026-12-22T12:10:00.000Z',
+      },
+    });
+
+    const resumedClient = clientFor('7600');
+    const resumed = await runOwnerGmailSync(ctx('req_reauth_3', '2026-12-22T12:15:00.000Z'), {
+      gmailClient: resumedClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(resumed.run.outcome).toBe('succeeded');
+    expect(resumed.run.historyIdAfter).toBe('7000');
+    expect(resumedClient.getProfile).not.toHaveBeenCalled();
+    expect(resumedClient.getMessage).not.toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      messageId: 'skip_reauth',
+    });
+  });
+
+  it('uses history.list from the recovered cursor on the next owner and cron sync', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '2000',
+        historyState: 'valid',
+        status: 'connected',
+        lastSuccessAt: new Date('2026-12-01T21:50:00.000Z'),
+        lastErrorAt: null,
+        lastErrorCode: null,
+      },
+    });
+    const mailIds = Array.from({ length: MAX_MESSAGES_PER_RUN + 1 }, (_, index) => `inc_${index}`);
+    const recoverClient = (historyId: string) => {
+      const client = recoveryClient({ historyId, messageIds: mailIds });
+      client.listHistory = vi.fn(async () => {
+        throw new GmailSyncError('invalid_history');
+      });
+      return client;
+    };
+    await runOwnerGmailSync(ctx('req_inc_1', '2026-12-22T12:00:00.000Z'), {
+      gmailClient: recoverClient('7000'),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    const finished = await runOwnerGmailSync(ctx('req_inc_2', '2026-12-22T12:05:00.000Z'), {
+      gmailClient: recoverClient('7500'),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(finished.run.historyIdAfter).toBe('7000');
+
+    const ownerIncremental: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async () => ({ historyId: '7100', history: [] })),
+      listMessages: vi.fn(),
+      getMessage: vi.fn(),
+    };
+    const ownerNext = await runOwnerGmailSync(ctx('req_inc_owner', '2026-12-22T12:10:00.000Z'), {
+      gmailClient: ownerIncremental,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(ownerNext.run.outcome).toBe('succeeded');
+    expect(ownerIncremental.listHistory).toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      startHistoryId: '7000',
+      pageToken: undefined,
+    });
+    expect(ownerIncremental.listMessages).not.toHaveBeenCalled();
+
+    const cronIncremental: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async () => ({ historyId: '7200', history: [] })),
+      listMessages: vi.fn(),
+      getMessage: vi.fn(),
+    };
+    const cronNext = await runGmailAccountSync(
+      {
+        db: db.prisma,
+        organizationId: org,
+        accountId,
+        trigger: 'cron',
+        actor: { kind: 'system', systemId: 'gmail_poll' },
+        now: '2026-12-22T12:15:00.000Z',
+        requestId: 'req_inc_cron',
+        allowInitial: false,
+      },
+      {
+        gmailClient: cronIncremental,
+        getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+      },
+    );
+    expect(cronNext.status).toBe('completed');
+    if (cronNext.status !== 'completed') {
+      return;
+    }
+    expect(cronNext.run.outcome).toBe('succeeded');
+    expect(cronIncremental.listHistory).toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      startHistoryId: '7100',
+      pageToken: undefined,
+    });
+    expect(cronIncremental.listMessages).not.toHaveBeenCalled();
+  });
+
+  it('does not reuse an earlier episode checkpoint when lastSuccessAt is null', async () => {
+    await db.prisma.auditEvent.create({
+      data: {
+        id: 'audit_old_cursor',
+        organizationId: org,
+        actorKind: 'system',
+        systemId: 'gmail_poll',
+        communicationAccountId: accountId,
+        action: 'gmail_gap_recovery_cursor',
+        outcome: 'succeeded',
+        note: '1111',
+        recordedAt: new Date('2026-12-20T00:00:00.000Z'),
+      },
+    });
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '2000',
+        historyState: 'valid',
+        status: 'connected',
+        lastSuccessAt: null,
+        lastErrorAt: null,
+        lastErrorCode: null,
+      },
+    });
+    const client = recoveryClient({ historyId: '8200', messageIds: ['msg_null_success'] });
+    client.listHistory = vi.fn(async () => {
+      throw new GmailSyncError('invalid_history');
+    });
+    const result = await runOwnerGmailSync(ctx('req_null_success', '2026-12-22T12:00:00.000Z'), {
+      gmailClient: client,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(result.run.outcome).toBe('succeeded');
+    expect(result.run.historyIdAfter).toBe('8200');
+    expect(client.getProfile).toHaveBeenCalled();
   });
 });

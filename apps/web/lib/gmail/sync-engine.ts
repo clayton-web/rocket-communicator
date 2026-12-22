@@ -473,6 +473,7 @@ export async function runGmailAccountSync(
           accessToken,
           account,
           runId,
+          true,
         );
       } else {
         try {
@@ -521,6 +522,7 @@ export async function runGmailAccountSync(
             accessToken,
             marked,
             runId,
+            false,
           );
         }
       }
@@ -859,10 +861,15 @@ async function runHistoryCursorReseed(
 async function loadGapRecoveryCheckpoint(
   ctx: GmailAccountSyncContext,
   account: CommunicationAccount,
+  continuing: boolean,
 ): Promise<{ capturedHistoryId: string | null; skippedIds: Set<string> }> {
   // Anchor on the last completed sync, not lastErrorAt. Marking resync_required writes
   // lastErrorAt at the same instant as the first recovery audits, and needs_reauth or
   // reconnect can move lastErrorAt/connectedAt without ending the recovery episode.
+  // When lastSuccessAt is null, only a continued unfinished recovery may reuse rows.
+  if (!account.lastSuccessAt && !continuing) {
+    return { capturedHistoryId: null, skippedIds: new Set() };
+  }
   const since = account.lastSuccessAt ? new Date(account.lastSuccessAt) : null;
   const rows = await ctx.db.auditEvent.findMany({
     where: {
@@ -927,9 +934,10 @@ async function runInboxGapRecovery(
   accessToken: string,
   account: CommunicationAccount,
   runId: string,
+  continuing: boolean,
 ): Promise<OwnerGmailSyncResult> {
   const listMessages = gmailClient.listMessages ?? defaultListMessages;
-  const checkpoint = await loadGapRecoveryCheckpoint(ctx, account);
+  const checkpoint = await loadGapRecoveryCheckpoint(ctx, account, continuing);
   let capturedHistoryId = checkpoint.capturedHistoryId;
   if (!capturedHistoryId) {
     const profile = await gmailClient.getProfile(accessToken);
