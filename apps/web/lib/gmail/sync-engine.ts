@@ -37,6 +37,7 @@ import { normalizeGmailMessage } from './normalize';
 import { mapConnectionToDto, type GmailConnectionDto } from './connection-dto';
 import { CIPHERTEXT_PURPOSE, decryptToken } from './token-encryption';
 import { classifyGmailPersistenceFailure, isGmailSyncError, GmailSyncError } from './sync-errors';
+import { logGmailSyncFailure, type GmailSyncFailureStage } from './sync-diagnostics';
 import type { OwnerGmailContext } from './service';
 
 /**
@@ -365,6 +366,7 @@ export async function runGmailAccountSync(
 
   let completed: OwnerGmailSyncResult | undefined;
   let runCreated = false;
+  const progress: SyncProgress = { stage: 'create_run' };
 
   try {
     const run = await runtime.createGmailSyncRun(ctx.db, {
@@ -395,6 +397,7 @@ export async function runGmailAccountSync(
 
     let accessToken: string | undefined;
     try {
+      progress.stage = 'load_credential';
       const credential = await runtime.getGmailOAuthCredentialByAccountId(
         ctx.db,
         orgId,
@@ -407,6 +410,7 @@ export async function runGmailAccountSync(
         credential.encryptedRefreshToken,
         CIPHERTEXT_PURPOSE.GMAIL_REFRESH_TOKEN,
       );
+      progress.stage = 'refresh_token';
       accessToken = await tokenProvider({ refreshToken });
     } catch (error) {
       const syncError = toSyncError(error);
@@ -462,9 +466,18 @@ export async function runGmailAccountSync(
           accessToken,
           account,
           runId,
+          progress,
         );
       } else if (isInitial) {
-        completed = await runInitialCursor(ctx, runtime, gmailClient, accessToken, account, runId);
+        completed = await runInitialCursor(
+          ctx,
+          runtime,
+          gmailClient,
+          accessToken,
+          account,
+          runId,
+          progress,
+        );
       } else if (needsGapRecovery(account)) {
         completed = await runInboxGapRecovery(
           ctx,
@@ -474,6 +487,7 @@ export async function runGmailAccountSync(
           account,
           runId,
           true,
+          progress,
         );
       } else {
         try {
@@ -484,6 +498,7 @@ export async function runGmailAccountSync(
             accessToken,
             account,
             runId,
+            progress,
           );
         } catch (error) {
           const syncError = toSyncError(error);
@@ -523,6 +538,7 @@ export async function runGmailAccountSync(
             marked,
             runId,
             false,
+            progress,
           );
         }
       }
@@ -534,6 +550,13 @@ export async function runGmailAccountSync(
 
     logDatabaseRuntimeFailure(error, { requestId: ctx.requestId });
     const syncError = toSyncError(error);
+    logGmailSyncFailure(error, {
+      requestId: ctx.requestId,
+      trigger: ctx.trigger,
+      stage: progress.stage,
+      syncErrorCode: syncError.code,
+      retryable: syncError.retryable,
+    });
     if (syncError.code === 'needs_reauth' && runCreated) {
       const marked = await persistChannelUnavailable(ctx, runtime, {
         account,
@@ -679,6 +702,7 @@ export async function runOwnerGmailSync(
 }
 
 type DbRuntime = Awaited<ReturnType<typeof loadDbRuntime>>;
+type SyncProgress = { stage: GmailSyncFailureStage };
 
 async function finishEarly(
   ctx: GmailAccountSyncContext,
@@ -747,10 +771,13 @@ async function runInitialCursor(
   accessToken: string,
   account: CommunicationAccount,
   runId: string,
+  progress: SyncProgress,
 ): Promise<OwnerGmailSyncResult> {
+  progress.stage = 'list_history';
   const profile = await gmailClient.getProfile(accessToken);
   const historyIdAfter = String(profile.historyId);
 
+  progress.stage = 'persist_history_page';
   const page = await runtime.persistGmailHistoryPageTransaction({
     db: ctx.db,
     organizationId: ctx.organizationId,
@@ -762,6 +789,7 @@ async function runInitialCursor(
     messages: [],
   });
 
+  progress.stage = 'finish_run';
   const run = await runtime.finishGmailSyncRun(ctx.db, {
     organizationId: ctx.organizationId,
     runId,
@@ -805,10 +833,13 @@ async function runHistoryCursorReseed(
   accessToken: string,
   account: CommunicationAccount,
   runId: string,
+  progress: SyncProgress,
 ): Promise<OwnerGmailSyncResult> {
+  progress.stage = 'list_history';
   const profile = await gmailClient.getProfile(accessToken);
   const historyIdAfter = String(profile.historyId);
 
+  progress.stage = 'persist_history_page';
   const page = await runtime.persistGmailHistoryPageTransaction({
     db: ctx.db,
     organizationId: ctx.organizationId,
@@ -935,7 +966,9 @@ async function runInboxGapRecovery(
   account: CommunicationAccount,
   runId: string,
   continuing: boolean,
+  progress: SyncProgress,
 ): Promise<OwnerGmailSyncResult> {
+  progress.stage = 'gap_recovery';
   const listMessages = gmailClient.listMessages ?? defaultListMessages;
   const checkpoint = await loadGapRecoveryCheckpoint(ctx, account, continuing);
   let capturedHistoryId = checkpoint.capturedHistoryId;
@@ -1060,6 +1093,7 @@ async function runInboxGapRecovery(
   const moreMissing = missingIndex < listedIds.length || listingIncomplete;
   const incomplete = moreMissing;
   const historyIdBefore = account.historyId;
+  progress.stage = 'persist_history_page';
   const persisted = await runtime.persistGmailHistoryPageTransaction({
     db: ctx.db,
     organizationId: ctx.organizationId,
@@ -1113,6 +1147,7 @@ async function runIncrementalHistory(
   accessToken: string,
   account: CommunicationAccount,
   runId: string,
+  progress: SyncProgress,
 ): Promise<OwnerGmailSyncResult> {
   const startHistoryId = String(account.historyId);
   let currentHistoryId = startHistoryId;
@@ -1133,6 +1168,7 @@ async function runIncrementalHistory(
       break;
     }
 
+    progress.stage = 'list_history';
     const historyPage = await gmailClient.listHistory({
       accessToken,
       startHistoryId,
@@ -1152,6 +1188,7 @@ async function runIncrementalHistory(
     const fixtures: ParsedGmailMessageFixture[] = [];
     for (const messageId of messageIds) {
       try {
+        progress.stage = 'get_message';
         const raw = await gmailClient.getMessage({ accessToken, messageId });
         fetchedMessageIds.add(messageId);
         messagesExamined += 1;
@@ -1189,6 +1226,7 @@ async function runIncrementalHistory(
     const hasMorePages = Boolean(historyPage.nextPageToken);
     const historyIdAfter = resolveHistoryIdAfter(historyPage, hasMorePages, currentHistoryId);
 
+    progress.stage = 'persist_history_page';
     const persisted = await runtime.persistGmailHistoryPageTransaction({
       db: ctx.db,
       organizationId: ctx.organizationId,
