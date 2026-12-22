@@ -275,11 +275,11 @@ function needsGapRecovery(account: CommunicationAccount): boolean {
 
 export function gmailGapRecoveryAfterQuery(input: {
   lastSuccessAt: string | null;
-  lastSyncAt: string | null;
   connectedAt: string | null;
   now: string;
 }): string {
-  const anchor = input.lastSuccessAt ?? input.lastSyncAt ?? input.connectedAt ?? input.now;
+  // lastSyncAt is updated by partial recovery commits, so it must not define the window.
+  const anchor = input.lastSuccessAt ?? input.connectedAt ?? input.now;
   const afterMs = Date.parse(anchor) - GMAIL_GAP_RECOVERY_SAFETY_MARGIN_MS;
   const unixSeconds = Math.max(0, Math.floor(afterMs / 1000));
   return `after:${unixSeconds}`;
@@ -866,7 +866,6 @@ async function runInboxGapRecovery(
   const labelIdsToList = ['INBOX', ...persistPolicy.additionalLabelIds];
   const query = gmailGapRecoveryAfterQuery({
     lastSuccessAt: account.lastSuccessAt,
-    lastSyncAt: account.lastSyncAt,
     connectedAt: account.connectedAt,
     now: ctx.now,
   });

@@ -8,10 +8,10 @@ import {
   DEFAULT_SUGGESTION_POLICY_VERSION,
 } from './types.js';
 import {
-  assertInterpretationAiConfigured,
-  readInterpretationAiEnvConfig,
-  type InterpretationAiEnvConfig,
-} from './interpretation-config.js';
+  assertEmailIntelligenceDraftAiConfigured,
+  readEmailIntelligenceDraftAiEnvConfig,
+  type EmailIntelligenceDraftAiEnvConfig,
+} from './email-intelligence-draft-config.js';
 
 export interface SuggestionAiEnvConfig {
   enabled: boolean;
@@ -101,15 +101,15 @@ export function createSuggestionExtractionProvider(
 }
 
 /**
- * EI reply drafting reuses the shared interpretation OpenAI-compatible credentials.
- * It does not use SUGGESTION_AI_ENABLED, so automatic A6 suggestion processing can
- * stay off while an Owner-requested draft still runs. No new provider, SDK, or credential.
+ * EI reply drafting uses a dedicated default-closed switch and the existing
+ * OpenAI-compatible credentials. It does not read INTERPRETATION_AI_ENABLED or
+ * SUGGESTION_AI_ENABLED. No new provider, SDK, or credential.
  */
 export function createEmailReplyDraftProvider(
-  config: InterpretationAiEnvConfig = readInterpretationAiEnvConfig(),
+  config: EmailIntelligenceDraftAiEnvConfig = readEmailIntelligenceDraftAiEnvConfig(),
   options?: { fetchImpl?: typeof fetch },
 ): EmailReplyDraftProvider {
-  assertInterpretationAiConfigured(config);
+  assertEmailIntelligenceDraftAiConfigured(config);
   return new OpenAiCompatibleEmailReplyDraftProvider({
     apiKey: config.apiKey!,
     baseUrl: config.baseUrl ?? undefined,

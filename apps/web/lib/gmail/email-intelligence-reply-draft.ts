@@ -1,10 +1,10 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
 import {
-  assertInterpretationAiConfigured,
+  assertEmailIntelligenceDraftAiConfigured,
   createEmailReplyDraftProvider,
   isAiProviderError,
-  readInterpretationAiEnvConfig,
+  readEmailIntelligenceDraftAiEnvConfig,
   type EmailReplyDraftHistoryItem,
   type EmailReplyDraftProvider,
   type EmailReplyDraftResult,
@@ -136,7 +136,7 @@ function fallbackDraft(
 
 /**
  * Contextual suggested reply on explicit Owner request.
- * Uses shared interpretation credentials on explicit Owner request. Never sends.
+ * Uses the dedicated EI drafting switch and existing OpenAI credentials. Never sends.
  */
 export async function draftOwnerEmailIntelligenceReply(input: {
   db: DbClient;
@@ -160,7 +160,7 @@ export async function draftOwnerEmailIntelligenceReply(input: {
 
   if (!input.deps?.provider && !input.deps?.skipConfigAssert) {
     try {
-      assertInterpretationAiConfigured(readInterpretationAiEnvConfig());
+      assertEmailIntelligenceDraftAiConfigured(readEmailIntelligenceDraftAiEnvConfig());
     } catch (error) {
       const reason =
         isAiProviderError(error) && error.code === 'AI_DISABLED'

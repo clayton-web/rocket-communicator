@@ -13,6 +13,7 @@ import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
 import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
 import { CIPHERTEXT_PURPOSE, encryptToken } from '@/lib/gmail/token-encryption';
 import {
+  gmailGapRecoveryAfterQuery,
   MAX_MESSAGES_PER_RUN,
   runGmailAccountSync,
   runOwnerGmailSync,
@@ -153,6 +154,15 @@ describe('Gmail Inbox gap recovery', () => {
     expect(mid?.historyState).toBe('resync_required');
     expect(mid?.status).toBe('resync_required');
     expect(mid?.lastSuccessAt).toBe('2026-12-01T21:50:00.000Z');
+    expect(mid?.lastSyncAt).toBe(now);
+    const firstQuery = vi.mocked(firstClient.listMessages!).mock.calls[0]?.[0]?.q;
+    expect(firstQuery).toBe(
+      gmailGapRecoveryAfterQuery({
+        lastSuccessAt: '2026-12-01T21:50:00.000Z',
+        connectedAt: now,
+        now,
+      }),
+    );
 
     const secondClient = recoveryClient({ historyId: '5100', messageIds });
     const second = await runOwnerGmailSync(ctx('req_gap_resume'), {
@@ -162,6 +172,7 @@ describe('Gmail Inbox gap recovery', () => {
     expect(second.run.outcome).toBe('succeeded');
     expect(second.run.eventsCreated).toBe(1);
     expect(second.run.historyIdAfter).toBe('5100');
+    expect(vi.mocked(secondClient.listMessages!).mock.calls[0]?.[0]?.q).toBe(firstQuery);
     await expect(
       db.prisma.communicationEvent.count({ where: { organizationId: org } }),
     ).resolves.toBe(MAX_MESSAGES_PER_RUN + 1);
@@ -169,6 +180,23 @@ describe('Gmail Inbox gap recovery', () => {
     expect(done?.status).toBe('connected');
     expect(done?.historyState).toBe('valid');
     expect(done?.historyId).toBe('5100');
+  });
+
+  it('does not shrink the recovery window when lastSyncAt moves during a partial batch', () => {
+    const stable = gmailGapRecoveryAfterQuery({
+      lastSuccessAt: '2026-12-01T21:50:00.000Z',
+      connectedAt: '2026-11-01T00:00:00.000Z',
+      now,
+    });
+    const afterPartial = gmailGapRecoveryAfterQuery({
+      lastSuccessAt: '2026-12-01T21:50:00.000Z',
+      connectedAt: '2026-11-01T00:00:00.000Z',
+      now: '2026-12-22T13:00:00.000Z',
+    });
+    expect(afterPartial).toBe(stable);
+    expect(stable).toBe(
+      `after:${Math.floor((Date.parse('2026-12-01T21:50:00.000Z') - 2 * 24 * 60 * 60 * 1000) / 1000)}`,
+    );
   });
 
   it('does not duplicate an already persisted message and preserves Owner decisions', async () => {
