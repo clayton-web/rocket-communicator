@@ -41,7 +41,7 @@ class VoiceSessionControllerTest {
             spokenStore = spoken,
             submitCommitted = { text ->
                 submitted += text
-                true
+                canSubmit
             },
             conversationId = { conversationId },
             canSubmit = { canSubmit }
@@ -263,6 +263,55 @@ class VoiceSessionControllerTest {
         controller.onHostStopped()
         assertEquals(0, cancelledTasks)
         assertEquals(listOf("Start the long review."), submitted)
+    }
+
+    @Test
+    fun busyConversationKeepsSpokenTextForReview() {
+        canSubmit = false
+        controller.onSpeakTapped()
+        capture.emitFinal("Follow up on the last answer.")
+        assertEquals(listOf("Follow up on the last answer."), submitted)
+        assertTrue(controller.state.statusMessage!!.contains("kept for review"))
+    }
+
+    @Test
+    fun pendingLanguageCheckDoesNotStartCaptureOrClaimTheModelIsMissing() {
+        privacy.report = VoicePrivacy.evaluate(
+            onDeviceRecognitionAvailable = true,
+            languageModelReady = true,
+            localTtsVoiceAvailable = true,
+            languageCheckPending = true
+        )
+        controller.onSpeakTapped()
+        assertEquals(0, capture.startCount)
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertTrue(controller.state.statusMessage!!.contains("Checking"))
+    }
+
+    @Test
+    fun playbackWaitsUntilLocalTtsIsReadyThenSpeaksOnce() {
+        privacy.report = VoicePrivacy.evaluate(
+            onDeviceRecognitionAvailable = true,
+            languageModelReady = true,
+            localTtsVoiceAvailable = false,
+            ttsReady = false
+        )
+        controller.onSpeakTapped()
+        capture.emitFinal("Hello")
+        controller.noteSubmittedTurn("r1")
+        val answered = turn("r1", TurnPhase.Answered, "Ready now.")
+        controller.onTurnsUpdated(listOf(answered), "thread-1")
+        assertEquals(emptyList<Pair<String, String>>(), playback.spoken)
+        assertFalse(spoken.alreadySpoken("r1"))
+        privacy.report = VoicePrivacy.evaluate(
+            onDeviceRecognitionAvailable = true,
+            languageModelReady = true,
+            localTtsVoiceAvailable = true
+        )
+        controller.noteSubmittedTurn("r1")
+        controller.onTurnsUpdated(listOf(answered), "thread-1")
+        assertEquals(1, playback.spoken.size)
+        assertTrue(spoken.alreadySpoken("r1"))
     }
 
     @Test

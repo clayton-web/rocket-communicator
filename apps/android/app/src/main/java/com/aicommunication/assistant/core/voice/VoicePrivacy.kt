@@ -18,24 +18,32 @@ object VoicePrivacy {
         "No installed speech voice can play without a network connection. " +
             "The written answer stays on screen. You can keep typing."
 
+    const val LANGUAGE_CHECKING =
+        "Checking whether on-device speech is ready. You can keep typing."
+
     fun evaluate(
         onDeviceRecognitionAvailable: Boolean,
         languageModelReady: Boolean,
-        localTtsVoiceAvailable: Boolean
+        localTtsVoiceAvailable: Boolean,
+        languageCheckPending: Boolean = false,
+        ttsReady: Boolean = true
     ): VoicePrivacyReport {
         val limitation = when {
             !onDeviceRecognitionAvailable -> RECOGNITION_UNAVAILABLE
+            languageCheckPending -> LANGUAGE_CHECKING
             !languageModelReady -> LANGUAGE_UNAVAILABLE
-            !localTtsVoiceAvailable -> TTS_UNAVAILABLE
+            ttsReady && !localTtsVoiceAvailable -> TTS_UNAVAILABLE
             else -> null
         }
         return VoicePrivacyReport(
             onDeviceRecognitionAvailable = onDeviceRecognitionAvailable,
-            languageModelReady = languageModelReady,
+            languageModelReady = languageModelReady && !languageCheckPending,
             localTtsVoiceAvailable = localTtsVoiceAvailable,
             recognitionRequiresNetwork = !onDeviceRecognitionAvailable,
-            synthesisRequiresNetwork = !localTtsVoiceAvailable,
-            limitation = limitation
+            synthesisRequiresNetwork = ttsReady && !localTtsVoiceAvailable,
+            limitation = limitation,
+            languageCheckPending = languageCheckPending,
+            ttsReady = ttsReady
         )
     }
 }

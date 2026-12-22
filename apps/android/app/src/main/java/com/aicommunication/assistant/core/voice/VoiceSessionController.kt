@@ -152,15 +152,6 @@ class VoiceSessionController(
             )
             return
         }
-        if (!canSubmit()) {
-            publish(
-                idle().copy(
-                    statusMessage =
-                    "Rocket is still on the last message. The spoken text was not sent."
-                )
-            )
-            return
-        }
         publish(
             state.copy(
                 phase = VoicePhase.Processing,
@@ -171,7 +162,15 @@ class VoiceSessionController(
         latency.submitted()
         val submitted = submitCommitted(committed)
         if (!submitted) {
-            publish(idle().copy(statusMessage = "The spoken instruction was not sent."))
+            publish(
+                idle().copy(
+                    statusMessage = if (!canSubmit()) {
+                        "Rocket is still on the last message. The spoken text was kept for review."
+                    } else {
+                        "The spoken instruction was not sent."
+                    }
+                )
+            )
         }
     }
 
@@ -216,20 +215,23 @@ class VoiceSessionController(
         val requestId = pendingVoiceRequestId ?: return
         val turn = turns.firstOrNull { it.requestId == requestId } ?: return
         if (turn.phase == TurnPhase.NeedsApproval) {
-            pendingVoiceKey = null
-            pendingVoiceRequestId = null
-            speakIfLocal(
-                requestId,
-                "This needs your approval on screen. Nothing was approved by voice."
-            )
+            if (speakIfLocal(
+                    requestId,
+                    "This needs your approval on screen. Nothing was approved by voice."
+                )
+            ) {
+                pendingVoiceKey = null
+                pendingVoiceRequestId = null
+            }
             return
         }
         if (turn.phase != TurnPhase.Answered) return
         val answer = turn.answer ?: return
-        pendingVoiceKey = null
-        pendingVoiceRequestId = null
         latency.settled()
-        speakIfLocal(requestId, SpokenText.forPlayback(answer).ifBlank { answer })
+        if (speakIfLocal(requestId, SpokenText.forPlayback(answer).ifBlank { answer })) {
+            pendingVoiceKey = null
+            pendingVoiceRequestId = null
+        }
     }
 
     fun release() {
@@ -245,7 +247,11 @@ class VoiceSessionController(
         if (!report.captureAllowed) {
             publish(
                 state.copy(
-                    phase = VoicePhase.Unavailable,
+                    phase = if (report.languageCheckPending) {
+                        VoicePhase.Idle
+                    } else {
+                        VoicePhase.Unavailable
+                    },
                     statusMessage = report.limitation ?: VoicePrivacy.RECOGNITION_UNAVAILABLE,
                     capturing = false
                 )
@@ -287,20 +293,25 @@ class VoiceSessionController(
         )
     }
 
-    private fun speakIfLocal(requestId: String, text: String) {
+    /** Returns true when this request no longer needs a later playback retry. */
+    private fun speakIfLocal(requestId: String, text: String): Boolean {
         if (spokenStore.alreadySpoken(requestId)) {
             publish(idle())
-            return
+            return true
+        }
+        val report = privacy.report()
+        if (!report.ttsReady) {
+            publish(idle().copy(statusMessage = "Preparing speech playback…"))
+            return false
         }
         spokenStore.markSpoken(requestId)
-        val report = privacy.report()
         if (!report.playbackAllowed) {
             publish(
                 idle().copy(
                     statusMessage = report.limitation ?: VoicePrivacy.TTS_UNAVAILABLE
                 )
             )
-            return
+            return true
         }
         playback.speak(requestId, text) {
             if (state.phase == VoicePhase.Speaking) publish(idle())
@@ -314,6 +325,7 @@ class VoiceSessionController(
                 statusMessage = "Speaking… tap to stop."
             )
         )
+        return true
     }
 
     private fun accepts(callbackGeneration: Int): Boolean =

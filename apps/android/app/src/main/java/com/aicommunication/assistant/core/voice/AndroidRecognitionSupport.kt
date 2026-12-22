@@ -18,16 +18,23 @@ class AndroidRecognitionSupport(
     @Volatile
     private var installed = Build.VERSION.SDK_INT < 33
 
+    @Volatile
+    private var checked = Build.VERSION.SDK_INT < 33
+
     fun languageModelReady(): Boolean = installed
+
+    fun languageCheckPending(): Boolean = !checked
 
     fun refresh(onDone: () -> Unit = {}) {
         if (Build.VERSION.SDK_INT < 33) {
             installed = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            checked = true
             onDone()
             return
         }
         if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
             installed = false
+            checked = true
             onDone()
             return
         }
@@ -36,6 +43,7 @@ class AndroidRecognitionSupport(
             SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         } catch (_: UnsupportedOperationException) {
             installed = false
+            checked = true
             onDone()
             return
         }
@@ -48,6 +56,7 @@ class AndroidRecognitionSupport(
                         recognitionSupport.installedOnDeviceLanguages
                     )
                     recognizer.destroy()
+                    checked = true
                     onDone()
                 }
 
@@ -55,6 +64,7 @@ class AndroidRecognitionSupport(
                     // A failed support check is not treated as permission to use the cloud.
                     installed = false
                     recognizer.destroy()
+                    checked = true
                     onDone()
                 }
             }

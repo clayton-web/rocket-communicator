@@ -14,16 +14,22 @@ class AndroidLocalTtsSpeaker(
     context: Context
 ) : VoicePlayback, TextToSpeech.OnInitListener {
     private val tts = TextToSpeech(context.applicationContext, this)
+    private var initialized = false
     private var ready = false
     private var localVoice: Voice? = null
     private var done: (() -> Unit)? = null
+    var onReady: (() -> Unit)? = null
     override var speaking: Boolean = false
         private set
 
     override fun onInit(status: Int) {
+        initialized = true
         ready = status == TextToSpeech.SUCCESS
         if (ready) localVoice = selectLocalVoice(tts)
+        onReady?.invoke()
     }
+
+    fun isInitialized(): Boolean = initialized
 
     fun localVoiceAvailable(): Boolean = ready && localVoice != null
 

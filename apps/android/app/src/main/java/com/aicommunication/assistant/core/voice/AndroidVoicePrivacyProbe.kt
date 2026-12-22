@@ -12,11 +12,13 @@ import java.util.Locale
 class AndroidVoicePrivacyProbe(
     private val context: Context,
     private val tts: AndroidLocalTtsSpeaker,
-    private val languageModelReady: () -> Boolean = { true }
+    private val languageModelReady: () -> Boolean = { true },
+    private val languageCheckPending: () -> Boolean = { false }
 ) : VoicePrivacyProbe {
     override fun report(): VoicePrivacyReport {
         val onDevice = Build.VERSION.SDK_INT >= 31 &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val pending = onDevice && Build.VERSION.SDK_INT >= 33 && languageCheckPending()
         val languageReady = if (!onDevice) {
             false
         } else if (Build.VERSION.SDK_INT >= 33) {
@@ -28,7 +30,9 @@ class AndroidVoicePrivacyProbe(
         return VoicePrivacy.evaluate(
             onDeviceRecognitionAvailable = onDevice,
             languageModelReady = languageReady,
-            localTtsVoiceAvailable = tts.localVoiceAvailable()
+            localTtsVoiceAvailable = tts.localVoiceAvailable(),
+            languageCheckPending = pending,
+            ttsReady = tts.isInitialized()
         )
     }
 

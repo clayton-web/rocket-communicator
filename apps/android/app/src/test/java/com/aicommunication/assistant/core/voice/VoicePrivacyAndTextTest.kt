@@ -42,6 +42,33 @@ class VoicePrivacyAndTextTest {
     }
 
     @Test
+    fun pendingLanguageCheckIsNotReportedAsAMissingModel() {
+        val report = VoicePrivacy.evaluate(
+            onDeviceRecognitionAvailable = true,
+            languageModelReady = true,
+            localTtsVoiceAvailable = true,
+            languageCheckPending = true
+        )
+        assertFalse(report.captureAllowed)
+        assertEquals(VoicePrivacy.LANGUAGE_CHECKING, report.limitation)
+        assertTrue(report.languageCheckPending)
+    }
+
+    @Test
+    fun uninitializedTtsIsNotTreatedAsAMissingLocalVoice() {
+        val report = VoicePrivacy.evaluate(
+            onDeviceRecognitionAvailable = true,
+            languageModelReady = true,
+            localTtsVoiceAvailable = false,
+            ttsReady = false
+        )
+        assertFalse(report.ttsReady)
+        assertFalse(report.playbackAllowed)
+        assertFalse(report.synthesisRequiresNetwork)
+        assertEquals(null, report.limitation)
+    }
+
+    @Test
     fun spokenRenderingKeepsWordsAndDropsMarkup() {
         val spoken = SpokenText.forPlayback(
             "See [the plan](https://example.com/plan.pdf) and `code`.\n\n" +

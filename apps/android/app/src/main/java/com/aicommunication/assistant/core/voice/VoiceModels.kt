@@ -34,7 +34,9 @@ data class VoicePrivacyReport(
     val localTtsVoiceAvailable: Boolean,
     val recognitionRequiresNetwork: Boolean,
     val synthesisRequiresNetwork: Boolean,
-    val limitation: String?
+    val limitation: String?,
+    val languageCheckPending: Boolean = false,
+    val ttsReady: Boolean = true
 ) {
     val captureAllowed: Boolean
         get() = onDeviceRecognitionAvailable && languageModelReady && !recognitionRequiresNetwork

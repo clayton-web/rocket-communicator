@@ -64,7 +64,12 @@ private fun rememberEnabledVoiceSession(
     val tts = remember { AndroidLocalTtsSpeaker(context) }
     val support = remember { AndroidRecognitionSupport(context) }
     val privacy = remember {
-        AndroidVoicePrivacyProbe(context, tts) { support.languageModelReady() }
+        AndroidVoicePrivacyProbe(
+            context,
+            tts,
+            languageModelReady = { support.languageModelReady() },
+            languageCheckPending = { support.languageCheckPending() }
+        )
     }
     val spoken = remember {
         PreferencesVoiceSpokenStore(
@@ -103,9 +108,15 @@ private fun rememberEnabledVoiceSession(
         if (granted) controller.onConsentAccepted() else controller.onPermissionDenied()
     }
 
-    LaunchedEffect(Unit) { support.refresh() }
+    var ttsEpoch by remember { mutableStateOf(0) }
+    var supportEpoch by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        tts.onReady = { ttsEpoch += 1 }
+        if (tts.isInitialized()) ttsEpoch += 1
+        support.refresh { supportEpoch += 1 }
+    }
 
-    LaunchedEffect(conversation.turns, conversation.loadingHistory) {
+    LaunchedEffect(conversation.turns, conversation.loadingHistory, ttsEpoch, supportEpoch) {
         val lastVoice = conversation.turns.lastOrNull { viewModel.isVoiceOrigin(it) }
         if (lastVoice != null) controller.noteSubmittedTurn(lastVoice.key)
         controller.onConversationChanged(viewModel.conversationEpoch.toString())
@@ -140,7 +151,16 @@ private fun rememberEnabledVoiceSession(
     }
 
     val actions = VoiceActions(
-        onSpeak = { controller.onSpeakTapped() },
+        onSpeak = {
+            if (support.languageCheckPending()) {
+                support.refresh {
+                    supportEpoch += 1
+                    controller.onSpeakTapped()
+                }
+            } else {
+                controller.onSpeakTapped()
+            }
+        },
         onCancelListening = { controller.cancelListening() },
         onStopPlayback = { controller.stopPlayback() },
         onEndVoice = { controller.endVoiceInteraction() },
