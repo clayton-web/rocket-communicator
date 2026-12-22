@@ -46,6 +46,7 @@ import com.aicommunication.assistant.tasks.TaskListViewModel
 import com.aicommunication.assistant.ui.conversation.ActivityScreen
 import com.aicommunication.assistant.ui.conversation.ConversationActions
 import com.aicommunication.assistant.ui.conversation.ConversationScreen
+import com.aicommunication.assistant.ui.conversation.rememberVoiceSession
 
 private enum class AuthenticatedDestination {
     Conversation,
@@ -177,11 +178,18 @@ fun AuthenticatedOwnerFlow(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var hostStopped by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, conversationViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> conversationViewModel?.onActivityStopped()
-                Lifecycle.Event.ON_RESUME -> conversationViewModel?.onResume()
+                Lifecycle.Event.ON_STOP -> {
+                    hostStopped = true
+                    conversationViewModel?.onActivityStopped()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hostStopped = false
+                    conversationViewModel?.onResume()
+                }
                 else -> Unit
             }
         }
@@ -242,13 +250,21 @@ fun AuthenticatedOwnerFlow(
                         runCatching { attachmentUriHandler.openUri(url) }
                     }
                 }
+                val voice = rememberVoiceSession(
+                    conversation = conversationState,
+                    viewModel = conversationViewModel,
+                    conversationVisible = true,
+                    hostStopped = hostStopped
+                )
                 ConversationScreen(
                     state = conversationState,
                     actions = conversationActions(conversationViewModel) {
                         destination = AuthenticatedDestination.Activity
                     },
                     modifier = modifier,
-                    signer = activity?.let { DeviceOwnerSigner(it) }
+                    signer = activity?.let { DeviceOwnerSigner(it) },
+                    voice = voice.state,
+                    voiceActions = voice.actions
                 )
             }
         }

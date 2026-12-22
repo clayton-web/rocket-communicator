@@ -385,4 +385,15 @@
     <string name="conversation_table_description">Table, %1$d columns, %2$d rows</string>
     <string name="conversation_table_scroll_hint">Swipe sideways to see more columns.</string>
     <string name="conversation_open_named">Open %1$s</string>
+    <string name="voice_speak">Speak</string>
+    <string name="voice_stop_listening">Stop listening</string>
+    <string name="voice_cancel_listening">Cancel</string>
+    <string name="voice_stop_speaking">Stop speaking</string>
+    <string name="voice_end">End voice</string>
+    <string name="voice_consent_title">Use the microphone?</string>
+    <string name="voice_consent_allow">Allow microphone</string>
+    <string name="voice_consent_deny">Keep typing</string>
+    <string name="voice_listening">Listening…</string>
+    <string name="voice_processing">Working on the spoken instruction…</string>
+    <string name="voice_speaking">Speaking… tap to stop.</string>
 </resources>

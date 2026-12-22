@@ -30,6 +30,14 @@ of the latest message cancels a running request before the correction is sent.
   conversation, sign-in, history, and passcode signing available.
 - Local preview images: set `RC4_SCREENSHOTS_DIR` and run the
   `ConversationPreviewImages` unit test. It is skipped when the variable is unset (CI).
+- Rocket Voice (RV-002) is behind `aicaa.voiceEnabled` / `AICAA_VOICE_ENABLED` (default
+  `false`). The signed release workflow does not enable it. When on, the conversation
+  screen offers push-to-talk. Capture uses
+  `SpeechRecognizer.createOnDeviceSpeechRecognizer` only; cloud recognition is never
+  opened as a fallback. Playback uses an installed TTS voice with
+  `isNetworkConnectionRequired == false`. Spoken turns reuse `POST /api/v1/core/turns`
+  (`kind: "ask"`). `RECORD_AUDIO` is requested the first time Speak is used. There is no
+  background or foreground microphone service.
 
 ## A9.3 Owner workflow & assignment
 
