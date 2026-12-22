@@ -1,0 +1,797 @@
+name: Android development APK
+
+# Manually dispatched, two-job signing of a reviewed development commit.
+# Job 1 builds an unsigned APK from ref_sha and never receives signing secrets.
+# Job 2 signs on trusted main only, never checks out ref_sha, and never runs
+# Gradle or any other code from that commit. Dispatch this workflow from main.
+# Secrets are referenced by name and must never be printed.
+on:
+  workflow_dispatch:
+    inputs:
+      ref_sha:
+        description: Full 40-character commit SHA of the reviewed development commit
+        required: true
+        type: string
+      api_base_url:
+        description: HTTPS URL of the isolated test backend (must not be production)
+        required: true
+        type: string
+      supabase_url:
+        description: Isolated test Supabase URL (defaults to vars.AICAA_SUPABASE_URL)
+        required: false
+        type: string
+      supabase_publishable_key:
+        description: Isolated test Supabase publishable key (defaults to vars.AICAA_SUPABASE_PUBLISHABLE_KEY)
+        required: false
+        type: string
+      owner_workspace_domain:
+        description: Owner workspace domain (defaults to vars.AICAA_OWNER_WORKSPACE_DOMAIN)
+        required: false
+        type: string
+      voice_enabled:
+        description: Pass AICAA_VOICE_ENABLED=true to the unsigned build
+        required: false
+        type: boolean
+        default: false
+      conversation_attachments:
+        description: Pass AICAA_CONVERSATION_ATTACHMENTS to the unsigned build
+        required: false
+        type: boolean
+        default: true
+      require_ci_green:
+        description: Require the repository CI checks to have succeeded on ref_sha
+        required: false
+        type: boolean
+        default: true
+      artifact_label:
+        description: Alphanumeric/hyphen slug used in the signed APK filename
+        required: false
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned:
+    name: Build unsigned development APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version_name: ${{ steps.inspect.outputs.version_name }}
+      short_sha: ${{ steps.inspect.outputs.short_sha }}
+      artifact_label: ${{ steps.validate.outputs.artifact_label }}
+      api_host: ${{ steps.validate.outputs.api_host }}
+    steps:
+      - name: Require a trusted trigger
+        run: |
+          set +x
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Development APK builds run only from refs/heads/main. Current ref: ${GITHUB_REF}."
+            exit 1
+          fi
+          if [ "${GITHUB_REPOSITORY}" != "clayton-web/rocket-communicator" ]; then
+            echo "Development APK builds run only in clayton-web/rocket-communicator."
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "Development APK builds run only on workflow_dispatch."
+            exit 1
+          fi
+
+      - name: Validate dispatch inputs
+        id: validate
+        env:
+          REF_SHA: ${{ inputs.ref_sha }}
+          API_BASE_URL: ${{ inputs.api_base_url }}
+          SUPABASE_URL_INPUT: ${{ inputs.supabase_url }}
+          SUPABASE_PUBLISHABLE_KEY_INPUT: ${{ inputs.supabase_publishable_key }}
+          OWNER_WORKSPACE_DOMAIN_INPUT: ${{ inputs.owner_workspace_domain }}
+          ARTIFACT_LABEL_INPUT: ${{ inputs.artifact_label }}
+          AICAA_API_BASE_URL: ${{ vars.AICAA_API_BASE_URL }}
+          AICAA_SUPABASE_URL: ${{ vars.AICAA_SUPABASE_URL }}
+          AICAA_SUPABASE_PUBLISHABLE_KEY: ${{ vars.AICAA_SUPABASE_PUBLISHABLE_KEY }}
+          AICAA_OWNER_WORKSPACE_DOMAIN: ${{ vars.AICAA_OWNER_WORKSPACE_DOMAIN }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from urllib.parse import urlparse
+
+          def fail(message: str) -> None:
+              print(message)
+              raise SystemExit(1)
+
+          def reject_controls(name: str, value: str) -> str:
+              if any(ord(ch) < 32 for ch in value):
+                  fail(f"{name} must not contain control characters.")
+              return value
+
+          def host_of(url: str) -> str:
+              parsed = urlparse(url)
+              host = (parsed.hostname or "").lower().rstrip(".")
+              return host
+
+          ref_sha = reject_controls("ref_sha", os.environ.get("REF_SHA", "").strip().lower())
+          if not re.fullmatch(r"[0-9a-f]{40}", ref_sha):
+              fail("ref_sha must be a full 40-character hexadecimal commit SHA.")
+
+          api_base_url = reject_controls("api_base_url", os.environ.get("API_BASE_URL", "").strip())
+          if not api_base_url.startswith("https://"):
+              fail("api_base_url must start with https://.")
+          api_host = host_of(api_base_url)
+          if not api_host:
+              fail("api_base_url must include a hostname.")
+          blocked_hosts = {"rocketlogic.ca", "www.rocketlogic.ca"}
+          if api_host in blocked_hosts or api_host.endswith(".rocketlogic.ca"):
+              fail("api_base_url must not target rocketlogic.ca.")
+          production_api = os.environ.get("AICAA_API_BASE_URL", "").strip()
+          if production_api and api_base_url.rstrip("/") == production_api.rstrip("/"):
+              fail("api_base_url must not equal vars.AICAA_API_BASE_URL.")
+          if production_api:
+              production_host = host_of(production_api)
+              if production_host and api_host == production_host:
+                  fail("api_base_url must not target the production API host.")
+
+          supabase_url = reject_controls(
+              "supabase_url",
+              os.environ.get("SUPABASE_URL_INPUT", "").strip()
+              or os.environ.get("AICAA_SUPABASE_URL", "").strip(),
+          )
+          if supabase_url and not supabase_url.startswith("https://"):
+              fail("supabase_url must start with https:// when provided.")
+
+          supabase_key = reject_controls(
+              "supabase_publishable_key",
+              os.environ.get("SUPABASE_PUBLISHABLE_KEY_INPUT", "").strip()
+              or os.environ.get("AICAA_SUPABASE_PUBLISHABLE_KEY", "").strip(),
+          )
+          owner_domain = reject_controls(
+              "owner_workspace_domain",
+              os.environ.get("OWNER_WORKSPACE_DOMAIN_INPUT", "").strip()
+              or os.environ.get("AICAA_OWNER_WORKSPACE_DOMAIN", "").strip(),
+          )
+
+          label = reject_controls(
+              "artifact_label", os.environ.get("ARTIFACT_LABEL_INPUT", "").strip() or "dev"
+          )
+          if not re.fullmatch(r"[A-Za-z0-9-]+", label):
+              fail("artifact_label must be an alphanumeric/hyphen slug.")
+
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a", encoding="utf-8") as handle:
+              handle.write(f"ref_sha={ref_sha}\n")
+              handle.write(f"api_host={api_host}\n")
+              handle.write(f"artifact_label={label}\n")
+              handle.write(f"supabase_url_present={'true' if supabase_url else 'false'}\n")
+              handle.write(f"supabase_key_present={'true' if supabase_key else 'false'}\n")
+              handle.write(f"owner_domain_present={'true' if owner_domain else 'false'}\n")
+
+          env_path = os.environ["GITHUB_ENV"]
+          with open(env_path, "a", encoding="utf-8") as handle:
+              handle.write(f"REF_SHA={ref_sha}\n")
+              handle.write(f"AICAA_API_BASE_URL={api_base_url}\n")
+              handle.write(f"AICAA_SUPABASE_URL={supabase_url}\n")
+              handle.write(f"AICAA_SUPABASE_PUBLISHABLE_KEY={supabase_key}\n")
+              handle.write(f"AICAA_OWNER_WORKSPACE_DOMAIN={owner_domain}\n")
+              handle.write(f"ARTIFACT_LABEL={label}\n")
+          print(f"Validated ref_sha {ref_sha} against isolated API host {api_host}.")
+          PY
+
+      - name: Checkout main for trusted validation
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate ref_sha containment
+        env:
+          REF_SHA: ${{ steps.validate.outputs.ref_sha }}
+          REQUIRE_CI_GREEN: ${{ inputs.require_ci_green }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          set -euo pipefail
+          git fetch --no-tags origin "${REF_SHA}"
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if [ "$(git cat-file -t "${REF_SHA}")" != "commit" ]; then
+            echo "ref_sha is not a commit object in this repository."
+            exit 1
+          fi
+          resolved="$(git rev-parse --verify "${REF_SHA}^{commit}")"
+          if [ "${resolved}" != "${REF_SHA}" ]; then
+            echo "ref_sha did not resolve to the requested commit."
+            exit 1
+          fi
+          changed="$(git diff --name-only "origin/main...${REF_SHA}" -- '.github/workflows/' || true)"
+          if [ -n "${changed}" ]; then
+            echo "ref_sha modifies .github/workflows/ and cannot be built by this workflow."
+            printf '%s\n' "${changed}"
+            exit 1
+          fi
+          if [ "${REQUIRE_CI_GREEN}" = "true" ]; then
+            python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["REF_SHA"]
+          token = os.environ["GITHUB_TOKEN"]
+          required = [
+              "Contracts validate, generate, drift",
+              "Domain lint, test, build",
+              "S2 isolation tests",
+              "Web format, lint, test, build",
+              "Android ktlint, unit tests, api-contract, debug build",
+              "Decision register verify and harness tests",
+              "AI tests",
+          ]
+          # Non-blocking CI jobs may be skipped or fail without blocking a reviewed SHA.
+          non_blocking = {
+              "Web test typecheck",
+              "DB tests (PostgreSQL 17)",
+              "PostgreSQL concurrency and Chromium",
+          }
+
+          def fetch_page(page: int) -> dict:
+              url = (
+                  f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs"
+                  f"?per_page=100&page={page}"
+              )
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "rocket-communicator-android-dev-apk",
+                  },
+              )
+              with urllib.request.urlopen(request) as response:
+                  return json.load(response)
+
+          runs = []
+          page = 1
+          while True:
+              try:
+                  payload = fetch_page(page)
+              except urllib.error.HTTPError as error:
+                  print(f"Could not read check runs for {sha}: HTTP {error.code}.")
+                  raise SystemExit(1)
+              batch = payload.get("check_runs") or []
+              runs.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          latest = {}
+          for run in runs:
+              name = run.get("name") or ""
+              previous = latest.get(name)
+              stamp = run.get("completed_at") or run.get("started_at") or ""
+              if previous is None or stamp >= (previous.get("completed_at") or previous.get("started_at") or ""):
+                  latest[name] = run
+
+          failures = []
+          for name in required:
+              run = latest.get(name)
+              if run is None:
+                  failures.append(f"{name}: missing")
+                  continue
+              conclusion = run.get("conclusion")
+              status = run.get("status")
+              if status != "completed" or conclusion != "success":
+                  failures.append(f"{name}: status={status} conclusion={conclusion}")
+
+          for name in non_blocking:
+              run = latest.get(name)
+              if run is None:
+                  continue
+              status = run.get("status")
+              conclusion = run.get("conclusion")
+              if status != "completed":
+                  failures.append(f"{name}: status={status} conclusion={conclusion}")
+              elif conclusion in {"skipped", "neutral", "success"}:
+                  continue
+              # A completed non-blocking failure is ignored; pending is not.
+
+          if failures:
+              print("CI is not green on ref_sha:")
+              for item in failures:
+                  print(f"- {item}")
+              raise SystemExit(1)
+          print(f"Required CI checks succeeded on {sha}.")
+          PY
+          else
+            echo "require_ci_green is false; skipping CI verification."
+          fi
+
+      - name: Checkout the reviewed commit
+        run: |
+          set -euo pipefail
+          git checkout --detach "${REF_SHA}"
+          actual="$(git rev-parse HEAD)"
+          if [ "${actual}" != "${REF_SHA}" ]; then
+            echo "Checked out ${actual}, expected ${REF_SHA}."
+            exit 1
+          fi
+          echo "built-commit: ${actual}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore OpenAPI Generator JAR cache (no external fetch)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/openapi-generator-cli/7.14.0.jar
+          key: openapi-generator-cli-jar-7.14.0-cli2.18.4-${{ hashFiles('packages/contracts/openapi-generator-cli-7.14.0.jar.sha256') }}-${{ runner.os }}-${{ runner.arch }}
+          fail-on-cache-miss: true
+
+      - name: Verify OpenAPI Generator JAR
+        run: bash packages/contracts/scripts/generator-jar.sh verify
+
+      - name: Generate Kotlin contract models
+        run: pnpm contracts:generate
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build the unsigned release APK
+        working-directory: apps/android
+        env:
+          AICAA_API_BASE_URL: ${{ env.AICAA_API_BASE_URL }}
+          AICAA_SUPABASE_URL: ${{ env.AICAA_SUPABASE_URL }}
+          AICAA_SUPABASE_PUBLISHABLE_KEY: ${{ env.AICAA_SUPABASE_PUBLISHABLE_KEY }}
+          AICAA_OWNER_WORKSPACE_DOMAIN: ${{ env.AICAA_OWNER_WORKSPACE_DOMAIN }}
+          AICAA_VOICE_ENABLED: ${{ inputs.voice_enabled }}
+          AICAA_CONVERSATION_ATTACHMENTS: ${{ inputs.conversation_attachments }}
+        run: |
+          set +x
+          set -euo pipefail
+          unset ROCKET_ANDROID_KEYSTORE_PATH || true
+          unset ROCKET_ANDROID_KEYSTORE_PASSWORD || true
+          unset ROCKET_ANDROID_KEY_ALIAS || true
+          unset ROCKET_ANDROID_KEY_PASSWORD || true
+          unset ROCKET_ANDROID_KEYSTORE_B64 || true
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
+
+      - name: Inspect the unsigned APK
+        id: inspect
+        env:
+          REF_SHA: ${{ steps.validate.outputs.ref_sha }}
+          ARTIFACT_LABEL: ${{ steps.validate.outputs.artifact_label }}
+          API_HOST: ${{ steps.validate.outputs.api_host }}
+          VOICE_ENABLED: ${{ inputs.voice_enabled }}
+          CONVERSATION_ATTACHMENTS: ${{ inputs.conversation_attachments }}
+        run: |
+          set +x
+          set -euo pipefail
+          unsigned="apps/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          signed="apps/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$unsigned" ]; then
+            echo "assembleRelease did not produce app-release-unsigned.apk."
+            exit 1
+          fi
+          if [ -f "$signed" ]; then
+            echo "assembleRelease produced a signed APK. This job must stay unsigned."
+            exit 1
+          fi
+          aapt2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
+          badging="$("$aapt2" dump badging "$unsigned")"
+          package_name="$(printf '%s\n' "$badging" | awk -F"'" '/^package:/{print $2; exit}')"
+          version_code="$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p" | head -n 1)"
+          version_name="$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          if [ "$package_name" != "com.aicommunication.assistant" ]; then
+            echo "Unexpected package name."
+            exit 1
+          fi
+          if [ -z "$version_code" ] || [ "$version_code" -gt 12 ]; then
+            echo "versionCode ${version_code:-missing} exceeds 12."
+            exit 1
+          fi
+          if [ "$version_code" != "12" ]; then
+            echo "versionCode must be 12 so production 0.9.7 can be reinstalled over this APK."
+            exit 1
+          fi
+          if [ -z "$version_name" ]; then
+            echo "versionName was empty."
+            exit 1
+          fi
+          short_sha="${REF_SHA:0:7}"
+          out="${RUNNER_TEMP}/unsigned-dev-apk"
+          mkdir -p "$out"
+          cp "$unsigned" "$out/app-release-unsigned.apk"
+          VERSION_NAME="$version_name" VERSION_CODE="$version_code" python3 - "$out/build-meta.json" <<'PY'
+          import json, os, sys
+          meta = {
+              "ref_sha": os.environ["REF_SHA"],
+              "short_sha": os.environ["REF_SHA"][:7],
+              "version_name": os.environ["VERSION_NAME"],
+              "version_code": int(os.environ["VERSION_CODE"]),
+              "artifact_label": os.environ["ARTIFACT_LABEL"],
+              "api_host": os.environ["API_HOST"],
+              "voice_enabled": os.environ["VOICE_ENABLED"],
+              "conversation_attachments": os.environ["CONVERSATION_ATTACHMENTS"],
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as handle:
+              json.dump(meta, handle, indent=2)
+              handle.write("\n")
+          PY
+          {
+            printf 'REF_SHA=%s\n' "$REF_SHA"
+            printf 'SHORT_SHA=%s\n' "$short_sha"
+            printf 'VERSION_NAME=%s\n' "$version_name"
+            printf 'VERSION_CODE=%s\n' "$version_code"
+            printf 'ARTIFACT_LABEL=%s\n' "$ARTIFACT_LABEL"
+            printf 'API_HOST=%s\n' "$API_HOST"
+            printf 'VOICE_ENABLED=%s\n' "$VOICE_ENABLED"
+            printf 'CONVERSATION_ATTACHMENTS=%s\n' "$CONVERSATION_ATTACHMENTS"
+          } > "$out/build-meta.env"
+          echo "version_name=${version_name}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "Unsigned APK package=${package_name} versionCode=${version_code} versionName=${version_name}."
+
+      - name: Upload the unsigned intermediate artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-dev-apk
+          path: ${{ runner.temp }}/unsigned-dev-apk/
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-apk:
+    name: Sign development APK
+    needs: build-unsigned
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require a trusted trigger
+        run: |
+          set +x
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Development APK signing runs only from refs/heads/main. Current ref: ${GITHUB_REF}."
+            exit 1
+          fi
+          if [ "${GITHUB_REPOSITORY}" != "clayton-web/rocket-communicator" ]; then
+            echo "Development APK signing runs only in clayton-web/rocket-communicator."
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "Development APK signing runs only on workflow_dispatch."
+            exit 1
+          fi
+
+      - name: Re-validate dispatch inputs
+        id: validate
+        env:
+          REF_SHA: ${{ inputs.ref_sha }}
+          API_BASE_URL: ${{ inputs.api_base_url }}
+          ARTIFACT_LABEL_INPUT: ${{ inputs.artifact_label }}
+          AICAA_API_BASE_URL: ${{ vars.AICAA_API_BASE_URL }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from urllib.parse import urlparse
+
+          def fail(message: str) -> None:
+              print(message)
+              raise SystemExit(1)
+
+          def reject_controls(name: str, value: str) -> str:
+              if any(ord(ch) < 32 for ch in value):
+                  fail(f"{name} must not contain control characters.")
+              return value
+
+          ref_sha = reject_controls("ref_sha", os.environ.get("REF_SHA", "").strip().lower())
+          if not re.fullmatch(r"[0-9a-f]{40}", ref_sha):
+              fail("ref_sha must be a full 40-character hexadecimal commit SHA.")
+
+          api_base_url = reject_controls("api_base_url", os.environ.get("API_BASE_URL", "").strip())
+          if not api_base_url.startswith("https://"):
+              fail("api_base_url must start with https://.")
+          host = (urlparse(api_base_url).hostname or "").lower().rstrip(".")
+          if not host:
+              fail("api_base_url must include a hostname.")
+          if host in {"rocketlogic.ca", "www.rocketlogic.ca"} or host.endswith(".rocketlogic.ca"):
+              fail("api_base_url must not target rocketlogic.ca.")
+          production_api = os.environ.get("AICAA_API_BASE_URL", "").strip()
+          if production_api and api_base_url.rstrip("/") == production_api.rstrip("/"):
+              fail("api_base_url must not equal vars.AICAA_API_BASE_URL.")
+          if production_api:
+              production_host = (urlparse(production_api).hostname or "").lower().rstrip(".")
+              if production_host and host == production_host:
+                  fail("api_base_url must not target the production API host.")
+
+          label = os.environ.get("ARTIFACT_LABEL_INPUT", "").strip() or "dev"
+          if not re.fullmatch(r"[A-Za-z0-9-]+", label):
+              fail("artifact_label must be an alphanumeric/hyphen slug.")
+
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a", encoding="utf-8") as handle:
+              handle.write(f"ref_sha={ref_sha}\n")
+              handle.write(f"short_sha={ref_sha[:7]}\n")
+              handle.write(f"api_host={host}\n")
+              handle.write(f"artifact_label={label}\n")
+          print(f"Signing job accepted isolated API host {host}.")
+          PY
+
+      - name: Check signing secrets
+        env:
+          ROCKET_ANDROID_KEYSTORE_B64: ${{ secrets.ROCKET_ANDROID_KEYSTORE_B64 }}
+          ROCKET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEYSTORE_PASSWORD }}
+          ROCKET_ANDROID_KEY_ALIAS: ${{ secrets.ROCKET_ANDROID_KEY_ALIAS }}
+          ROCKET_ANDROID_KEY_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          missing=""
+          if [ -z "${ROCKET_ANDROID_KEYSTORE_B64}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEYSTORE_B64"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEYSTORE_PASSWORD}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEYSTORE_PASSWORD"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEY_ALIAS}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEY_ALIAS"
+          fi
+          if [ -z "${ROCKET_ANDROID_KEY_PASSWORD}" ]; then
+            missing="${missing} ROCKET_ANDROID_KEY_PASSWORD"
+          fi
+          if [ -n "$missing" ]; then
+            echo "Signing secrets are absent:${missing}. No development APK was signed."
+            exit 1
+          fi
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Install Android build-tools
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Download the unsigned intermediate artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-dev-apk
+          path: ${{ runner.temp }}/unsigned-dev-apk
+
+      - name: Decode the release keystore
+        id: decode
+        env:
+          ROCKET_ANDROID_KEYSTORE_B64: ${{ secrets.ROCKET_ANDROID_KEYSTORE_B64 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          dir="${RUNNER_TEMP}/rocket-signing"
+          keystore="${dir}/release.keystore"
+          keep=false
+          cleanup() {
+            if [ "$keep" != "true" ] && [ -f "$keystore" ]; then
+              rm -f "$keystore"
+            fi
+          }
+          trap cleanup EXIT
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          chmod 700 "$dir"
+          if ! printf '%s' "$ROCKET_ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$keystore"; then
+            echo "Could not decode ROCKET_ANDROID_KEYSTORE_B64. The secret value was not printed."
+            exit 1
+          fi
+          if [ ! -s "$keystore" ]; then
+            echo "Decoded keystore is empty. The secret value was not printed."
+            exit 1
+          fi
+          magic="$(od -An -t x1 -N 4 "$keystore" | tr -d '[:space:]')"
+          case "$magic" in
+            30*|feedfeed)
+              ;;
+            *)
+              echo "Decoded bytes are not a PKCS12 or JKS keystore. The secret value was not printed."
+              exit 1
+              ;;
+          esac
+          chmod 600 "$keystore"
+          echo "keystore_ready=true" >> "$GITHUB_OUTPUT"
+          keep=true
+
+      - name: Align and sign the APK
+        env:
+          ROCKET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEYSTORE_PASSWORD }}
+          ROCKET_ANDROID_KEY_ALIAS: ${{ secrets.ROCKET_ANDROID_KEY_ALIAS }}
+          ROCKET_ANDROID_KEY_PASSWORD: ${{ secrets.ROCKET_ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          unsigned="${RUNNER_TEMP}/unsigned-dev-apk/app-release-unsigned.apk"
+          if [ ! -f "$unsigned" ]; then
+            echo "Unsigned APK is missing from the intermediate artifact."
+            exit 1
+          fi
+          work="${RUNNER_TEMP}/dev-apk-sign"
+          mkdir -p "$work"
+          aligned="${work}/aligned.apk"
+          signed="${work}/signed.apk"
+          zipalign="${ANDROID_HOME}/build-tools/35.0.0/zipalign"
+          apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if "$zipalign" -c -p 4 "$unsigned" >/dev/null 2>&1; then
+            cp "$unsigned" "$aligned"
+          else
+            "$zipalign" -p 4 "$unsigned" "$aligned"
+          fi
+          "$apksigner" sign \
+            --ks "${RUNNER_TEMP}/rocket-signing/release.keystore" \
+            --ks-pass env:ROCKET_ANDROID_KEYSTORE_PASSWORD \
+            --ks-key-alias "$ROCKET_ANDROID_KEY_ALIAS" \
+            --key-pass env:ROCKET_ANDROID_KEY_PASSWORD \
+            --out "$signed" \
+            "$aligned"
+
+      - name: Verify signature, package, and versionCode
+        id: verify
+        env:
+          REF_SHA: ${{ steps.validate.outputs.ref_sha }}
+          SHORT_SHA: ${{ steps.validate.outputs.short_sha }}
+          ARTIFACT_LABEL: ${{ steps.validate.outputs.artifact_label }}
+          API_HOST: ${{ steps.validate.outputs.api_host }}
+          VOICE_ENABLED: ${{ inputs.voice_enabled }}
+          CONVERSATION_ATTACHMENTS: ${{ inputs.conversation_attachments }}
+        run: |
+          set +x
+          set -euo pipefail
+          signed="${RUNNER_TEMP}/dev-apk-sign/signed.apk"
+          apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          aapt2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
+          pinned="5603fc66e789b1b318395d2d477ad97d0824c3725f9f6206b09a04537b9c6d9b"
+          cert_report="$("$apksigner" verify --verbose --print-certs "$signed")"
+          cert_count="$(printf '%s\n' "$cert_report" | grep -c 'certificate SHA-256 digest' || true)"
+          signer_count="$(printf '%s\n' "$cert_report" | sed -n 's/^Number of signers:[[:space:]]*//p' | head -n 1)"
+          if [ "$cert_count" != "1" ]; then
+            echo "Expected one signing certificate SHA-256 digest, found ${cert_count}."
+            exit 1
+          fi
+          if [ -n "$signer_count" ] && [ "$signer_count" != "1" ]; then
+            echo "Expected exactly 1 signer certificate, found ${signer_count}."
+            exit 1
+          fi
+          cert_sha="$(
+            printf '%s\n' "$cert_report" |
+              awk -F': ' '/certificate SHA-256 digest/ { print tolower($2); exit }' |
+              tr -d '[:space:]'
+          )"
+          if [ "$cert_sha" != "$pinned" ]; then
+            echo "Signing certificate SHA-256 does not match the pinned release certificate."
+            exit 1
+          fi
+          badging="$("$aapt2" dump badging "$signed")"
+          package_name="$(printf '%s\n' "$badging" | awk -F"'" '/^package:/{print $2; exit}')"
+          version_code="$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\([0-9][0-9]*\)'.*/\1/p" | head -n 1)"
+          version_name="$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          if [ "$package_name" != "com.aicommunication.assistant" ]; then
+            echo "Unexpected package name."
+            exit 1
+          fi
+          if [ "$version_code" != "12" ]; then
+            echo "versionCode must be 12."
+            exit 1
+          fi
+          if ! printf '%s' "$version_name" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "versionName is not safe for an artifact filename."
+            exit 1
+          fi
+          apk_name="rocket-${version_name}-${SHORT_SHA}-${ARTIFACT_LABEL}.apk"
+          out="${RUNNER_TEMP}/dev-apk-artifact"
+          mkdir -p "$out"
+          cp "$signed" "$out/${apk_name}"
+          apk_sha="$(sha256sum "$out/${apk_name}" | awk '{print $1}')"
+          {
+            printf 'ref_sha: %s\n' "$REF_SHA"
+            printf 'apk-sha256: %s\n' "$apk_sha"
+            printf 'cert-sha256: %s\n' "$cert_sha"
+            printf 'versionCode: %s\n' "$version_code"
+            printf 'versionName: %s\n' "$version_name"
+            printf 'voice_enabled: %s\n' "$VOICE_ENABLED"
+            printf 'conversation_attachments: %s\n' "$CONVERSATION_ATTACHMENTS"
+            printf 'api-host: %s\n' "$API_HOST"
+          } > "$out/fingerprints.txt"
+          {
+            echo "### Android development APK signing record"
+            echo
+            echo '```'
+            cat "$out/fingerprints.txt"
+            echo '```'
+            echo
+            echo "Secret values are not included."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "apk_name=${apk_name}" >> "$GITHUB_OUTPUT"
+
+      - name: Delete the release keystore
+        if: always()
+        run: |
+          set +x
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/rocket-signing"
+          keystore="${dir}/release.keystore"
+          if [ -f "$keystore" ]; then
+            rm -f "$keystore"
+          fi
+          if [ -e "$keystore" ]; then
+            echo "Keystore temp file could not be removed."
+            exit 1
+          fi
+          rm -rf "$dir"
+          found="$(
+            {
+              find "${GITHUB_WORKSPACE}" \( -name node_modules -o -name .git \) -prune -o \
+                -type f \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' -o -name 'release.keystore' \) -print
+              find "${RUNNER_TEMP}" -type f \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' -o -name 'release.keystore' \) -print
+            } | sed '/^$/d'
+          )"
+          if [ -n "$found" ]; then
+            echo "A keystore file is still present after cleanup."
+            printf '%s\n' "$found"
+            exit 1
+          fi
+          echo "No keystore files remain in the workspace or runner temp directory."
+
+      - name: Upload the signed development APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-dev-apk
+          path: ${{ runner.temp }}/dev-apk-artifact/
+          retention-days: 3
+          if-no-files-found: error
