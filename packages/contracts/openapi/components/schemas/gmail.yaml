@@ -344,3 +344,309 @@ components:
         Public Gmail sender-exclusion handle (D180). Deliberately omits the excluded address: the
         canonical preference row remains the durable store, and this response is only enough to
         undo. Contains no message body or excerpt.
+    EmailIntelligenceReviewItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fromAddress
+        - receivedAt
+        - category
+        - attentionLevel
+        - state
+        - inboxEligible
+        - hasAttachments
+        - threadMessageCount
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        fromAddress:
+          type: string
+          maxLength: 320
+        subject:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+        snippet:
+          type:
+            - string
+            - 'null'
+          maxLength: 512
+        receivedAt:
+          type: string
+          format: date-time
+        category:
+          type: string
+          enum: [clients, tenants, vendors, office_industry]
+        attentionLevel:
+          type: string
+          enum: [urgent, relevant, other]
+        state:
+          type: string
+          enum: [open, keep, later, dismiss]
+        laterUntil:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        inboxEligible:
+          type: boolean
+        hasAttachments:
+          type: boolean
+        threadMessageCount:
+          type: integer
+          minimum: 1
+      description: |
+        One conversation-first Email Intelligence review item. Available only while
+        ENABLE_EMAIL_INTELLIGENCE is exactly true. Omits excerpt bodies, provider tokens,
+        organization ids, and stored attachment ids.
+    CreateEmailIntelligenceDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - decision
+      properties:
+        communicationEventId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        decision:
+          type: string
+          enum: [keep, later, dismiss]
+        laterUntil:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    EmailIntelligenceDecisionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - state
+        - category
+        - attentionLevel
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [keep, later, dismiss]
+        laterUntil:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        category:
+          type: string
+        attentionLevel:
+          type: string
+    EmailIntelligenceHistoryMessage:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fromAddress
+        - receivedAt
+        - excerptAvailable
+        - hasAttachments
+      properties:
+        id:
+          type: string
+        fromAddress:
+          type: string
+        subject:
+          type:
+            - string
+            - 'null'
+        snippet:
+          type:
+            - string
+            - 'null'
+        receivedAt:
+          type: string
+          format: date-time
+        excerpt:
+          type:
+            - string
+            - 'null'
+          description: Live temporary excerpt only. Null after the 7-day purge.
+        excerptAvailable:
+          type: boolean
+        hasAttachments:
+          type: boolean
+    EmailIntelligenceAttachmentItem:
+      type: object
+      additionalProperties: false
+      required:
+        - attachmentId
+        - filename
+        - mimeType
+      properties:
+        attachmentId:
+          type: string
+        filename:
+          type: string
+        mimeType:
+          type: string
+        sizeBytes:
+          type:
+            - integer
+            - 'null'
+    CreateEmailIntelligenceCorrectionRequest:
+      type: object
+      additionalProperties: false
+      required: [communicationEventId, category, attentionLevel]
+      properties:
+        communicationEventId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        category:
+          type: string
+          enum: [clients, tenants, vendors, office_industry]
+        attentionLevel:
+          type: string
+          enum: [urgent, relevant, other]
+    EmailIntelligenceSuggestedReply:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - toAddress
+        - subject
+        - suggestedBody
+        - suggestedHash
+        - suggestionSource
+        - invoiceLikely
+      properties:
+        communicationEventId:
+          type: string
+        toAddress:
+          type: string
+        subject:
+          type: string
+        suggestedBody:
+          type: string
+        suggestedHash:
+          type: string
+        suggestionSource:
+          type: string
+          enum: [ai, fallback]
+        fallbackReason:
+          type:
+            - string
+            - 'null'
+        invoiceLikely:
+          type: boolean
+        accountingRecipient:
+          type:
+            - string
+            - 'null'
+    SendEmailIntelligenceReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [body, toAddress, preparedToAddress]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        suggestedBody:
+          type:
+            - string
+            - 'null'
+          maxLength: 4000
+        toAddress:
+          type: string
+          minLength: 3
+          maxLength: 320
+        preparedToAddress:
+          type: string
+          minLength: 3
+          maxLength: 320
+    PrepareEmailIntelligenceForwardRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type:
+            - string
+            - 'null'
+        ownerIntro:
+          type:
+            - string
+            - 'null'
+    EmailIntelligenceForwardPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - kind
+        - invoiceLikely
+        - subject
+        - ownerIntro
+        - previewText
+      properties:
+        communicationEventId:
+          type: string
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type:
+            - string
+            - 'null'
+        accountingRecipient:
+          type:
+            - string
+            - 'null'
+        invoiceLikely:
+          type: boolean
+        subject:
+          type: string
+        ownerIntro:
+          type: string
+        previewText:
+          type: string
+    SendEmailIntelligenceForwardRequest:
+      type: object
+      additionalProperties: false
+      required: [recipientEmail, ownerIntro]
+      properties:
+        kind:
+          type: string
+          enum: [forward, invoice_forward]
+        recipientEmail:
+          type: string
+        ownerIntro:
+          type: string
+        suggestedIntro:
+          type:
+            - string
+            - 'null'
+    EmailIntelligenceSendResponse:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [pending, accepted, failed, ambiguous]
+        providerMessageId:
+          type:
+            - string
+            - 'null'
+        providerThreadId:
+          type:
+            - string
+            - 'null'

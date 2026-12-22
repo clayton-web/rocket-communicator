@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.aicommunication.assistant.tasks.GmailIntakeItemWire
 import com.aicommunication.assistant.tasks.GmailIntakeUiState
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
@@ -259,6 +260,122 @@ class GmailIntakeScreenTest {
         composeRule.onNodeWithTag("gmail_exclude_undo").assertIsEnabled()
         composeRule.onNodeWithTag("gmail_exclude_undo").performClick()
         assertEquals(1, undone)
+    }
+
+    @Test
+    fun emailIntelligence_showsKeepLaterDismissWhenEnabled() {
+        var kept = 0
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                GmailIntakeScreen(
+                    state =
+                    GmailIntakeUiState.Ready(
+                        items =
+                        listOf(
+                            item("evt_1", "Please review").copy(
+                                attentionLevel = "urgent",
+                                category = "tenants"
+                            )
+                        ),
+                        nextCursor = null,
+                        selectedId = "evt_1",
+                        emailIntelligenceEnabled = true
+                    ),
+                    onBack = {},
+                    onSelect = {},
+                    onReview = {},
+                    onExclude = {},
+                    onUndoExclude = {},
+                    onRetry = {},
+                    onRefresh = {},
+                    onLoadMore = {},
+                    onKeep = { kept += 1 }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gmail_ei_keep").performScrollTo().assertIsEnabled()
+        composeRule.onNodeWithTag("gmail_ei_later").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_dismiss").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_keep").performScrollTo().performClick()
+        assertEquals(1, kept)
+        composeRule
+            .onNodeWithTag("gmail_ei_suggested_reply_label")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_suggest_reply").performScrollTo().assertIsDisplayed()
+        composeRule
+            .onNodeWithTag("gmail_ei_prepare_invoice_forward")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun emailIntelligence_showsFallbackDraftAndSuggestionSource() {
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                GmailIntakeScreen(
+                    state =
+                    GmailIntakeUiState.Ready(
+                        items = listOf(item("evt_1", "Please review")),
+                        nextCursor = null,
+                        selectedId = "evt_1",
+                        emailIntelligenceEnabled = true,
+                        suggestedReply = "[Basic draft — contextual suggestion unavailable]",
+                        suggestionSource = "fallback"
+                    ),
+                    onBack = {},
+                    onSelect = {},
+                    onReview = {},
+                    onExclude = {},
+                    onUndoExclude = {},
+                    onRetry = {},
+                    onRefresh = {},
+                    onLoadMore = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gmail_ei_fallback_draft").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("[Basic draft — contextual suggestion unavailable]")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun emailIntelligence_disablesSendWhenSendingIsOff() {
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                GmailIntakeScreen(
+                    state =
+                    GmailIntakeUiState.Ready(
+                        items = listOf(item("evt_1", "Please review")),
+                        nextCursor = null,
+                        selectedId = "evt_1",
+                        emailIntelligenceEnabled = true,
+                        sendingEnabled = false,
+                        suggestedReply = "Thanks",
+                        replyRecipient = "pat@example.com",
+                        preparedReplyRecipient = "pat@example.com",
+                        forwardRecipient = "books@example.com",
+                        forwardPreview = "Please file this."
+                    ),
+                    onBack = {},
+                    onSelect = {},
+                    onReview = {},
+                    onExclude = {},
+                    onUndoExclude = {},
+                    onRetry = {},
+                    onRefresh = {},
+                    onLoadMore = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gmail_ei_sending_off").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_send_reply").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("gmail_ei_send_forward").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("gmail_ei_suggest_reply").performScrollTo().assertIsEnabled()
     }
 
     private fun item(id: String, subject: String) = GmailIntakeItemWire(

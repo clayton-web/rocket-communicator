@@ -23,6 +23,12 @@ const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
  */
 export const GMAIL_SEND_TIMEOUT_MS = 30_000;
 
+/**
+ * Default timeout for Gmail read requests (profile, history, message, attachment).
+ * A hung read fails as a retryable network failure instead of waiting indefinitely.
+ */
+export const GMAIL_READ_TIMEOUT_MS = 15_000;
+
 export interface GmailProfile {
   emailAddress?: string;
   messagesTotal?: number;
@@ -84,8 +90,10 @@ export interface GmailMessage {
 async function gmailFetch<T>(
   accessToken: string,
   pathWithQuery: string,
-  options?: { treat404As?: GmailSyncError['code'] },
+  options?: { treat404As?: GmailSyncError['code']; timeoutMs?: number },
 ): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options?.timeoutMs ?? GMAIL_READ_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`${GMAIL_API_BASE}${pathWithQuery}`, {
@@ -95,9 +103,12 @@ async function gmailFetch<T>(
         Accept: 'application/json',
       },
       cache: 'no-store',
+      signal: controller.signal,
     });
   } catch {
     throw new GmailSyncError('network_failure');
+  } finally {
+    clearTimeout(timeout);
   }
 
   if (!response.ok) {
@@ -181,6 +192,7 @@ export async function listHistory(input: {
 export async function getMessage(input: {
   accessToken: string;
   messageId: string;
+  timeoutMs?: number;
 }): Promise<GmailMessage> {
   const params = new URLSearchParams({
     format: 'full',
@@ -192,7 +204,7 @@ export async function getMessage(input: {
   const raw = await gmailFetch<GmailMessage>(
     input.accessToken,
     `/messages/${encodeURIComponent(input.messageId)}?${params.toString()}`,
-    { treat404As: 'malformed_message' },
+    { treat404As: 'malformed_message', timeoutMs: input.timeoutMs },
   );
   if (!raw.id) {
     throw new GmailSyncError('malformed_message', 'Gmail message is missing id.');
@@ -200,12 +212,26 @@ export async function getMessage(input: {
   return raw;
 }
 
+function labelChangeAffectsPersist(
+  labelIds: readonly string[],
+  additionalLabelIds: readonly string[],
+): boolean {
+  if (labelIds.includes(GMAIL_INBOX_LABEL_ID)) {
+    return true;
+  }
+  return additionalLabelIds.some((labelId) => labelIds.includes(labelId));
+}
+
 /**
  * Collect unique message ids from a history page.
  * Includes messagesAdded and label changes that can add/remove Inbox eligibility.
+ * When EI supplies allow-listed labels, a later assignment of one of those labels
+ * also re-fetches the message. With an empty allow-list, non-Inbox label changes
+ * are ignored, matching the flag-off Inbox-only path.
  */
 export function extractMessageIdsFromHistory(
   history: readonly GmailHistoryRecord[] | undefined,
+  additionalLabelIds: readonly string[] = [],
 ): string[] {
   const ids = new Set<string>();
   if (!history) {
@@ -221,7 +247,7 @@ export function extractMessageIdsFromHistory(
     }
     for (const labeled of record.labelsAdded ?? []) {
       const labelIds = labeled.labelIds ?? [];
-      if (!labelIds.includes(GMAIL_INBOX_LABEL_ID)) {
+      if (!labelChangeAffectsPersist(labelIds, additionalLabelIds)) {
         continue;
       }
       const id = labeled.message?.id;
@@ -231,7 +257,7 @@ export function extractMessageIdsFromHistory(
     }
     for (const labeled of record.labelsRemoved ?? []) {
       const labelIds = labeled.labelIds ?? [];
-      if (!labelIds.includes(GMAIL_INBOX_LABEL_ID)) {
+      if (!labelChangeAffectsPersist(labelIds, additionalLabelIds)) {
         continue;
       }
       const id = labeled.message?.id;

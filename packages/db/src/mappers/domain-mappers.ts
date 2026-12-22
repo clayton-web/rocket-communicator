@@ -18,6 +18,10 @@ import type {
   TaskSummaryPoint,
   TemporaryCommunicationExcerpt,
   Recipient,
+  EmailAttentionRecord,
+  EmailAttentionCategory,
+  EmailAttentionLevel,
+  EmailAttentionState,
 } from '@aicaa/domain';
 import {
   asAssignmentId,
@@ -33,6 +37,9 @@ import {
   asTemporaryCommunicationExcerptId,
   parseLocalDate,
   toUtcInstant,
+  isEmailAttentionCategory,
+  isEmailAttentionLevel,
+  isEmailAttentionState,
 } from '../../../domain/dist/index.js';
 import type {
   AuditEvent as PrismaAuditEvent,
@@ -50,6 +57,7 @@ import type {
   TaskNote as PrismaNote,
   TaskSuggestion as PrismaSuggestion,
   TemporaryCommunicationExcerpt as PrismaTemporaryCommunicationExcerpt,
+  EmailAttention as PrismaEmailAttention,
 } from '../generated/client/index.js';
 import { persistenceValidation } from '../errors/persistence-errors.js';
 
@@ -522,5 +530,31 @@ export function mapResponsibilitySelection(
     selectedByOwnerId: row.selectedByOwnerId,
     selectedAt: toIso(row.selectedAt),
     createdAt: toIso(row.createdAt),
+  };
+}
+
+export function mapEmailAttention(row: PrismaEmailAttention): EmailAttentionRecord {
+  if (!isEmailAttentionCategory(row.category)) {
+    throw persistenceValidation('EmailAttention category is not a supported EI category.');
+  }
+  if (!isEmailAttentionLevel(row.attentionLevel)) {
+    throw persistenceValidation('EmailAttention attentionLevel is not a supported EI level.');
+  }
+  if (!isEmailAttentionState(row.state)) {
+    throw persistenceValidation('EmailAttention state is not a supported EI state.');
+  }
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    communicationEventId: asCommunicationEventId(row.communicationEventId),
+    communicationAccountId: row.communicationAccountId,
+    providerThreadId: row.providerThreadId,
+    category: row.category as EmailAttentionCategory,
+    attentionLevel: row.attentionLevel as EmailAttentionLevel,
+    state: row.state as EmailAttentionState,
+    laterUntil: row.laterUntil ? toIso(row.laterUntil) : null,
+    firstShownAt: row.firstShownAt ? toIso(row.firstShownAt) : null,
+    lastShownAt: row.lastShownAt ? toIso(row.lastShownAt) : null,
+    recognizedAt: toIso(row.recognizedAt),
   };
 }
