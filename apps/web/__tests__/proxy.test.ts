@@ -23,7 +23,7 @@ describe('proxy entry point', () => {
 
   it('exports the Next.js proxy matcher config', () => {
     expect(config.matcher).toEqual([
-      '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+      '/((?!_next/static|_next/image|core/_next/static|core/_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
     ]);
   });
 
