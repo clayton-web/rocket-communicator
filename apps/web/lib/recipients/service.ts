@@ -79,6 +79,7 @@ export interface CreateOwnerRecipientCommand {
   now: UtcInstant;
   displayName: string;
   email: string;
+  phone?: string;
   relationshipLabel?: string;
   requestId?: string;
   correlationId?: string | null;
@@ -99,6 +100,7 @@ export async function createOwnerRecipient(
       id: asRecipientId(recipientId),
       displayName: command.displayName,
       email: command.email,
+      phone: command.phone,
       active: true,
       relationshipLabel: command.relationshipLabel,
     };
@@ -150,6 +152,7 @@ export async function updateOwnerRecipient(
         recipientId: command.recipientId,
         displayName: command.update.displayName,
         email: command.update.email,
+        phone: command.update.phone,
         relationshipLabel: command.update.relationshipLabel,
       });
       const audit = await runtime.createAuditEvent(

@@ -12,23 +12,41 @@ object MessagesNotificationIntake {
     fun onPosted(
         sbn: StatusBarNotification,
         store: MessagesLocalReviewStore,
-        probe: MessagesNotificationShapeProbe
+        probe: MessagesNotificationShapeProbe,
+        automaticIntake: MessagesAutomaticIntake? = null,
+        launchUpload: ((suspend () -> Unit) -> Unit)? = null
     ) {
         if (!GoogleMessagesPackages.isAllowed(sbn.packageName.orEmpty())) {
             return
         }
-        handle(MessagesNotificationExtractor.extract(sbn), store, probe)
+        handle(
+            MessagesNotificationExtractor.extract(sbn),
+            store,
+            probe,
+            automaticIntake,
+            launchUpload
+        )
     }
 
     fun handle(
         observation: MessagesNotificationObservation,
         store: MessagesLocalReviewStore,
-        probe: MessagesNotificationShapeProbe
+        probe: MessagesNotificationShapeProbe,
+        automaticIntake: MessagesAutomaticIntake? = null,
+        launchUpload: ((suspend () -> Unit) -> Unit)? = null
     ) {
         if (!GoogleMessagesPackages.isAllowed(observation.packageName)) {
             return
         }
         probe.record(observation)
-        store.record(observation, MessagesEligibility.classify(observation))
+        val decision = MessagesEligibility.classify(observation)
+        store.record(observation, decision)
+        if (
+            automaticIntake != null &&
+            automaticIntake.isEnabled() &&
+            decision is MessagesEligibilityDecision.Eligible
+        ) {
+            launchUpload?.invoke { automaticIntake.onEligible(observation, decision) }
+        }
     }
 }

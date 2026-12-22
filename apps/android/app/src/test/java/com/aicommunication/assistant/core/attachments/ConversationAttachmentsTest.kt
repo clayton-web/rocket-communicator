@@ -175,6 +175,28 @@ class ConversationAttachmentsTest {
     }
 
     @Test
+    fun spokenSendIncludesCurrentlyPickedAttachments() = runTest(dispatcher) {
+        val fake = FakeConversationBackend()
+        fake.askResults += OwnerApiResult.Success(
+            FakeConversationBackend.payload("cr_voice_att", "queued")
+        )
+        fake.stateSequence(
+            "cr_voice_att",
+            OwnerApiResult.Success(FakeConversationBackend.payload("cr_voice_att", "completed"))
+        )
+        val backend = RecordingBackend(fake)
+        val transport = FakeTransport()
+        val vm = viewModel(backend, transport)
+        vm.addAttachments(listOf(photo))
+        assertTrue(vm.sendCommittedSpeech("Describe this photo"))
+        advanceUntilIdle()
+        assertEquals(listOf("kitchen.jpg"), transport.uploads)
+        assertEquals(1, backend.sentAttachments.size)
+        assertEquals("Describe this photo", fake.asks.single().message)
+        assertTrue(vm.state.value.attachments.isEmpty())
+    }
+
+    @Test
     fun plainAsksAreUnchangedWhenNothingIsAttached() = runTest(dispatcher) {
         val fake = FakeConversationBackend()
         fake.askResults += OwnerApiResult.Success(

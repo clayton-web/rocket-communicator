@@ -34,6 +34,7 @@ import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.core.conversation.ConversationBanner
 import com.aicommunication.assistant.core.conversation.ConversationUiState
 import com.aicommunication.assistant.core.conversation.ConversationViewModel
+import com.aicommunication.assistant.messages.CommunicationsAttentionViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.owner.DeviceOwnerSigner
@@ -45,6 +46,7 @@ import com.aicommunication.assistant.tasks.TaskListViewModel
 import com.aicommunication.assistant.ui.conversation.ActivityScreen
 import com.aicommunication.assistant.ui.conversation.ConversationActions
 import com.aicommunication.assistant.ui.conversation.ConversationScreen
+import com.aicommunication.assistant.ui.conversation.rememberVoiceSession
 
 private enum class AuthenticatedDestination {
     Conversation,
@@ -53,6 +55,7 @@ private enum class AuthenticatedDestination {
     Capture,
     GmailIntake,
     MessagesIntake,
+    CommunicationsAttention,
     TaskList,
     TaskDetail,
     Assign,
@@ -67,6 +70,7 @@ fun AuthenticatedOwnerFlow(
     apiConfig: ApiConfig,
     captureViewModel: TaskCaptureViewModel,
     messagesIntakeViewModel: MessagesIntakeViewModel,
+    communicationsAttentionViewModel: CommunicationsAttentionViewModel? = null,
     gmailIntakeViewModel: GmailIntakeViewModel,
     taskListViewModel: TaskListViewModel,
     taskDetailViewModel: TaskDetailViewModel,
@@ -174,11 +178,18 @@ fun AuthenticatedOwnerFlow(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var hostStopped by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, conversationViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> conversationViewModel?.onActivityStopped()
-                Lifecycle.Event.ON_RESUME -> conversationViewModel?.onResume()
+                Lifecycle.Event.ON_STOP -> {
+                    hostStopped = true
+                    conversationViewModel?.onActivityStopped()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hostStopped = false
+                    conversationViewModel?.onResume()
+                }
                 else -> Unit
             }
         }
@@ -239,13 +250,21 @@ fun AuthenticatedOwnerFlow(
                         runCatching { attachmentUriHandler.openUri(url) }
                     }
                 }
+                val voice = rememberVoiceSession(
+                    conversation = conversationState,
+                    viewModel = conversationViewModel,
+                    conversationVisible = true,
+                    hostStopped = hostStopped
+                )
                 ConversationScreen(
                     state = conversationState,
                     actions = conversationActions(conversationViewModel) {
                         destination = AuthenticatedDestination.Activity
                     },
                     modifier = modifier,
-                    signer = activity?.let { DeviceOwnerSigner(it) }
+                    signer = activity?.let { DeviceOwnerSigner(it) },
+                    voice = voice.state,
+                    voiceActions = voice.actions
                 )
             }
         }
@@ -277,6 +296,10 @@ fun AuthenticatedOwnerFlow(
                 },
                 onGmail = { destination = AuthenticatedDestination.GmailIntake },
                 onMessages = { destination = AuthenticatedDestination.MessagesIntake },
+                onAttention = {
+                    communicationsAttentionViewModel?.refresh()
+                    destination = AuthenticatedDestination.CommunicationsAttention
+                },
                 onTasks = { destination = AuthenticatedDestination.TaskList },
                 onCore = { destination = AuthenticatedDestination.Conversation },
                 onSignOut = onSignOut,
@@ -361,6 +384,25 @@ fun AuthenticatedOwnerFlow(
                 onConfirmDismiss = captureViewModel::confirmDismiss,
                 modifier = modifier
             )
+        AuthenticatedDestination.CommunicationsAttention -> {
+            val attentionViewModel = communicationsAttentionViewModel
+            if (attentionViewModel == null) {
+                destination = AuthenticatedDestination.Shell
+            } else {
+                val items by attentionViewModel.items.collectAsState()
+                val error by attentionViewModel.error.collectAsState()
+                CommunicationsAttentionScreen(
+                    items = items,
+                    error = error,
+                    onKeep = { attentionViewModel.decide(it, "keep") },
+                    onLater = { attentionViewModel.decide(it, "later") },
+                    onDismiss = { attentionViewModel.decide(it, "dismiss") },
+                    onRefresh = attentionViewModel::refresh,
+                    onBack = { destination = AuthenticatedDestination.Shell },
+                    modifier = modifier
+                )
+            }
+        }
         AuthenticatedDestination.MessagesIntake ->
             MessagesIntakeScreen(
                 state = messagesIntakeState,
@@ -371,6 +413,7 @@ fun AuthenticatedOwnerFlow(
                 onRefreshAccess = messagesIntakeViewModel::refreshAccess,
                 onSelect = messagesIntakeViewModel::select,
                 onReview = messagesIntakeViewModel::reviewWithRocket,
+                onAutomaticIntakeChanged = messagesIntakeViewModel::setAutomaticIntakeEnabled,
                 modifier = modifier
             )
         AuthenticatedDestination.GmailIntake ->
