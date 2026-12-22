@@ -74,6 +74,23 @@ describe('purgeExpiredTemporaryCommunicationExcerpts', () => {
           excerptContent: 'fresh excerpt body',
           excerptPurgeAt: '2026-12-30T00:00:00.000Z',
         },
+        {
+          eventId: 'cevt_held' as never,
+          providerMessageId: 'msg_held',
+          providerThreadId: 'thread_held',
+          internalDate: syncedAt,
+          receivedAt: syncedAt,
+          fromAddress: 'sender@example.com',
+          toAddresses: ['owner@example.com'],
+          subject: 'Held',
+          snippet: 'held',
+          labelIds: ['INBOX'],
+          hasAttachments: false,
+          attachmentMetadata: [],
+          excerptId: 'tcex_held' as never,
+          excerptContent: 'workflow-held excerpt body',
+          excerptPurgeAt: purgeAt,
+        },
       ],
     });
   });
@@ -87,6 +104,11 @@ describe('purgeExpiredTemporaryCommunicationExcerpts', () => {
       now: '2026-12-08T21:49:59.000Z',
     });
     expect(before.purged).toBe(0);
+
+    await db.prisma.temporaryCommunicationExcerpt.update({
+      where: { id: 'tcex_held' },
+      data: { purgeAt: new Date('2027-01-07T21:50:00.000Z') },
+    });
 
     const result = await purgeExpiredTemporaryCommunicationExcerpts(db.prisma, {
       now: '2026-12-22T00:00:00.000Z',
@@ -105,6 +127,13 @@ describe('purgeExpiredTemporaryCommunicationExcerpts', () => {
     });
     expect(fresh?.content).toBe('fresh excerpt body');
     expect(fresh?.purgedAt).toBeNull();
+
+    const held = await db.prisma.temporaryCommunicationExcerpt.findUnique({
+      where: { id: 'tcex_held' },
+    });
+    expect(held?.content).toBe('workflow-held excerpt body');
+    expect(held?.purgedAt).toBeNull();
+    expect(held?.purgeAt.toISOString()).toBe('2027-01-07T21:50:00.000Z');
 
     const again = await purgeExpiredTemporaryCommunicationExcerpts(db.prisma, {
       now: '2026-12-22T00:00:00.000Z',
