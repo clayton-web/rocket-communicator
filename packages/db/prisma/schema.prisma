@@ -1628,3 +1628,27 @@ model CoreAttachment {
   @@index([organizationId, createdAt], map: "core_attachment_org_created_at_idx")
   @@map("core_attachment")
 }
+
+/// Email Intelligence attention state (EI PR1). Additive. Holds no message body or excerpt.
+/// One row per organization + communication event. Duplicate prevention uses first/last shown.
+model EmailAttention {
+  id                     String    @id @db.VarChar(64)
+  organizationId         String    @map("organization_id") @db.VarChar(64)
+  communicationEventId   String    @map("communication_event_id") @db.VarChar(64)
+  communicationAccountId String?   @map("communication_account_id") @db.VarChar(64)
+  providerThreadId       String    @map("provider_thread_id") @db.VarChar(256)
+  category               String    @db.VarChar(32)
+  attentionLevel         String    @map("attention_level") @db.VarChar(16)
+  state                  String    @db.VarChar(16)
+  laterUntil             DateTime? @map("later_until") @db.Timestamptz(3)
+  firstShownAt           DateTime? @map("first_shown_at") @db.Timestamptz(3)
+  lastShownAt            DateTime? @map("last_shown_at") @db.Timestamptz(3)
+  recognizedAt           DateTime  @map("recognized_at") @db.Timestamptz(3)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, communicationEventId])
+  @@index([organizationId, providerThreadId])
+  @@index([organizationId, state, laterUntil])
+  @@map("email_attention")
+}

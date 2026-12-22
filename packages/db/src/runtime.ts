@@ -167,6 +167,12 @@ export {
   persistGmailSenderExclusion,
   removeGmailSenderExclusion,
 } from './transactions/gmail-sender-exclusion-transactions.js';
+export {
+  getEmailAttentionByEventId,
+  upsertEmailAttentionRecognition,
+  recordEmailAttentionDecision,
+  markEmailAttentionShown,
+} from './repositories/email-attention-repository.js';
 
 // A5.3 Owner Gmail OAuth / connection surface (server-only runtime bridge).
 export {

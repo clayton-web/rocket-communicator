@@ -107,6 +107,33 @@ export {
   truncateGmailSnippet,
   buildGmailDedupeKey,
 } from './value-objects/gmail.js';
+export {
+  INBOX_ONLY_GMAIL_PERSIST_POLICY,
+  EI_NON_INBOX_SUGGESTION_POLICY_VERSION,
+  EMAIL_ATTENTION_CATEGORIES,
+  EMAIL_ATTENTION_LEVELS,
+  EMAIL_ATTENTION_STATES,
+  isGmailPersistEligible,
+  parseEmailIntelligenceLabelAllowlist,
+  normalizeEmailIntelligenceSender,
+  mapRelationshipLabelToEmailCategory,
+  recognizeProfessionalEmail,
+  isEmailAttentionCategory,
+  isEmailAttentionLevel,
+  isEmailAttentionState,
+  shouldSurfaceEmailAttention,
+  buildEmailAttentionAuditNote,
+} from './value-objects/email-intelligence.js';
+export type {
+  GmailPersistPolicy,
+  EmailAttentionCategory,
+  EmailAttentionLevel,
+  EmailAttentionState,
+  EmailAttentionRecord,
+  EmailRecognitionContact,
+  EmailRecognitionInput,
+  EmailRecognitionResult,
+} from './value-objects/email-intelligence.js';
 export type { TaskAssignment } from './value-objects/task-assignment.js';
 export type {
   CapabilityAction,

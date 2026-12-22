@@ -35,6 +35,7 @@ export {
   mapAssignment,
   mapCommunicationAccount,
   mapCommunicationEvent,
+  mapEmailAttention,
   mapTemporaryCommunicationExcerpt,
   mapGmailSyncRun,
   mapHandoffAttempt,
@@ -336,6 +337,12 @@ export {
   listGmailExcludedSenderAddresses,
   type GmailSenderExclusionRecord,
 } from './repositories/gmail-sender-exclusion-repository.js';
+export {
+  getEmailAttentionByEventId,
+  upsertEmailAttentionRecognition,
+  recordEmailAttentionDecision,
+  markEmailAttentionShown,
+} from './repositories/email-attention-repository.js';
 export {
   persistGmailSenderExclusion,
   removeGmailSenderExclusion,

@@ -1468,6 +1468,14 @@ Records rewritten into the per-decision representation authorized by **D165**.
 
 **Notes:** Carried by WP-RC-A′ (AM-5). Owner approval: authorization (D) for WP-RC-A′, which pins this text; director acceptance: ruling t184u R2. Effective when the WP-RC-A′ pull request is merged. **Does not rewrite D113**, which remains Approved and operative for communicator telemetry.
 
+### D185 — Limited D068 amendment for Email Intelligence additional-label persist
+
+**Status:** Approved
+
+**Decision:** **Limited D068 amendment (EI-003, 21 Dec 2026).** When Email Intelligence is enabled, A5 may persist messages that carry an explicitly configured additional Gmail label allow-list, in addition to Inbox-labelled messages. When Email Intelligence is off, or the allow-list is empty, D068 Inbox-only ingest remains unchanged. Existing Gmail permissions stay `gmail.readonly` plus `gmail.send`; `gmail.modify` and `gmail.compose` stay forbidden. Excerpt-only retention, account isolation, and the prohibition on Gmail settings/filter/label modification stay in force. This record does **not** authorize Production activation, live retrieval from additional labels, permission expansion, new expenditure, or automatic outgoing communications.
+
+**Notes:** Owner authorization EI-003. Isolated development only, on `ei/email-intelligence`, with the EI production flag disabled. **Does not rewrite D068**, which remains Approved and operative for the default Inbox-only path. S7 intake remains Inbox-eligible only.
+
 ## Notes
 
 - **Retired labels.** "Stage 12", "A8.7d", and "A8.7e" named what is now called **A8 operational enablement**. D140 withdrew that sequencing; where an earlier row excluded those labels, the exclusion stands and reads as "A8 operational enablement". No new meaning is invented for them.
