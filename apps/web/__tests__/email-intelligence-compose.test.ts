@@ -38,6 +38,7 @@ import {
   prepareOwnerEmailIntelligenceReply,
   sendOwnerEmailIntelligenceForward,
   sendOwnerEmailIntelligenceReply,
+  type EmailIntelligenceComposeDeps,
 } from '@/lib/gmail/email-intelligence-compose-service';
 import { GmailSendRawError } from '@/lib/gmail/gmail-api-client';
 import type { GmailMessage } from '@/lib/gmail/gmail-api-client';
@@ -1634,12 +1635,7 @@ function sendForKind(
   kind: 'reply' | 'forward' | 'invoice_forward',
   eventId: string,
   idempotencyKey: string,
-  deps: {
-    getAccessToken: () => Promise<string>;
-    getMessage: () => Promise<GmailMessage>;
-    getAttachment: () => Promise<{ data: string; size: number }>;
-    sendRaw: (input: { accessToken: string; raw: string; threadId?: string }) => Promise<unknown>;
-  },
+  deps: EmailIntelligenceComposeDeps,
 ) {
   if (kind === 'reply') {
     return sendOwnerEmailIntelligenceReply(
