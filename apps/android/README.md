@@ -2,7 +2,7 @@
 
 Private sideload Owner application (`com.aicommunication.assistant`, `minSdk` 31).
 
-## Conversation-first (0.9.6)
+## Conversation-first (0.9.7)
 
 After sign-in the app opens straight into the Core conversation (`ui/conversation`,
 `core/conversation`). It uses the existing Core routes only: `POST /api/v1/core/turns`
