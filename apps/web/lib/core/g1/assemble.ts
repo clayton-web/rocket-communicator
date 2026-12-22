@@ -83,6 +83,7 @@ export interface G1AskAssembly {
   readonly sections: readonly string[];
   readonly dropped: readonly string[];
   readonly cap: number;
+  readonly learnedIncluded: boolean;
 }
 
 /**
@@ -99,6 +100,7 @@ export function assembleG1AskPrompt(
   recent: readonly ContextTurn[],
   cap: number = g1ObjectiveCap(),
   learnedBlock = '',
+  learnedNotice = '',
 ): G1AskAssembly {
   const decision = routeTurn(message);
   const folders = decision.route === 'assistant' ? decision.folders : [];
@@ -116,8 +118,16 @@ export function assembleG1AskPrompt(
   const budget = Math.max(0, Math.min(G1_INSTRUCTION_BUDGET, room - reserve));
   const selected = selectInstructions(message, decision, folders, budget);
   room -= selected.block.length;
-  const learned = learnedBlock && learnedBlock.length <= room ? learnedBlock : '';
+  let learned = learnedBlock && learnedBlock.length <= room ? learnedBlock : '';
   if (learned) room -= learned.length;
+  let notice = learnedNotice && learnedNotice.length <= room ? learnedNotice : '';
+  if (learnedNotice && !notice && learned) {
+    room += learned.length;
+    learned = '';
+    notice = learnedNotice.length <= room ? learnedNotice : '';
+  }
+  const learnedIncluded = learned.length > 0;
+  if (notice) room -= notice.length;
 
   let ctxRoom = room - ASK_CONTEXT_INTRO.length;
   const picks: Array<{ index: number; id: string; text: string }> = [];
@@ -149,11 +159,12 @@ export function assembleG1AskPrompt(
 
   const context = picks.length > 0 ? ASK_CONTEXT_INTRO + picks.map((p) => p.text).join('\n') : '';
   return {
-    prompt: head + selected.block + learned + context,
+    prompt: head + selected.block + learned + notice + context,
     included: picks.map((p) => p.id),
     decision,
     sections: selected.sections,
     dropped: selected.dropped,
+    learnedIncluded,
     cap,
   };
 }

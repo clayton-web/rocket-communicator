@@ -24,20 +24,25 @@ export const KNOWLEDGE_INJECT_CHARS = 700;
 export const LEARNED_BLOCK_INTRO =
   '\n\nAuthorized professional knowledge for this answer (owner-scoped; does not override policy):\n';
 
-const STANDING =
-  /\b(from now on|going forward|henceforth|always|standing instruction|remember (that|this)|as a rule)\b/i;
+const STANDING_PHRASE =
+  /\b(from now on|going forward|henceforth|standing instruction|remember (that|this)|as a rule)\b/i;
+const ALWAYS_DIRECT = /^(please\s+)?always\b/i;
+const HEDGE = /\b(i think|i prefer|should|maybe|better|usually|perhaps|might)\b/i;
 const TASK_ONLY =
   /\b(for this (one|ad|listing|draft|task)|this time|just this|only this|on this (one|ad|listing))\b/i;
 const CONFIRM = /\b(confirm proposal|yes,? confirm|save proposal|approve proposal)\b/i;
 const REJECT = /\b(reject proposal|do not save|don't save|no,? do not save)\b/i;
+const NATURAL_CONFIRM =
+  /^(yes|yes,? save (it|that)|save that|please save (it|that)|ok,? save (it|that))\.?$/i;
+const NATURAL_REJECT =
+  /^(no|nope|don't save (it|that)|do not save (it|that)|no,? don't save (it|that))\.?$/i;
 const RETRACT =
-  /\b(retract|forget|stop using)\b|\bremove (the )?(saved |standing )?(instruction|preference|knowledge)\b/i;
+  /\bretract\b|\bstop using (the )?(saved |standing )?(instruction|preference|knowledge)\b|\bremove (the )?(saved |standing )?(instruction|preference|knowledge)\b/i;
 const PROPOSAL_ID = /\bkp_[a-f0-9]{32}\b/i;
 const INFERRED =
-  /\b(i prefer|i think .{0,40} (better|read better)|ads? read better|prefer putting|should (always )?put)\b/i;
+  /\b(i prefer|i think|ads? read better|prefer putting|should (always )?put|usually)\b/i;
 const CORRECTION_FORMAT =
   /\b(put|place|show) (the )?(price|rent|availability|monthly rent) first\b/i;
-const GENERIC_YES = /^(yes|ok|okay|sure|please do|save it|go ahead)\.?$/i;
 
 const SENSITIVE =
   /\b(password|passwd|api[_-]?key|secret|ssn|sin\b|credit card|account number|tenant name|client name)\b/i;
@@ -100,8 +105,13 @@ export function conflictsWithPolicy(text: string): boolean {
   return POLICY_CONFLICT.test(text);
 }
 
-function collectionFor(message: string): InstructionFolder {
-  return selectFolders(message)[0] ?? 'rental-services';
+function collectionFor(message: string): InstructionFolder | null {
+  return selectFolders(message)[0] ?? null;
+}
+
+function isExplicitStanding(message: string): boolean {
+  if (HEDGE.test(message)) return false;
+  return STANDING_PHRASE.test(message) || ALWAYS_DIRECT.test(message.trim());
 }
 
 function topicFor(body: string, collection: InstructionFolder): string {
@@ -147,7 +157,8 @@ function keywordsFor(body: string, collection: InstructionFolder): string {
 
 function extractStandingBody(message: string): string {
   const stripped = message
-    .replace(new RegExp(STANDING.source, 'gi'), ' ')
+    .replace(new RegExp(STANDING_PHRASE.source, 'gi'), ' ')
+    .replace(/^(please\s+)?always\b/i, ' ')
     .replace(/\b(please|rocket)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -165,18 +176,30 @@ export function classifyLearningSignal(message: string): LearningSignal {
   if (RETRACT.test(message) || (proposalId && /\bretract\b/i.test(message))) {
     return { kind: 'retract', proposalId };
   }
-  if (REJECT.test(message) || (proposalId && /\breject\b/i.test(message))) {
+  if (
+    REJECT.test(message) ||
+    NATURAL_REJECT.test(message.trim()) ||
+    (proposalId && /\breject\b/i.test(message))
+  ) {
     return { kind: 'reject', proposalId };
   }
-  if (CONFIRM.test(message) || (proposalId && /\b(confirm|approve|save)\b/i.test(message))) {
+  if (
+    CONFIRM.test(message) ||
+    NATURAL_CONFIRM.test(message.trim()) ||
+    (proposalId && /\b(confirm|approve|save)\b/i.test(message))
+  ) {
     return { kind: 'confirm', proposalId };
   }
   if (TASK_ONLY.test(message)) return { kind: 'task_only' };
-  if (STANDING.test(message)) {
+  if (isExplicitStanding(message)) {
     const body = extractStandingBody(message);
     return body.length >= 8 ? { kind: 'standing', body } : { kind: 'none' };
   }
-  if (INFERRED.test(message) || CORRECTION_FORMAT.test(message)) {
+  if (
+    INFERRED.test(message) ||
+    CORRECTION_FORMAT.test(message) ||
+    (HEDGE.test(message) && /\b(ad|ads|prefer|put|availability|format)\b/i.test(message))
+  ) {
     const body = extractInferredBody(message);
     return body.length >= 8 ? { kind: 'inferred', body } : { kind: 'none' };
   }
@@ -242,8 +265,55 @@ export function knowledgeBlock(items: readonly RetrievedKnowledge[]): string {
 
 export function v2InstructionsFromKnowledge(
   items: readonly RetrievedKnowledge[],
+  notice: string | null = null,
 ): Array<{ label: string; text: string }> {
-  return items.map((item) => ({ label: item.label.slice(0, 80), text: item.body }));
+  const instructions = items.map((item) => ({ label: item.label.slice(0, 80), text: item.body }));
+  if (notice) instructions.push({ label: 'Learning notice', text: notice });
+  return instructions;
+}
+
+export function knowledgeRefsPresentInQueued(
+  retrieved: readonly RetrievedKnowledge[],
+  prompt: string,
+  conversationJson: string | null,
+): KnowledgeRef[] {
+  return retrieved
+    .filter((item) => prompt.includes(item.id) || Boolean(conversationJson?.includes(item.id)))
+    .map((item) => ({ id: item.id, revision: item.revision }));
+}
+
+async function bindDirectReplyProposal(
+  db: DbClient,
+  owner: { organizationId: string; actorId: string },
+  parentRequestId: string | null,
+): Promise<
+  | { readonly ok: true; readonly proposal: CoreKnowledgeRecord }
+  | { readonly ok: false; readonly notice: string }
+> {
+  if (!parentRequestId) {
+    return {
+      ok: false,
+      notice: 'I need the proposal id unless this is a direct reply to that proposal.',
+    };
+  }
+  const pending = await listKnowledgeForOwner(db, owner.organizationId, owner.actorId, 'proposed');
+  if (pending.length !== 1) {
+    return {
+      ok: false,
+      notice:
+        pending.length === 0
+          ? 'That proposal is missing, stale, or already resolved.'
+          : 'More than one proposal is pending. Reply with the proposal id.',
+    };
+  }
+  const proposal = pending[0]!;
+  if (proposal.sourceRequestId !== parentRequestId) {
+    return {
+      ok: false,
+      notice: 'I need the proposal id unless this is a direct reply to that proposal.',
+    };
+  }
+  return { ok: true, proposal };
 }
 
 async function supersedeTopic(
@@ -263,39 +333,59 @@ async function supersedeTopic(
   return previous;
 }
 
+async function confirmProposal(
+  db: DbClient,
+  owner: { organizationId: string; actorId: string },
+  proposal: CoreKnowledgeRecord,
+): Promise<string> {
+  await supersedeTopic(db, owner.organizationId, owner.actorId, proposal.topic, proposal.id);
+  const saved = await updateKnowledgeStatus(
+    db,
+    owner.organizationId,
+    owner.actorId,
+    proposal.id,
+    'active',
+    {
+      authorization: 'owner_confirmed',
+      kind: 'confirmed_inference',
+      revision: proposal.revision,
+    },
+  );
+  return saved
+    ? 'Saved confirmed preference ' + saved.id + '. You can correct or retract it.'
+    : 'That proposal could not be saved.';
+}
+
 export async function applyLearningTurn(
   db: DbClient,
   owner: { organizationId: string; actorId: string },
   requestId: string,
   message: string,
+  parentRequestId: string | null = null,
 ): Promise<LearningTurnResult> {
-  const already = await listKnowledgeBySourceRequest(db, owner.organizationId, requestId);
+  const already = await listKnowledgeBySourceRequest(
+    db,
+    owner.organizationId,
+    owner.actorId,
+    requestId,
+  );
   let notice: string | null = null;
 
   if (already.length === 0) {
-    if (GENERIC_YES.test(message.trim())) {
-      const pending = await listKnowledgeForOwner(
-        db,
-        owner.organizationId,
-        owner.actorId,
-        'proposed',
-      );
-      notice =
-        pending.length > 0
-          ? 'I need the proposal id to save an inferred preference. A generic yes is not enough.'
-          : null;
-    }
-    const signal = notice ? { kind: 'none' as const } : classifyLearningSignal(message);
+    const signal = classifyLearningSignal(message);
     if (signal.kind === 'standing') {
       const privacy = privacyRejectReason(signal.body);
+      const collection = collectionFor(message + ' ' + signal.body);
       if (privacy) {
         notice =
           'I did not save that instruction because it is too long or contains private details.';
       } else if (conflictsWithPolicy(signal.body)) {
         notice =
           'I did not save that instruction because it would override a pinned policy requirement.';
+      } else if (!collection) {
+        notice =
+          'I did not save that instruction because it does not clearly belong to rental services, documents, or administration.';
       } else {
-        const collection = collectionFor(message + ' ' + signal.body);
         const topic = topicFor(signal.body, collection);
         const previous = await supersedeTopic(db, owner.organizationId, owner.actorId, topic);
         const saved = await createKnowledgeEntry(db, {
@@ -324,46 +414,47 @@ export async function applyLearningTurn(
     } else if (signal.kind === 'inferred') {
       const privacy = privacyRejectReason(signal.body);
       const collection = collectionFor(message + ' ' + signal.body);
-      const fingerprint = fingerprintOf(collection, signal.body);
-      const prior = (await listKnowledgeForOwner(db, owner.organizationId, owner.actorId)).filter(
-        (row) => row.fingerprint === fingerprint,
-      );
-      const blocked = prior.some((row) =>
-        ['rejected', 'active', 'proposed', 'superseded'].includes(row.status),
-      );
       if (privacy) {
         notice = 'I did not propose saving that preference because it looks private or too long.';
       } else if (conflictsWithPolicy(signal.body)) {
         notice = 'I did not propose that preference because it conflicts with a pinned policy.';
-      } else if (blocked) {
-        notice = null;
-      } else {
-        const proposal = await createKnowledgeEntry(db, {
-          organizationId: owner.organizationId,
-          ownerId: owner.actorId,
-          collection,
-          userScope: 'professional',
-          kind: 'proposal',
-          status: 'proposed',
-          authorization: 'unconfirmed',
-          body: signal.body,
-          keywords: keywordsFor(signal.body, collection),
-          topic: topicFor(signal.body, collection),
-          fingerprint,
-          sourceRequestId: requestId,
-          revision: 1,
-        });
+      } else if (!collection) {
         notice =
-          'I can save this as a standing preference if you confirm proposal ' +
-          (proposal.proposalId ?? proposal.id) +
-          '. A generic yes is not enough.';
+          'I did not propose that preference because it does not clearly belong to a known instruction collection.';
+      } else {
+        const fingerprint = fingerprintOf(collection, signal.body);
+        const prior = (await listKnowledgeForOwner(db, owner.organizationId, owner.actorId)).filter(
+          (row) => row.fingerprint === fingerprint,
+        );
+        const blocked = prior.some((row) =>
+          ['rejected', 'active', 'proposed', 'superseded'].includes(row.status),
+        );
+        if (!blocked) {
+          const proposal = await createKnowledgeEntry(db, {
+            organizationId: owner.organizationId,
+            ownerId: owner.actorId,
+            collection,
+            userScope: 'professional',
+            kind: 'proposal',
+            status: 'proposed',
+            authorization: 'unconfirmed',
+            body: signal.body,
+            keywords: keywordsFor(signal.body, collection),
+            topic: topicFor(signal.body, collection),
+            fingerprint,
+            sourceRequestId: requestId,
+            revision: 1,
+          });
+          notice =
+            'I can save this as a standing preference if you reply yes to this message, or confirm proposal ' +
+            (proposal.proposalId ?? proposal.id) +
+            '.';
+        }
       }
     } else if (signal.kind === 'confirm') {
-      if (!signal.proposalId) {
-        notice =
-          'I need the proposal id to save an inferred preference. A generic yes is not enough.';
-      } else {
-        const proposal = await findKnowledgeByProposalId(
+      let proposal: CoreKnowledgeRecord | null = null;
+      if (signal.proposalId) {
+        proposal = await findKnowledgeByProposalId(
           db,
           owner.organizationId,
           owner.actorId,
@@ -371,36 +462,18 @@ export async function applyLearningTurn(
         );
         if (!proposal || proposal.status !== 'proposed') {
           notice = 'That proposal is missing, stale, or already resolved.';
-        } else {
-          await supersedeTopic(
-            db,
-            owner.organizationId,
-            owner.actorId,
-            proposal.topic,
-            proposal.id,
-          );
-          const saved = await updateKnowledgeStatus(
-            db,
-            owner.organizationId,
-            owner.actorId,
-            proposal.id,
-            'active',
-            {
-              authorization: 'owner_confirmed',
-              kind: 'confirmed_inference',
-              revision: proposal.revision,
-            },
-          );
-          notice = saved
-            ? 'Saved confirmed preference ' + saved.id + '. You can correct or retract it.'
-            : 'That proposal could not be saved.';
+          proposal = null;
         }
+      } else {
+        const bound = await bindDirectReplyProposal(db, owner, parentRequestId);
+        if (!bound.ok) notice = bound.notice;
+        else proposal = bound.proposal;
       }
+      if (proposal) notice = await confirmProposal(db, owner, proposal);
     } else if (signal.kind === 'reject') {
-      if (!signal.proposalId) {
-        notice = 'I need the proposal id to reject an inferred preference.';
-      } else {
-        const proposal = await findKnowledgeByProposalId(
+      let proposal: CoreKnowledgeRecord | null = null;
+      if (signal.proposalId) {
+        proposal = await findKnowledgeByProposalId(
           db,
           owner.organizationId,
           owner.actorId,
@@ -408,16 +481,25 @@ export async function applyLearningTurn(
         );
         if (!proposal || proposal.status !== 'proposed') {
           notice = 'That proposal is missing, stale, or already resolved.';
-        } else {
-          await updateKnowledgeStatus(
-            db,
-            owner.organizationId,
-            owner.actorId,
-            proposal.id,
-            'rejected',
-          );
-          notice = 'Rejected proposal ' + signal.proposalId + '. I will not suggest it again.';
+          proposal = null;
         }
+      } else {
+        const bound = await bindDirectReplyProposal(db, owner, parentRequestId);
+        if (!bound.ok) notice = bound.notice;
+        else proposal = bound.proposal;
+      }
+      if (proposal) {
+        await updateKnowledgeStatus(
+          db,
+          owner.organizationId,
+          owner.actorId,
+          proposal.id,
+          'rejected',
+        );
+        notice =
+          'Rejected proposal ' +
+          (proposal.proposalId ?? proposal.id) +
+          '. I will not suggest it again.';
       }
     } else if (signal.kind === 'retract') {
       const active = await listKnowledgeForOwner(db, owner.organizationId, owner.actorId, 'active');
@@ -428,21 +510,19 @@ export async function applyLearningTurn(
         : active.filter((row) => keywordHits(row.keywords, message) > 0);
       if (targets.length === 0) {
         notice = 'There is no matching saved instruction to retract.';
+      } else if (!signal.proposalId && targets.length > 1) {
+        notice = 'More than one saved instruction matches. Say which one to retract.';
       } else {
-        for (const target of targets) {
-          await updateKnowledgeStatus(
-            db,
-            owner.organizationId,
-            owner.actorId,
-            target.id,
-            'retracted',
-            { retractedAt: new Date() },
-          );
-        }
-        notice =
-          'Retracted saved instruction ' +
-          targets.map((row) => row.id).join(', ') +
-          '. It will no longer be applied.';
+        const target = targets[0]!;
+        await updateKnowledgeStatus(
+          db,
+          owner.organizationId,
+          owner.actorId,
+          target.id,
+          'retracted',
+          { retractedAt: new Date() },
+        );
+        notice = 'Retracted saved instruction ' + target.id + '. It will no longer be applied.';
       }
     }
   }

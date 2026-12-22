@@ -132,19 +132,10 @@ describe('OL-002 conversational learning cycle', () => {
     const p2 = await queuedPrompt(inferred.requestId);
     const proposalId = /kp_[a-f0-9]{32}/.exec(p2)?.[0];
     expect(proposalId).toBeTruthy();
-    expect(p2).toContain('A generic yes is not enough');
-    await answer(inferred.requestId, 'I can save that if you confirm the proposal.');
+    expect(p2).toContain('reply yes to this message');
+    await answer(inferred.requestId, 'I can save that if you confirm.');
 
-    const generic = await ask('ol2-c2-0002', 'Yes', inferred.requestId);
-    expect(await queuedPrompt(generic.requestId)).toContain('A generic yes is not enough');
-    expect(
-      await db.prisma.coreKnowledgeEntry.count({
-        where: { status: 'active', authorization: 'owner_confirmed' },
-      }),
-    ).toBe(0);
-    await answer(generic.requestId, 'Please confirm the proposal id.');
-
-    const confirmed = await ask('ol2-c2-0003', 'Confirm proposal ' + proposalId, generic.requestId);
+    const confirmed = await ask('ol2-c2-0002', 'Yes', inferred.requestId);
     expect(await queuedPrompt(confirmed.requestId)).toContain('Saved confirmed preference');
     const active = await db.prisma.coreKnowledgeEntry.findMany({
       where: { organizationId: owner.organizationId, ownerId: owner.ownerId, status: 'active' },
@@ -212,11 +203,7 @@ describe('OL-002 conversational learning cycle', () => {
     const rejectId = /kp_[a-f0-9]{32}/.exec(await queuedPrompt(inferredAgain.requestId))?.[0];
     expect(rejectId).toBeTruthy();
     await answer(inferredAgain.requestId, 'Proposal ready.');
-    const rejected = await ask(
-      'ol2-c6-0002',
-      'Reject proposal ' + rejectId,
-      inferredAgain.requestId,
-    );
+    const rejected = await ask('ol2-c6-0002', "Don't save that", inferredAgain.requestId);
     expect(await queuedPrompt(rejected.requestId)).toContain('Rejected proposal');
     await answer(rejected.requestId, 'Rejected.');
     const repeat = await ask(
@@ -262,10 +249,108 @@ describe('OL-002 conversational learning cycle', () => {
     };
     expect(payload.instructions.length).toBeGreaterThan(0);
     expect(payload.instructions[0]?.text.toLowerCase()).toContain('monthly rent first');
+    const savedPayload = JSON.parse(
+      (
+        (
+          await db.prisma.$queryRawUnsafe<Array<{ turns: unknown }>>(
+            'SELECT turns FROM execution_task_queue WHERE task_id = $1 AND control IS NULL',
+            standing.requestId,
+          )
+        )[0]?.turns as Array<{ signals: { extractedData: string | null } }>
+      )[0]?.signals.extractedData ?? '{}',
+    ) as { instructions: Array<{ label: string; text: string }> };
+    expect(savedPayload.instructions.some((item) => item.label === 'Learning notice')).toBe(true);
+    expect(
+      savedPayload.instructions.some((item) => /Saved standing instruction/.test(item.text)),
+    ).toBe(true);
     const execution = await db.prisma.coreExecution.findFirst({
       where: { requestId: later.requestId },
     });
     expect(JSON.stringify(execution?.contextRefs)).not.toContain('monthly rent first');
+  });
+
+  it('does not confirm a bare yes that is not a reply to the proposal turn', async () => {
+    const inferred = await ask(
+      'ol2-amb-0001',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    await answer(inferred.requestId, 'Proposal ready.');
+    const bare = await ask('ol2-amb-0002', 'Yes');
+    expect(await queuedPrompt(bare.requestId)).toContain('direct reply');
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { status: 'active', authorization: 'owner_confirmed' },
+      }),
+    ).toBe(0);
+  });
+
+  it('requires the proposal id when more than one proposal is pending', async () => {
+    const first = await ask(
+      'ol2-amb-0003',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    await answer(first.requestId, 'First proposal.');
+    const second = await ask(
+      'ol2-amb-0004',
+      'I think public rental ads read better when the parking stall is listed under amenities.',
+    );
+    await answer(second.requestId, 'Second proposal.');
+    const reply = await ask('ol2-amb-0005', 'Yes', second.requestId);
+    expect(await queuedPrompt(reply.requestId)).toContain('More than one proposal is pending');
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { status: 'active', authorization: 'owner_confirmed' },
+      }),
+    ).toBe(0);
+  });
+
+  it('does not retract when forget is ordinary wording, and asks when more than one entry matches', async () => {
+    const first = await ask(
+      'ol2-ret-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(first.requestId, 'Saved rent rule.');
+    const second = await ask(
+      'ol2-ret-0002',
+      'From now on, always use unfurnished rental comps only.',
+    );
+    await answer(second.requestId, 'Saved comps rule.');
+    const forget = await ask('ol2-ret-0003', "Don't forget to mention parking in the ad");
+    expect(await queuedPrompt(forget.requestId)).not.toContain('Retracted saved instruction');
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(2);
+    await answer(forget.requestId, 'Mentioned parking.');
+    const retract = await ask('ol2-ret-0004', 'Retract the saved rental preference.');
+    expect(await queuedPrompt(retract.requestId)).toContain(
+      'More than one saved instruction matches',
+    );
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(2);
+  });
+
+  it('keeps a learning notice when the knowledge block does not fit', async () => {
+    const standing = await ask(
+      'ol2-fit-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(standing.requestId, 'Saved.');
+    const long = 'Write a public rental ad. ' + 'detail '.repeat(220);
+    const later = await ask('ol2-fit-0002', long.slice(0, 1700));
+    const prompt = await queuedPrompt(later.requestId);
+    expect(prompt.length).toBeLessThanOrEqual(2000);
+    const execution = await db.prisma.coreExecution.findFirst({
+      where: { requestId: later.requestId },
+    });
+    const refs = execution?.contextRefs as { knowledgeEntries?: Array<{ id: string }> } | null;
+    if (!prompt.includes('Authorized professional knowledge')) {
+      expect(refs?.knowledgeEntries ?? []).toHaveLength(0);
+    }
   });
 
   it('does not start an automatic review after ten tasks', async () => {

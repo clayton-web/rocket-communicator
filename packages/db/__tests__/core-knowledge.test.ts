@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createKnowledgeEntry,
   findKnowledgeByProposalId,
+  listKnowledgeBySourceRequest,
   listKnowledgeForOwner,
   updateKnowledgeStatus,
 } from '../src/core/knowledge-repository.js';
@@ -29,6 +30,12 @@ describe('Core knowledge persistence on PGlite', () => {
       expect(saved.id.startsWith('ke_')).toBe(true);
       expect(await listKnowledgeForOwner(db.prisma, 'org-a', 'owner-a', 'active')).toHaveLength(1);
       expect(await listKnowledgeForOwner(db.prisma, 'org-a', 'owner-b', 'active')).toHaveLength(0);
+      expect(
+        await listKnowledgeBySourceRequest(db.prisma, 'org-a', 'owner-a', 'cr_synth_1'),
+      ).toHaveLength(1);
+      expect(
+        await listKnowledgeBySourceRequest(db.prisma, 'org-a', 'owner-b', 'cr_synth_1'),
+      ).toHaveLength(0);
       expect(await listKnowledgeForOwner(db.prisma, 'org-b', 'owner-a', 'active')).toHaveLength(0);
 
       const proposal = await createKnowledgeEntry(db.prisma, {

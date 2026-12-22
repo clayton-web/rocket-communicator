@@ -114,10 +114,11 @@ export async function listKnowledgeForOwner(
 export async function listKnowledgeBySourceRequest(
   db: CoreDb,
   organizationId: string,
+  ownerId: string,
   sourceRequestId: string,
 ): Promise<CoreKnowledgeRecord[]> {
   return db.coreKnowledgeEntry.findMany({
-    where: { organizationId, sourceRequestId },
+    where: { organizationId, ownerId, sourceRequestId },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
 }

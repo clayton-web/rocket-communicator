@@ -46,7 +46,7 @@ describe('OL-002 knowledge classification', () => {
     expect(classifyLearningSignal('No, for this one put the price first')).toEqual({
       kind: 'task_only',
     });
-    expect(classifyLearningSignal('Yes')).toEqual({ kind: 'none' });
+    expect(classifyLearningSignal('Yes')).toEqual({ kind: 'confirm', proposalId: null });
     expect(classifyLearningSignal('Confirm proposal kp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toEqual({
       kind: 'confirm',
       proposalId: 'kp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -54,6 +54,29 @@ describe('OL-002 knowledge classification', () => {
     expect(
       classifyLearningSignal('Reject proposal kp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
     ).toMatchObject({ kind: 'reject' });
+    expect(classifyLearningSignal('Retract the saved rental ad preference')).toMatchObject({
+      kind: 'retract',
+    });
+  });
+
+  it('does not treat hedged always-wording as a standing instruction', () => {
+    expect(
+      classifyLearningSignal(
+        'I think public rental ads should always put availability after the rent.',
+      ),
+    ).toMatchObject({ kind: 'inferred' });
+    expect(
+      classifyLearningSignal('Always put the monthly rent first in public rental ads.'),
+    ).toMatchObject({ kind: 'standing' });
+    expect(
+      classifyLearningSignal('Please always put the monthly rent first in public rental ads.'),
+    ).toMatchObject({ kind: 'standing' });
+  });
+
+  it('does not treat ordinary forget-wording as a retraction', () => {
+    expect(classifyLearningSignal("Don't forget to mention parking in the ad")).toEqual({
+      kind: 'none',
+    });
     expect(classifyLearningSignal('Retract the saved rental ad preference')).toMatchObject({
       kind: 'retract',
     });
