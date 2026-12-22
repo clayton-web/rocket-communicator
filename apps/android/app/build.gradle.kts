@@ -122,6 +122,20 @@ android {
                 .equals("true", ignoreCase = true)
                 .toString()
         )
+        // Rocket Voice. Default off. Owner test builds may set the env flag; production
+        // release signing does not enable it.
+        buildConfigField(
+            "boolean",
+            "VOICE_ENABLED",
+            configProperty(
+                "aicaa.voiceEnabled",
+                "false",
+                "AICAA_VOICE_ENABLED"
+            )
+                .trim()
+                .equals("true", ignoreCase = true)
+                .toString()
+        )
     }
 
     signingConfigs {
