@@ -302,6 +302,12 @@
     <!-- rc4 conversation -->
     <string name="conversation_title">Rocket</string>
     <string name="conversation_new">New conversation</string>
+    <string name="conversation_list">Conversations</string>
+    <string name="conversation_list_close">Close</string>
+    <string name="conversation_list_empty">No earlier conversations yet.</string>
+    <string name="conversation_list_failed">Couldn’t load conversations. Try again.</string>
+    <string name="conversation_list_untitled">Conversation</string>
+    <string name="conversation_list_earlier">Earlier conversation</string>
     <string name="conversation_activity">Activity</string>
     <string name="conversation_empty_title">What can I help with?</string>
     <string name="conversation_empty_body">Ask a question, draft something, or follow up on earlier work. Anything that acts outside Rocket asks for your approval first.</string>

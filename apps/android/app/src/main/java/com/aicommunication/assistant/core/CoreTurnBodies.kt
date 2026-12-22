@@ -80,6 +80,9 @@ object CoreTurnBodies {
         append("}")
     }
 
+    fun conversationsPath(limit: Int = 30): String =
+        "/api/v1/core/conversations?limit=${limit.coerceIn(1, 30)}"
+
     fun conversationPath(requestId: String, cursor: String?, limit: Int): String = buildString {
         append("/api/v1/core/conversation?requestId=")
         append(requestId.encodeForQuery())

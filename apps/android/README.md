@@ -17,6 +17,8 @@ of the latest message cancels a running request before the correction is sent.
 - Activity (top bar) lists recent requests from the state response's history page and
   links to the earlier menu (Tasks, Gmail, Messages, owner key, sign out) and to the
   fixture-based Core diagnostics screen.
+- Conversations (top bar) lists the owner's previous threads and reopens one. After
+  New conversation, the earlier thread stays on that list.
 - The app follows the system light or dark setting. Dark keeps the D175 palette; the light
   palette is pinned next to it in `AicaaThemeGuardTest`.
 - Answers render paragraphs, headings, lists, tables, code, links, and image and document

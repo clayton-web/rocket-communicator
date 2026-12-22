@@ -230,6 +230,29 @@ class ConversationScreenTest {
     }
 
     @Test
+    fun conversationsPickerListsAndOpensAPreviousThread() {
+        var opened: String? = null
+        show(
+            ConversationUiState(
+                conversationsOpen = true,
+                conversations = listOf(
+                    com.aicommunication.assistant.core.conversation.ConversationSummary(
+                        "r_old",
+                        "2026-12-19T18:00:00.000Z",
+                        "Phone conversation",
+                        true
+                    )
+                )
+            ),
+            ConversationActions(onOpenConversation = { opened = it })
+        )
+        composeRule.onNodeWithTag("conversation_picker").assertIsDisplayed()
+        composeRule.onNodeWithText("Phone conversation").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation_picker_item").performClick()
+        assertEquals("r_old", opened)
+    }
+
+    @Test
     fun activityListsRecentRequestsAndOpensOne() {
         var opened: String? = null
         composeRule.setContent {

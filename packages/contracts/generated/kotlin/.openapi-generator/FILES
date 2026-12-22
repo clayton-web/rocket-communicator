@@ -21,7 +21,9 @@ docs/CoreAttachmentKind.md
 docs/CoreAttachmentList.md
 docs/CoreAttachmentOrigin.md
 docs/CoreConversationItem.md
+docs/CoreConversationList.md
 docs/CoreConversationPage.md
+docs/CoreConversationSummary.md
 docs/CorePendingApproval.md
 docs/CoreRunVisibility.md
 docs/CoreS2ActionCopy.md
@@ -168,7 +170,9 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentKin
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentList.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreAttachmentOrigin.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationItem.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationList.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationPage.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationSummary.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CorePendingApproval.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreRunVisibility.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreS2ActionCopy.kt
