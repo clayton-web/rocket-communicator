@@ -32,7 +32,8 @@ class MessagesIntakeViewModel(
     private val access: MessagesNotificationAccess,
     private val shapeProbe: MessagesNotificationShapeProbe,
     private val repository: MessagesOwnerRepository,
-    private val onSessionInvalidated: () -> Unit
+    private val onSessionInvalidated: () -> Unit,
+    private val automaticIntake: MessagesAutomaticIntake? = null
 ) : AndroidViewModel(application) {
     private var observingStore = false
     private var selectedId: String? = null
@@ -120,6 +121,14 @@ class MessagesIntakeViewModel(
 
     fun accessSettingsIntent(): Intent = access.settingsIntent()
 
+    fun setAutomaticIntakeEnabled(enabled: Boolean) {
+        automaticIntake?.setEnabled(enabled)
+        publish()
+        if (enabled) {
+            viewModelScope.launch { automaticIntake?.flush() }
+        }
+    }
+
     private fun observeStore() {
         if (observingStore) return
         observingStore = true
@@ -153,7 +162,8 @@ class MessagesIntakeViewModel(
                 if (reviewError === UNCHANGED_ERROR) previous?.reviewError else reviewError,
                 reviewConnectivityIssue =
                 reviewConnectivityIssue ?: previous?.reviewConnectivityIssue ?: false,
-                canRetryReview = canRetryReview ?: previous?.canRetryReview ?: false
+                canRetryReview = canRetryReview ?: previous?.canRetryReview ?: false,
+                automaticIntakeEnabled = automaticIntake?.isEnabled() == true
             )
     }
 
@@ -222,7 +232,8 @@ class MessagesIntakeViewModel(
         private val access: MessagesNotificationAccess,
         private val shapeProbe: MessagesNotificationShapeProbe,
         private val repository: MessagesOwnerRepository,
-        private val onSessionInvalidated: () -> Unit
+        private val onSessionInvalidated: () -> Unit,
+        private val automaticIntake: MessagesAutomaticIntake? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -233,7 +244,8 @@ class MessagesIntakeViewModel(
                     access,
                     shapeProbe,
                     repository,
-                    onSessionInvalidated
+                    onSessionInvalidated,
+                    automaticIntake
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

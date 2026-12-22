@@ -75,3 +75,124 @@ components:
 
         Creates no canonical Task, no approval, no responsibility selection, and no TaskAssignment.
         Acceptance remains the Owner's through the existing S5 proposal review path.
+    CreateMessagesIntakeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - sourceOccurrenceId
+        - selectedText
+        - observedAt
+        - senderLabel
+      properties:
+        sourceOccurrenceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        selectedText:
+          type: string
+          minLength: 1
+          maxLength: 8192
+        observedAt:
+          type: string
+          format: date-time
+        senderLabel:
+          type: string
+          minLength: 1
+          maxLength: 256
+        senderPhone:
+          type:
+            - string
+            - 'null'
+          maxLength: 32
+      description: |
+        Automatic Messages Intelligence intake of one eligible Google Messages occurrence.
+        Does not interpret, create Tasks, or send messages.
+    MessagesIntakeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - accepted
+        - duplicate
+        - communicationEventId
+        - exclusionReason
+      properties:
+        accepted:
+          type: boolean
+        duplicate:
+          type: boolean
+        communicationEventId:
+          type:
+            - string
+            - 'null'
+        exclusionReason:
+          type:
+            - string
+            - 'null'
+          enum: [otp_or_financial, known_personal, not_professional, null]
+    CommunicationsAttentionItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - source
+        - sender
+        - receivedAt
+        - category
+        - attentionLevel
+        - state
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+          enum: [gmail, google_messages]
+        sender:
+          type: string
+        preview:
+          type:
+            - string
+            - 'null'
+        receivedAt:
+          type: string
+          format: date-time
+        category:
+          type: string
+          enum: [clients, tenants, vendors, office_industry]
+        attentionLevel:
+          type: string
+          enum: [urgent, relevant, other]
+        state:
+          type: string
+          enum: [open, keep, later, dismiss]
+        laterUntil:
+          type:
+            - string
+            - 'null'
+          format: date-time
+    CommunicationsAttentionListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommunicationsAttentionItem'
+    CreateCommunicationsAttentionDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - communicationEventId
+        - decision
+      properties:
+        communicationEventId:
+          type: string
+        decision:
+          type: string
+          enum: [keep, later, dismiss]
+        laterUntil:
+          type:
+            - string
+            - 'null'
+          format: date-time

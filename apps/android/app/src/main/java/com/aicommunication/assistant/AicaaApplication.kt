@@ -13,9 +13,12 @@ import com.aicommunication.assistant.capture.ManualCaptureUseCase
 import com.aicommunication.assistant.capture.PendingCaptureStore
 import com.aicommunication.assistant.capture.ProposalOwnerRepository
 import com.aicommunication.assistant.capture.TaskOwnerRepository
+import com.aicommunication.assistant.messages.MessagesAutomaticIntake
+import com.aicommunication.assistant.messages.MessagesAutomaticIntakeSettings
 import com.aicommunication.assistant.messages.MessagesLocalReviewStore
 import com.aicommunication.assistant.messages.MessagesNotificationShapeProbe
 import com.aicommunication.assistant.messages.MessagesOwnerRepository
+import com.aicommunication.assistant.messages.MessagesPendingIntakeStore
 import com.aicommunication.assistant.network.AndroidConnectivityMonitor
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.network.OwnerApiExecutor
@@ -87,6 +90,15 @@ class AicaaApplication : Application() {
     lateinit var messagesShapeProbe: MessagesNotificationShapeProbe
         private set
 
+    lateinit var messagesAutomaticIntakeSettings: MessagesAutomaticIntakeSettings
+        private set
+
+    lateinit var messagesPendingIntakeStore: MessagesPendingIntakeStore
+        private set
+
+    lateinit var messagesAutomaticIntake: MessagesAutomaticIntake
+        private set
+
     override fun onCreate() {
         super.onCreate()
         authConfig = AuthConfig.fromBuildConfig()
@@ -121,6 +133,15 @@ class AicaaApplication : Application() {
             )
         messagesReviewStore = MessagesLocalReviewStore()
         messagesShapeProbe = MessagesNotificationShapeProbe(enabled = BuildConfig.DEBUG)
+        messagesAutomaticIntakeSettings = MessagesAutomaticIntakeSettings.from(this)
+        messagesPendingIntakeStore = MessagesPendingIntakeStore(this)
+        messagesAutomaticIntake =
+            MessagesAutomaticIntake(
+                settings = messagesAutomaticIntakeSettings,
+                pendingStore = messagesPendingIntakeStore,
+                repository = messagesOwnerRepository,
+                recipients = recipientOwnerRepository
+            )
 
         val sessionClient =
             if (authConfig.isConfigured) {

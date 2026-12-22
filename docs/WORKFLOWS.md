@@ -57,7 +57,9 @@ Recipient email from Owner-managed Recipient records only (D087)—not hard-code
 
 **SMS / RCS boundary (D181):** one-to-one plain-text Google Messages notifications only. SMS or RCS may appear as represented by an eligible notification. Rocket does not claim direct RCS protocol/inbox access. Media-only MMS, attachments/media, first-class group conversations, historical import, guaranteed RCS completeness, conversation reconstruction, and direct SMS sending are excluded. Unidentifiable occurrences fail closed.
 
-**Future automatic mode** (non-excluded conversations interpreted without a per-message Owner "Review with Rocket") requires its own approved decision — same shape as email (D156). This section does **not** authorize automatic A10 mode, Production `INTERPRETATION_AI_ENABLED`, OAW, or D043 outbound-draft implementation.
+**Automatic Messages Intelligence (D186):** when the Owner enables automatic intake on the device and `ENABLE_MESSAGES_INTELLIGENCE` is exactly `true`, eligible professional texts may be uploaded, stored, and shown in the shared Attention experience with Keep/Later/Dismiss. This is not automatic interpretation, not sending, and not Production activation. Manual Review with Rocket remains available.
+
+**Future automatic interpretation mode** (non-excluded conversations interpreted without a per-message Owner "Review with Rocket") remains separately unauthorized. This section does **not** authorize automatic A10 interpretation, Production `INTERPRETATION_AI_ENABLED`, OAW, or D043 outbound-draft implementation.
 
 ## 4. Missed call → voice proposal _(planned — A11/A12)_
 

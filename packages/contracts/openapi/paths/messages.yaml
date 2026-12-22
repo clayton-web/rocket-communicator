@@ -81,3 +81,97 @@ paths:
                 $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
         '500':
           $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/messages/intake:
+    post:
+      operationId: createMessagesIntake
+      tags: [Messages]
+      summary: Automatically intake one eligible Google Messages occurrence
+      description: |
+        Owner-authenticated automatic Messages Intelligence intake. Unavailable unless
+        `ENABLE_MESSAGES_INTELLIGENCE` is exactly `"true"`. Filters OTP, financial, known
+        personal, and non-professional content before persistence. Reuses CommunicationEvent,
+        TemporaryCommunicationExcerpt, and EmailAttention. Does not interpret or send.
+      parameters:
+        - $ref: '../components/parameters.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/CreateMessagesIntakeRequest'
+      responses:
+        '200':
+          description: Intake accepted, treated as duplicate, or excluded without persistence.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/MessagesIntakeResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Messages Intelligence surface unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '428':
+          $ref: '../components/responses.yaml#/components/responses/PreconditionRequired'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/attention/communications:
+    get:
+      operationId: listCommunicationsAttention
+      tags: [Messages]
+      summary: List shared Email and Messages attention items
+      description: |
+        Shared attention list for Email Intelligence and Messages Intelligence items.
+        Available when either intelligence flag is exactly `"true"`.
+      responses:
+        '200':
+          description: Surfaced attention items
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CommunicationsAttentionListResponse'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Attention communications surface unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'
+  /api/v1/attention/communications/decisions:
+    post:
+      operationId: createCommunicationsAttentionDecision
+      tags: [Messages]
+      summary: Record Keep, Later, or Dismiss for a shared attention item
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../openapi.yaml#/components/schemas/CreateCommunicationsAttentionDecisionRequest'
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/EmailIntelligenceDecisionResponse'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          description: Item not found or surface unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '../components/responses.yaml#/components/responses/InternalError'

@@ -139,6 +139,23 @@ export {
   buildEmailIntelligenceDraftEditAuditNote,
   buildEmailIntelligenceSendAuditNote,
 } from './value-objects/email-intelligence.js';
+export {
+  PERSONAL_RELATIONSHIP_LABELS,
+  normalizeMessagesPhoneNumber,
+  looksLikeMessagesPhoneNumber,
+  isPersonalRelationshipLabel,
+  isMessagesOtpOrFinancial,
+  matchMessagesContact,
+  recognizeProfessionalMessage,
+  decideMessagesIntake,
+  buildMessagesAttentionAuditNote,
+} from './value-objects/messages-intelligence.js';
+export type {
+  MessagesRecognitionContact,
+  MessagesRecognitionInput,
+  MessagesIntakeExclusionReason,
+  MessagesIntakeDecision,
+} from './value-objects/messages-intelligence.js';
 export type {
   GmailPersistPolicy,
   EmailAttentionCategory,
