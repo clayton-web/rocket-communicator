@@ -140,6 +140,8 @@ describe('OL-002 conversational learning cycle', () => {
     const active = await db.prisma.coreKnowledgeEntry.findMany({
       where: { organizationId: owner.organizationId, ownerId: owner.ownerId, status: 'active' },
     });
+    expect(active).toHaveLength(2);
+    expect(active.some((row) => row.authorization === 'explicit_standing')).toBe(true);
     expect(active.some((row) => row.authorization === 'owner_confirmed')).toBe(true);
     await answer(confirmed.requestId, 'Saved the confirmed preference.');
 
@@ -149,12 +151,18 @@ describe('OL-002 conversational learning cycle', () => {
     );
     const pLater = await queuedPrompt(later.requestId);
     expect(pLater).toContain('Authorized professional knowledge');
-    expect(pLater.toLowerCase()).toMatch(/availability|monthly rent first/);
+    expect(pLater.toLowerCase()).toContain('monthly rent first');
+    expect(pLater.toLowerCase()).toContain('availability');
     const laterExec = await db.prisma.coreExecution.findFirst({
       where: { requestId: later.requestId },
     });
-    const refs = laterExec?.contextRefs as { knowledgeEntries?: Array<{ id: string }> };
-    expect(refs.knowledgeEntries?.length).toBeGreaterThan(0);
+    const refs = laterExec?.contextRefs as {
+      knowledgeEntries?: Array<{ id: string; revision: number }>;
+    };
+    expect(refs.knowledgeEntries?.map((item) => item.id).sort()).toEqual(
+      active.map((row) => row.id).sort(),
+    );
+    expect(refs.knowledgeEntries?.every((item) => item.revision >= 1)).toBe(true);
     expect(JSON.stringify(refs)).not.toContain('monthly rent first');
     await answer(later.requestId, 'Synthetic ad draft for Pine Street.');
 
@@ -172,20 +180,47 @@ describe('OL-002 conversational learning cycle', () => {
     expect(await queuedPrompt(other.requestId)).not.toContain('Authorized professional knowledge');
     vi.mocked(requireOwnerSession).mockResolvedValue(owner);
 
-    const correction = await ask(
+    const standingId = active.find((row) => row.authorization === 'explicit_standing')!.id;
+    const confirmedId = active.find((row) => row.authorization === 'owner_confirmed')!.id;
+    const contradiction = await ask(
       'ol2-c5-0001',
       'From now on, always put availability first, then the rent, in public rental ads.',
+    );
+    const contradictionPrompt = await queuedPrompt(contradiction.requestId);
+    expect(contradictionPrompt).toContain('contradicts saved instruction');
+    expect(contradictionPrompt).toContain(standingId);
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(2);
+    await answer(contradiction.requestId, 'Kept the existing instructions.');
+
+    const correction = await ask(
+      'ol2-c5-0001b',
+      'From now on, instead of putting the monthly rent first, always put availability first in public rental ads. Replace ' +
+        standingId +
+        '.',
     );
     expect(await queuedPrompt(correction.requestId)).toContain('Saved standing instruction');
     const afterCorrect = await db.prisma.coreKnowledgeEntry.findMany({
       where: { organizationId: owner.organizationId, status: 'active' },
     });
+    expect(afterCorrect.some((row) => row.id === confirmedId)).toBe(true);
     expect(afterCorrect.some((row) => /availability first/i.test(row.body))).toBe(true);
+    expect(afterCorrect.some((row) => row.id === standingId)).toBe(false);
     await answer(correction.requestId, 'Updated the standing instruction.');
 
-    const retract = await ask('ol2-c5-0002', 'Retract the saved rental ad preference.');
-    expect(await queuedPrompt(retract.requestId)).toContain('Retracted saved instruction');
-    await answer(retract.requestId, 'Retracted.');
+    const retractStanding = await ask(
+      'ol2-c5-0002',
+      'Retract saved instruction ' +
+        afterCorrect.find((row) => /availability first/i.test(row.body))!.id,
+    );
+    expect(await queuedPrompt(retractStanding.requestId)).toContain('Retracted saved instruction');
+    await answer(retractStanding.requestId, 'Retracted the replacement.');
+    const retractConfirmed = await ask('ol2-c5-0002b', 'Retract saved instruction ' + confirmedId);
+    expect(await queuedPrompt(retractConfirmed.requestId)).toContain('Retracted saved instruction');
+    await answer(retractConfirmed.requestId, 'Retracted the confirmed preference.');
 
     const afterRetract = await ask(
       'ol2-c5-0003',
@@ -351,6 +386,148 @@ describe('OL-002 conversational learning cycle', () => {
     if (!prompt.includes('Authorized professional knowledge')) {
       expect(refs?.knowledgeEntries ?? []).toHaveLength(0);
     }
+  });
+
+  it('keeps compatible same-topic instructions active and injects both later', async () => {
+    const standing = await ask(
+      'ol2-co-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(standing.requestId, 'Saved rent rule.');
+    const inferred = await ask(
+      'ol2-co-0002',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    await answer(inferred.requestId, 'Proposal ready.');
+    const confirmed = await ask('ol2-co-0003', 'Yes', inferred.requestId);
+    await answer(confirmed.requestId, 'Saved availability rule.');
+    const active = await db.prisma.coreKnowledgeEntry.findMany({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    expect(active).toHaveLength(2);
+    const later = await ask(
+      'ol2-co-0004',
+      'Write a public rental ad for a synthetic 1 bed on Pine Street.',
+    );
+    const prompt = await queuedPrompt(later.requestId);
+    expect(prompt.toLowerCase()).toContain('monthly rent first');
+    expect(prompt.toLowerCase()).toContain('availability');
+    const execution = await db.prisma.coreExecution.findFirst({
+      where: { requestId: later.requestId },
+    });
+    const refs = execution?.contextRefs as {
+      knowledgeEntries?: Array<{ id: string; revision: number }>;
+    };
+    expect(refs.knowledgeEntries?.map((item) => item.id).sort()).toEqual(
+      active.map((row) => row.id).sort(),
+    );
+  });
+
+  it('does not insert a duplicate standing instruction', async () => {
+    const first = await ask(
+      'ol2-dup-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(first.requestId, 'Saved.');
+    const saved = await db.prisma.coreKnowledgeEntry.findFirst({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    const second = await ask(
+      'ol2-dup-0002',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    expect(await queuedPrompt(second.requestId)).toContain('already saved as ' + saved!.id);
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(1);
+  });
+
+  it('supersedes only the named entry and keeps a compatible same-topic entry', async () => {
+    const standing = await ask(
+      'ol2-rep-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(standing.requestId, 'Saved rent rule.');
+    const inferred = await ask(
+      'ol2-rep-0002',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    await answer(inferred.requestId, 'Proposal ready.');
+    await ask('ol2-rep-0003', 'Yes', inferred.requestId);
+    const before = await db.prisma.coreKnowledgeEntry.findMany({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    const rentId = before.find((row) => /monthly rent first/i.test(row.body))!.id;
+    const availabilityId = before.find((row) => /availability/i.test(row.body))!.id;
+    const replace = await ask(
+      'ol2-rep-0004',
+      'From now on, replace ' + rentId + ' and always put the price first in public rental ads.',
+    );
+    expect(await queuedPrompt(replace.requestId)).toContain('Saved standing instruction');
+    const after = await db.prisma.coreKnowledgeEntry.findMany({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    expect(after.some((row) => row.id === availabilityId)).toBe(true);
+    expect(after.some((row) => row.id === rentId)).toBe(false);
+    expect(after.some((row) => /price first/i.test(row.body))).toBe(true);
+  });
+
+  it('asks which entry to replace when replacement phrasing is ambiguous', async () => {
+    const first = await ask(
+      'ol2-amb-rep-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(first.requestId, 'Saved rent rule.');
+    const inferred = await ask(
+      'ol2-amb-rep-0002',
+      'I think public rental ads read better when availability comes right after the rent.',
+    );
+    await answer(inferred.requestId, 'Proposal ready.');
+    await ask('ol2-amb-rep-0003', 'Yes', inferred.requestId);
+    const ambiguous = await ask(
+      'ol2-amb-rep-0004',
+      'From now on, update the public rental ad instruction and always mention the parking stall.',
+    );
+    expect(await queuedPrompt(ambiguous.requestId)).toMatch(
+      /More than one saved instruction matches|could not tell which saved instruction/,
+    );
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(2);
+  });
+
+  it('does not discard a validated entry when a new instruction contradicts it', async () => {
+    const standing = await ask(
+      'ol2-con-0001',
+      'From now on, always put the monthly rent first in public rental ads.',
+    );
+    await answer(standing.requestId, 'Saved.');
+    const saved = await db.prisma.coreKnowledgeEntry.findFirst({
+      where: { organizationId: owner.organizationId, status: 'active' },
+    });
+    const conflict = await ask(
+      'ol2-con-0002',
+      'From now on, always put availability first in public rental ads.',
+    );
+    const prompt = await queuedPrompt(conflict.requestId);
+    expect(prompt).toContain('contradicts saved instruction');
+    expect(prompt).toContain(saved!.id);
+    expect(
+      await db.prisma.coreKnowledgeEntry.count({
+        where: { organizationId: owner.organizationId, status: 'active' },
+      }),
+    ).toBe(1);
+    expect(
+      (
+        await db.prisma.coreKnowledgeEntry.findFirst({
+          where: { organizationId: owner.organizationId, status: 'active' },
+        })
+      )?.id,
+    ).toBe(saved!.id);
   });
 
   it('does not start an automatic review after ten tasks', async () => {

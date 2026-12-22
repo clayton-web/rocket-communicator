@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyLearningSignal,
   conflictsWithPolicy,
+  knowledgeContradicts,
   privacyRejectReason,
   selectRelevantKnowledge,
 } from '@/lib/core/g1/knowledge';
@@ -106,5 +107,29 @@ describe('OL-002 knowledge classification', () => {
         { ...rows[0]!, status: 'retracted' },
       ]).selected,
     ).toHaveLength(0);
+  });
+
+  it('treats compatible same-topic instructions as non-contradictory', () => {
+    expect(
+      knowledgeContradicts(
+        'Put the monthly rent first in public rental ads.',
+        'Availability comes right after the rent.',
+      ),
+    ).toBe(false);
+  });
+
+  it('detects conflicting ordering and opposite polarity', () => {
+    expect(
+      knowledgeContradicts(
+        'Put the monthly rent first in public rental ads.',
+        'Put availability first in public rental ads.',
+      ),
+    ).toBe(true);
+    expect(
+      knowledgeContradicts(
+        'Always include parking in public rental ads.',
+        'Never include parking in public rental ads.',
+      ),
+    ).toBe(true);
   });
 });

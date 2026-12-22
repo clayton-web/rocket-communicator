@@ -32,6 +32,8 @@ const NATURAL_REJECT =
 const RETRACT =
   /\bretract\b|\bstop using (the )?(saved |standing )?(instruction|preference|knowledge)\b|\bremove (the )?(saved |standing )?(instruction|preference|knowledge)\b/i;
 const PROPOSAL_ID = /\bkp_[a-f0-9]{32}\b/i;
+const ENTRY_ID = /\b(?:ke|kp)_[a-f0-9]{32}\b/i;
+const REPLACE_PHRASE = /\b(instead of|replace|change|update)\b/i;
 const INFERRED =
   /\b(i prefer|i think|ads? read better|prefer putting|should (always )?put|usually)\b/i;
 const CORRECTION_FORMAT =
@@ -96,6 +98,66 @@ export function privacyRejectReason(text: string): string | null {
 
 export function conflictsWithPolicy(text: string): boolean {
   return POLICY_CONFLICT.test(text);
+}
+
+const CONTENT_STOP = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'always',
+  'put',
+  'first',
+  'public',
+  'rental',
+  'ads',
+]);
+
+function contentTokens(text: string): Set<string> {
+  return new Set(
+    (text.toLowerCase().match(/[a-z][a-z-]{2,}/g) ?? []).filter(
+      (token) => !CONTENT_STOP.has(token),
+    ),
+  );
+}
+
+function firstSubject(text: string): string | null {
+  const match =
+    /\b(?:put|place|show)\s+(?:the\s+)?([a-z][a-z\s-]{1,40}?)\s+first\b/i.exec(text) ??
+    /\b([a-z][a-z\s-]{1,40}?)\s+first\b/i.exec(text);
+  if (!match?.[1]) return null;
+  return normalizeBody(match[1].replace(/\b(in|on|for)\b.*$/, ''));
+}
+
+function polarity(text: string): 'pos' | 'neg' | null {
+  if (/\b(never|do not|don't|exclude|without)\b/i.test(text)) return 'neg';
+  if (/\b(always|include|including)\b/i.test(text)) return 'pos';
+  return null;
+}
+
+/** Simple ordering or polarity contradictions on overlapping terms. */
+export function knowledgeContradicts(left: string, right: string): boolean {
+  const leftFirst = firstSubject(left);
+  const rightFirst = firstSubject(right);
+  if (leftFirst && rightFirst && leftFirst !== rightFirst) return true;
+  const leftPolarity = polarity(left);
+  const rightPolarity = polarity(right);
+  if (leftPolarity && rightPolarity && leftPolarity !== rightPolarity) {
+    const rightTokens = contentTokens(right);
+    return [...contentTokens(left)].some((token) => rightTokens.has(token));
+  }
+  return false;
+}
+
+function namedEntryId(message: string): string | null {
+  return ENTRY_ID.exec(message)?.[0]?.toLowerCase() ?? null;
+}
+
+function hasReplacementPhrase(message: string): boolean {
+  return REPLACE_PHRASE.test(message);
 }
 
 function collectionFor(message: string): InstructionFolder | null {
@@ -166,8 +228,9 @@ function extractInferredBody(message: string): string {
 
 export function classifyLearningSignal(message: string): LearningSignal {
   const proposalId = PROPOSAL_ID.exec(message)?.[0]?.toLowerCase() ?? null;
-  if (RETRACT.test(message) || (proposalId && /\bretract\b/i.test(message))) {
-    return { kind: 'retract', proposalId };
+  const entryId = ENTRY_ID.exec(message)?.[0]?.toLowerCase() ?? null;
+  if (RETRACT.test(message) || (entryId && /\bretract\b/i.test(message))) {
+    return { kind: 'retract', proposalId: entryId };
   }
   if (
     REJECT.test(message) ||
@@ -310,31 +373,116 @@ async function bindDirectReplyProposal(
   return { ok: true, proposal };
 }
 
-async function supersedeTopic(
+function activeConflicts(
+  active: readonly CoreKnowledgeRecord[],
+  collection: string,
+  topic: string,
+  body: string,
+  exceptId?: string,
+): CoreKnowledgeRecord[] {
+  return active.filter(
+    (row) =>
+      row.id !== exceptId &&
+      row.collection === collection &&
+      row.topic === topic &&
+      knowledgeContradicts(row.body, body),
+  );
+}
+
+function distinctiveHits(entry: CoreKnowledgeRecord, message: string): number {
+  const tokens = [...contentTokens(entry.body)];
+  return tokens.filter((token) => new RegExp('\\b' + token + '\\b', 'i').test(message)).length;
+}
+
+function insteadOfClause(message: string): string | null {
+  const match = /\binstead of\s+(.+?)(?:,|\.|$)/i.exec(message);
+  return match?.[1] ? normalizeBody(match[1]) : null;
+}
+
+function replacementTargets(
+  message: string,
+  body: string,
+  active: readonly CoreKnowledgeRecord[],
+): { readonly ids: CoreKnowledgeRecord[]; readonly asked: boolean } {
+  const named = namedEntryId(message);
+  if (named) {
+    return {
+      ids: active.filter((row) => row.id === named || row.proposalId === named),
+      asked: true,
+    };
+  }
+  if (!hasReplacementPhrase(message)) return { ids: [], asked: false };
+
+  const clause = insteadOfClause(message);
+  if (clause) {
+    const clauseHits = active.filter((row) => normalizeBody(row.body).includes(clause));
+    if (clauseHits.length > 0) return { ids: clauseHits, asked: true };
+  }
+
+  const contradicted = active.filter((row) => knowledgeContradicts(row.body, body));
+  if (contradicted.length === 1) return { ids: contradicted, asked: true };
+  if (contradicted.length > 1) return { ids: contradicted, asked: true };
+
+  const ranked = active
+    .map((row) => ({ row, hits: distinctiveHits(row, message) }))
+    .filter((item) => item.hits > 0);
+  const best = Math.max(0, ...ranked.map((item) => item.hits));
+  return {
+    ids: ranked.filter((item) => item.hits === best).map((item) => item.row),
+    asked: true,
+  };
+}
+
+async function supersedeOne(
   db: DbClient,
   organizationId: string,
   ownerId: string,
-  topic: string,
-  exceptId?: string,
-): Promise<CoreKnowledgeRecord | null> {
-  const { listKnowledgeForOwner, updateKnowledgeStatus } = await loadCoreIndex();
-  const active = await listKnowledgeForOwner(db, organizationId, ownerId, 'active');
-  let previous: CoreKnowledgeRecord | null = null;
-  for (const row of active) {
-    if (row.topic !== topic || row.id === exceptId) continue;
-    await updateKnowledgeStatus(db, organizationId, ownerId, row.id, 'superseded');
-    previous = row;
-  }
-  return previous;
+  id: string,
+): Promise<void> {
+  const { updateKnowledgeStatus } = await loadCoreIndex();
+  await updateKnowledgeStatus(db, organizationId, ownerId, id, 'superseded');
 }
 
 async function confirmProposal(
   db: DbClient,
   owner: { organizationId: string; actorId: string },
   proposal: CoreKnowledgeRecord,
+  message: string,
 ): Promise<string> {
-  await supersedeTopic(db, owner.organizationId, owner.actorId, proposal.topic, proposal.id);
-  const { updateKnowledgeStatus } = await loadCoreIndex();
+  const { listKnowledgeForOwner, updateKnowledgeStatus } = await loadCoreIndex();
+  const active = await listKnowledgeForOwner(db, owner.organizationId, owner.actorId, 'active');
+  const duplicate = active.find(
+    (row) =>
+      row.collection === proposal.collection &&
+      row.fingerprint === proposal.fingerprint &&
+      row.id !== proposal.id,
+  );
+  if (duplicate) {
+    return 'That preference is already saved as ' + duplicate.id + '.';
+  }
+  const replacement = replacementTargets(message, proposal.body, active);
+  if (replacement.asked && replacement.ids.length !== 1) {
+    return replacement.ids.length === 0
+      ? 'I could not tell which saved instruction to replace. Reply with the entry id.'
+      : 'More than one saved instruction matches. Reply with the entry id to replace.';
+  }
+  const conflicts = activeConflicts(
+    active,
+    proposal.collection,
+    proposal.topic,
+    proposal.body,
+    proposal.id,
+  ).filter((row) => row.id !== replacement.ids[0]?.id);
+  if (conflicts.length > 0 && replacement.ids.length === 0) {
+    return (
+      'That preference contradicts saved instruction ' +
+      conflicts.map((row) => row.id).join(', ') +
+      '. Replace or retract that entry before saving this one.'
+    );
+  }
+  if (replacement.ids[0]) {
+    await supersedeOne(db, owner.organizationId, owner.actorId, replacement.ids[0].id);
+  }
   const saved = await updateKnowledgeStatus(
     db,
     owner.organizationId,
@@ -390,29 +538,64 @@ export async function applyLearningTurn(
           'I did not save that instruction because it does not clearly belong to rental services, documents, or administration.';
       } else {
         const topic = topicFor(signal.body, collection);
-        const previous = await supersedeTopic(db, owner.organizationId, owner.actorId, topic);
-        const saved = await createKnowledgeEntry(db, {
-          organizationId: owner.organizationId,
-          ownerId: owner.actorId,
-          collection,
-          userScope: 'professional',
-          kind: 'standing_instruction',
-          status: 'active',
-          authorization: 'explicit_standing',
-          body: signal.body,
-          keywords: keywordsFor(signal.body, collection),
-          topic,
-          fingerprint: fingerprintOf(collection, signal.body),
-          sourceRequestId: requestId,
-          supersedesId: previous?.id ?? null,
-          revision: (previous?.revision ?? 0) + 1,
-        });
-        notice =
-          'Saved standing instruction ' +
-          saved.id +
-          ' for ' +
-          collection +
-          '. You can correct or retract it.';
+        const fingerprint = fingerprintOf(collection, signal.body);
+        const active = await listKnowledgeForOwner(
+          db,
+          owner.organizationId,
+          owner.actorId,
+          'active',
+        );
+        const duplicate = active.find(
+          (row) => row.collection === collection && row.fingerprint === fingerprint,
+        );
+        if (duplicate) {
+          notice = 'That instruction is already saved as ' + duplicate.id + '.';
+        } else {
+          const replacement = replacementTargets(message, signal.body, active);
+          if (replacement.asked && replacement.ids.length !== 1) {
+            notice =
+              replacement.ids.length === 0
+                ? 'I could not tell which saved instruction to replace. Reply with the entry id.'
+                : 'More than one saved instruction matches. Reply with the entry id to replace.';
+          } else {
+            const conflicts = activeConflicts(active, collection, topic, signal.body).filter(
+              (row) => row.id !== replacement.ids[0]?.id,
+            );
+            if (conflicts.length > 0 && replacement.ids.length === 0) {
+              notice =
+                'That instruction contradicts saved instruction ' +
+                conflicts.map((row) => row.id).join(', ') +
+                '. Replace or retract that entry before saving this one.';
+            } else {
+              const previous = replacement.ids[0] ?? null;
+              if (previous) {
+                await supersedeOne(db, owner.organizationId, owner.actorId, previous.id);
+              }
+              const saved = await createKnowledgeEntry(db, {
+                organizationId: owner.organizationId,
+                ownerId: owner.actorId,
+                collection,
+                userScope: 'professional',
+                kind: 'standing_instruction',
+                status: 'active',
+                authorization: 'explicit_standing',
+                body: signal.body,
+                keywords: keywordsFor(signal.body, collection),
+                topic,
+                fingerprint,
+                sourceRequestId: requestId,
+                supersedesId: previous?.id ?? null,
+                revision: (previous?.revision ?? 0) + 1,
+              });
+              notice =
+                'Saved standing instruction ' +
+                saved.id +
+                ' for ' +
+                collection +
+                '. You can correct or retract it.';
+            }
+          }
+        }
       }
     } else if (signal.kind === 'inferred') {
       const privacy = privacyRejectReason(signal.body);
@@ -472,7 +655,7 @@ export async function applyLearningTurn(
         if (!bound.ok) notice = bound.notice;
         else proposal = bound.proposal;
       }
-      if (proposal) notice = await confirmProposal(db, owner, proposal);
+      if (proposal) notice = await confirmProposal(db, owner, proposal, message);
     } else if (signal.kind === 'reject') {
       let proposal: CoreKnowledgeRecord | null = null;
       if (signal.proposalId) {
