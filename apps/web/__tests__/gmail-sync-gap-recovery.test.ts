@@ -123,6 +123,14 @@ describe('Gmail Inbox gap recovery', () => {
         historyState: 'resync_required',
         status: 'resync_required',
         lastSuccessAt: new Date('2026-12-01T21:50:00.000Z'),
+        lastErrorAt: new Date('2026-12-22T11:00:00.000Z'),
+        lastErrorCode: 'invalid_history',
+      },
+    });
+    await db.prisma.auditEvent.deleteMany({
+      where: {
+        organizationId: org,
+        action: { in: ['gmail_gap_recovery_cursor', 'gmail_gap_recovery_skip'] },
       },
     });
   });
@@ -171,7 +179,8 @@ describe('Gmail Inbox gap recovery', () => {
     });
     expect(second.run.outcome).toBe('succeeded');
     expect(second.run.eventsCreated).toBe(1);
-    expect(second.run.historyIdAfter).toBe('5100');
+    expect(second.run.historyIdAfter).toBe('5000');
+    expect(secondClient.getProfile).not.toHaveBeenCalled();
     expect(vi.mocked(secondClient.listMessages!).mock.calls[0]?.[0]?.q).toBe(firstQuery);
     await expect(
       db.prisma.communicationEvent.count({ where: { organizationId: org } }),
@@ -179,7 +188,7 @@ describe('Gmail Inbox gap recovery', () => {
     const done = await getCommunicationAccountByOrganization(db.prisma, org);
     expect(done?.status).toBe('connected');
     expect(done?.historyState).toBe('valid');
-    expect(done?.historyId).toBe('5100');
+    expect(done?.historyId).toBe('5000');
   });
 
   it('does not shrink the recovery window when lastSyncAt moves during a partial batch', () => {
@@ -314,5 +323,144 @@ describe('Gmail Inbox gap recovery', () => {
     const account = await getCommunicationAccountByOrganization(db.prisma, org);
     expect(account?.historyId).toBe('5400');
     expect(account?.historyState).toBe('valid');
+  });
+
+  it('does not stall when newer skipped messages fill the per-run examine budget', async () => {
+    const skippedIds = Array.from({ length: 101 }, (_, index) => `skip_${index}`);
+    const messageIds = [...skippedIds, 'msg_after_skips'];
+    const clientFor = () => {
+      const client = recoveryClient({ historyId: '6100', messageIds });
+      client.getMessage = vi.fn(async ({ messageId }) => {
+        if (messageId.startsWith('skip_')) {
+          return {
+            ...inboxMessage(messageId),
+            payload: {
+              ...inboxMessage(messageId).payload,
+              headers: [
+                ...inboxMessage(messageId).payload.headers,
+                { name: 'X-Rocket-Generated', value: 'owner-event-notification' },
+              ],
+            },
+          };
+        }
+        if (messageId === 'msg_gone') {
+          throw new GmailSyncError('malformed_message');
+        }
+        return inboxMessage(messageId);
+      });
+      return client;
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_gap_skips_1'), {
+      gmailClient: clientFor(),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(first.run.outcome).toBe('partial');
+    expect(first.run.eventsCreated).toBe(0);
+    await expect(
+      getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_after_skips'),
+    ).resolves.toBeNull();
+
+    const second = await runOwnerGmailSync(ctx('req_gap_skips_2'), {
+      gmailClient: clientFor(),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.eventsCreated).toBe(1);
+    await expect(
+      getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_after_skips'),
+    ).resolves.not.toBeNull();
+    await expect(
+      db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { startsWith: 'skip_' } },
+      }),
+    ).resolves.toBe(0);
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.historyState).toBe('valid');
+    expect(account?.historyId).toBe('6100');
+  });
+
+  it('reaches Inbox mail beyond the first 1,000 listed messages across runs', async () => {
+    const messageIds = Array.from({ length: 1001 }, (_, index) => `bulk_${index}`);
+    const pagedClient = () => {
+      const client = recoveryClient({ historyId: '6200', messageIds: [] });
+      client.listMessages = vi.fn(async ({ pageToken }) => {
+        const start = pageToken ? Number(pageToken) : 0;
+        const slice = messageIds.slice(start, start + 100);
+        return {
+          messages: slice.map((id) => ({ id })),
+          nextPageToken: start + 100 < messageIds.length ? String(start + 100) : undefined,
+        };
+      });
+      return client;
+    };
+
+    let lastOutcome = 'partial';
+    for (let attempt = 0; attempt < 25 && lastOutcome === 'partial'; attempt += 1) {
+      const result = await runOwnerGmailSync(ctx(`req_gap_bulk_${attempt}`), {
+        gmailClient: pagedClient(),
+        getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+      });
+      lastOutcome = result.run.outcome;
+    }
+    expect(lastOutcome).toBe('succeeded');
+    await expect(
+      getCommunicationEventByProviderMessageId(db.prisma, org, 'bulk_1000'),
+    ).resolves.not.toBeNull();
+    await expect(
+      db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { startsWith: 'bulk_' } },
+      }),
+    ).resolves.toBe(1001);
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.historyId).toBe('6200');
+    expect(account?.historyState).toBe('valid');
+  }, 30_000);
+
+  it('keeps the first recovery historyId when later mail leaves the Inbox before completion', async () => {
+    const messageIds = Array.from(
+      { length: MAX_MESSAGES_PER_RUN + 1 },
+      (_, index) => `cur_${index}`,
+    );
+    const first = await runOwnerGmailSync(ctx('req_gap_cursor_1'), {
+      gmailClient: recoveryClient({ historyId: '7000', messageIds }),
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(first.run.outcome).toBe('partial');
+
+    const secondClient = recoveryClient({ historyId: '7999', messageIds });
+    const second = await runOwnerGmailSync(ctx('req_gap_cursor_2'), {
+      gmailClient: secondClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.historyIdAfter).toBe('7000');
+    expect(secondClient.getProfile).not.toHaveBeenCalled();
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.historyId).toBe('7000');
+
+    const incrementalClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async () => ({
+        historyId: '7100',
+        history: [{ id: '7050', messagesAdded: [{ message: { id: 'msg_left_inbox' } }] }],
+      })),
+      getMessage: vi.fn(async () => inboxMessage('msg_left_inbox')),
+    };
+    const incremental = await runOwnerGmailSync(ctx('req_gap_cursor_hist'), {
+      gmailClient: incrementalClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(incremental.run.outcome).toBe('succeeded');
+    expect(incrementalClient.listHistory).toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      startHistoryId: '7000',
+      pageToken: undefined,
+    });
+    await expect(
+      getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_left_inbox'),
+    ).resolves.not.toBeNull();
   });
 });

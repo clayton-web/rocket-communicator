@@ -62,6 +62,9 @@ export const GMAIL_GAP_RECOVERY_SAFETY_MARGIN_MS = 2 * 24 * 60 * 60 * 1000;
 /** Soft cap on users.messages.list pages scanned in one recovery invocation. */
 export const MAX_GMAIL_LIST_PAGES_PER_RUN = 10;
 
+const GMAIL_GAP_RECOVERY_CURSOR_ACTION = 'gmail_gap_recovery_cursor';
+const GMAIL_GAP_RECOVERY_SKIP_ACTION = 'gmail_gap_recovery_skip';
+
 export interface GmailSyncEngineDeps {
   gmailClient?: GmailApiClient;
   getAccessToken?: GmailAccessTokenProvider;
@@ -141,6 +144,7 @@ function systemAudit(input: {
   now: string;
   requestId?: string;
   outcome?: 'succeeded' | 'failed';
+  note?: string;
 }): CreateAuditEventInput {
   return {
     id: newId('audit'),
@@ -152,6 +156,7 @@ function systemAudit(input: {
     outcome: input.outcome ?? 'succeeded',
     requestId: input.requestId,
     recordedAt: input.now,
+    note: input.note,
   };
 }
 
@@ -851,6 +856,72 @@ async function runHistoryCursorReseed(
  * Capture the current profile historyId before listing, persist through the existing
  * history-page transaction, and advance the cursor only after the bounded window is done.
  */
+function gapRecoverySince(account: CommunicationAccount): Date | null {
+  const anchor = account.lastErrorAt ?? account.lastSuccessAt ?? account.connectedAt;
+  return anchor ? new Date(anchor) : null;
+}
+
+async function loadGapRecoveryCheckpoint(
+  ctx: GmailAccountSyncContext,
+  account: CommunicationAccount,
+): Promise<{ capturedHistoryId: string | null; skippedIds: Set<string> }> {
+  const since = gapRecoverySince(account);
+  const rows = await ctx.db.auditEvent.findMany({
+    where: {
+      organizationId: ctx.organizationId,
+      communicationAccountId: account.id,
+      action: { in: [GMAIL_GAP_RECOVERY_CURSOR_ACTION, GMAIL_GAP_RECOVERY_SKIP_ACTION] },
+      ...(since ? { recordedAt: { gt: since } } : {}),
+    },
+    select: { action: true, note: true },
+    orderBy: { recordedAt: 'asc' },
+  });
+  let capturedHistoryId: string | null = null;
+  const skippedIds = new Set<string>();
+  for (const row of rows) {
+    if (row.action === GMAIL_GAP_RECOVERY_CURSOR_ACTION && row.note) {
+      capturedHistoryId = row.note;
+    }
+    if (row.action === GMAIL_GAP_RECOVERY_SKIP_ACTION && row.note) {
+      skippedIds.add(row.note);
+    }
+  }
+  return { capturedHistoryId, skippedIds };
+}
+
+async function recordGapRecoveryAudit(
+  ctx: GmailAccountSyncContext,
+  runtime: DbRuntime,
+  account: CommunicationAccount,
+  runId: string,
+  action: string,
+  note: string,
+): Promise<void> {
+  await runtime.createAuditEvent(
+    ctx.db,
+    ctx.actor.kind === 'owner'
+      ? ownerAudit({
+          action,
+          organizationId: ctx.organizationId,
+          ownerId: ctx.actor.ownerId,
+          communicationAccountId: account.id,
+          gmailSyncRunId: runId,
+          now: ctx.now,
+          requestId: ctx.requestId,
+          note,
+        })
+      : systemAudit({
+          action,
+          organizationId: ctx.organizationId,
+          systemId: ctx.actor.systemId,
+          communicationAccountId: account.id,
+          now: ctx.now,
+          requestId: ctx.requestId,
+          note,
+        }),
+  );
+}
+
 async function runInboxGapRecovery(
   ctx: GmailAccountSyncContext,
   runtime: DbRuntime,
@@ -860,8 +931,20 @@ async function runInboxGapRecovery(
   runId: string,
 ): Promise<OwnerGmailSyncResult> {
   const listMessages = gmailClient.listMessages ?? defaultListMessages;
-  const profile = await gmailClient.getProfile(accessToken);
-  const capturedHistoryId = String(profile.historyId);
+  const checkpoint = await loadGapRecoveryCheckpoint(ctx, account);
+  let capturedHistoryId = checkpoint.capturedHistoryId;
+  if (!capturedHistoryId) {
+    const profile = await gmailClient.getProfile(accessToken);
+    capturedHistoryId = String(profile.historyId);
+    await recordGapRecoveryAudit(
+      ctx,
+      runtime,
+      account,
+      runId,
+      GMAIL_GAP_RECOVERY_CURSOR_ACTION,
+      capturedHistoryId,
+    );
+  }
   const persistPolicy = resolveGmailPersistPolicy();
   const labelIdsToList = ['INBOX', ...persistPolicy.additionalLabelIds];
   const query = gmailGapRecoveryAfterQuery({
@@ -873,11 +956,11 @@ async function runInboxGapRecovery(
   const listedIds: string[] = [];
   const seenIds = new Set<string>();
   let listingIncomplete = false;
+  const maxExamined = MAX_MESSAGES_PER_RUN * 2;
 
   for (const labelId of labelIdsToList) {
     let pageToken: string | undefined;
-    let pagesProcessed = 0;
-    while (pagesProcessed < MAX_GMAIL_LIST_PAGES_PER_RUN) {
+    while (listedIds.length < maxExamined) {
       const page = await listMessages({
         accessToken,
         labelIds: [labelId],
@@ -885,44 +968,51 @@ async function runInboxGapRecovery(
         pageToken,
         maxResults: 100,
       });
-      for (const message of page.messages) {
-        if (!seenIds.has(message.id)) {
-          seenIds.add(message.id);
-          listedIds.push(message.id);
+      const pageIds = page.messages.map((message) => message.id);
+      const existing = await runtime.listCommunicationEventsByProviderMessageIds(
+        ctx.db,
+        ctx.organizationId,
+        pageIds,
+      );
+      const existingIds = new Set(existing.map((event) => event.providerMessageId));
+      for (const messageId of pageIds) {
+        if (seenIds.has(messageId)) {
+          continue;
+        }
+        seenIds.add(messageId);
+        if (existingIds.has(messageId) || checkpoint.skippedIds.has(messageId)) {
+          continue;
+        }
+        listedIds.push(messageId);
+        if (listedIds.length >= maxExamined) {
+          break;
         }
       }
-      pagesProcessed += 1;
       if (!page.nextPageToken) {
         break;
       }
       pageToken = page.nextPageToken;
-      if (pagesProcessed >= MAX_GMAIL_LIST_PAGES_PER_RUN) {
+      if (listedIds.length >= maxExamined) {
         listingIncomplete = true;
+        break;
       }
     }
+    if (listedIds.length >= maxExamined) {
+      listingIncomplete = true;
+      break;
+    }
   }
-
-  const existing = await runtime.listCommunicationEventsByProviderMessageIds(
-    ctx.db,
-    ctx.organizationId,
-    listedIds,
-  );
-  const existingIds = new Set(existing.map((event) => event.providerMessageId));
-  const missingIds = listedIds.filter((messageId) => !existingIds.has(messageId));
 
   const fixtures: ParsedGmailMessageFixture[] = [];
   let messagesExamined = 0;
   let messagesSkipped = 0;
   let missingIndex = 0;
-  // Skipped notifications create no event (D136), so keep fetching them in this run
-  // rather than treating them as unfinished work that would stall resume.
-  const maxExamined = MAX_MESSAGES_PER_RUN * 2;
   while (
-    missingIndex < missingIds.length &&
+    missingIndex < listedIds.length &&
     fixtures.length < MAX_MESSAGES_PER_RUN &&
     messagesExamined < maxExamined
   ) {
-    const messageId = missingIds[missingIndex]!;
+    const messageId = listedIds[missingIndex]!;
     missingIndex += 1;
     try {
       const raw = await gmailClient.getMessage({ accessToken, messageId });
@@ -930,6 +1020,15 @@ async function runInboxGapRecovery(
       const normalized = normalizeGmailMessage(raw);
       if (isRocketGeneratedOwnerNotification(normalized.rocketGeneratedMarkers)) {
         messagesSkipped += 1;
+        checkpoint.skippedIds.add(messageId);
+        await recordGapRecoveryAudit(
+          ctx,
+          runtime,
+          account,
+          runId,
+          GMAIL_GAP_RECOVERY_SKIP_ACTION,
+          messageId,
+        );
         continue;
       }
       fixtures.push(toParsedFixture(normalized, ctx.now));
@@ -937,14 +1036,23 @@ async function runInboxGapRecovery(
       if (isGmailSyncError(error) && error.code === 'malformed_message') {
         messagesExamined += 1;
         messagesSkipped += 1;
+        checkpoint.skippedIds.add(messageId);
+        await recordGapRecoveryAudit(
+          ctx,
+          runtime,
+          account,
+          runId,
+          GMAIL_GAP_RECOVERY_SKIP_ACTION,
+          messageId,
+        );
         continue;
       }
       throw error;
     }
   }
 
-  const moreMissing = missingIndex < missingIds.length;
-  const incomplete = listingIncomplete || moreMissing;
+  const moreMissing = missingIndex < listedIds.length || listingIncomplete;
+  const incomplete = moreMissing;
   const historyIdBefore = account.historyId;
   const persisted = await runtime.persistGmailHistoryPageTransaction({
     db: ctx.db,
