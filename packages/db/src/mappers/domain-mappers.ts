@@ -84,6 +84,8 @@ export function mapRecipient(row: PrismaRecipient): Recipient {
     id: asRecipientId(row.id),
     displayName: row.displayName,
     email: row.email,
+    phone: row.phone ?? undefined,
+    phoneNormalized: row.phoneNormalized ?? undefined,
     relationshipLabel: row.relationshipLabel ?? undefined,
     active: row.active,
     reminderPreferences:
