@@ -1496,6 +1496,15 @@ describe('A5.4 Gmail sync engine', () => {
         expect(result.run.outcome).toBe('retryable_failure');
         expect(result.run.retryable).toBe(true);
         expect(emittedDiagnosticLines()).toEqual([]);
+        const syncFailureLines = consoleErrorSpy.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes('gmail_sync_failure'));
+        expect(syncFailureLines).toHaveLength(1);
+        expect(syncFailureLines[0]).toContain('persist_history_page');
+        expect(syncFailureLines[0]).toContain('P2028');
+        expect(syncFailureLines[0]).not.toMatch(
+          /postgres:\/\/|postgresql:\/\/|SELECT |ya29|Hello from Gmail|super_secret_value|rt_secret|PASSWORD/i,
+        );
       });
 
       it('emits a redacted Prisma P-code when diagnostics are ON without changing retryability', async () => {
