@@ -20,7 +20,7 @@ export async function runConventionalPhotoEdit(
   storage: AttachmentStorage,
   actor: AttachmentActor,
   input: { requestId: string; now?: Date },
-  env: NodeJS.ProcessEnv = process.env,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<ConventionalPhotoEditResult | null> {
   if (!isConventionalPhotoEnhanceEnabled(env)) return null;
 
