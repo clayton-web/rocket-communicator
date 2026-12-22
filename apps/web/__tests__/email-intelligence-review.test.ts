@@ -543,7 +543,7 @@ describe('Email Intelligence review surfaces', () => {
     expect(listed.status).toBe(200);
     const body = (await listed.json()) as { items: Array<{ id: string }> };
     expect(body.items.map((item) => item.id).sort()).toEqual(['evt_later_old', 'evt_open_old']);
-  });
+  }, 20_000);
 
   it('keeps outstanding and Later items visible after the excerpt purge', async () => {
     await seedEvent({

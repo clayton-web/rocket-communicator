@@ -1048,27 +1048,25 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       }),
       { ...gmailReadDeps(), sendRaw },
     );
-    const second = sendOwnerEmailIntelligenceReply(
-      { owner, db: db.prisma, now, requestId: 'req_conc_2' },
-      replySend({
-        communicationEventId: 'evt_conc',
-        body: 'Hello',
-        idempotencyKey: 'ei-reply-conc-2',
-      }),
-      { ...gmailReadDeps(), sendRaw },
-    );
-    const settled = Promise.allSettled([first, second]);
     await vi.waitFor(() => {
       expect(sendRaw).toHaveBeenCalledTimes(1);
     });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_conc_2' },
+        replySend({
+          communicationEventId: 'evt_conc',
+          body: 'Hello',
+          idempotencyKey: 'ei-reply-conc-2',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'This send is awaiting reconciliation and will not be retried automatically.',
+    });
     release?.();
-    const results = await settled;
-    const accepted = results.filter(
-      (result) => result.status === 'fulfilled' && result.value.status === 'accepted',
-    );
-    const rejected = results.filter((result) => result.status === 'rejected');
-    expect(accepted).toHaveLength(1);
-    expect(rejected).toHaveLength(1);
+    await expect(first).resolves.toMatchObject({ status: 'accepted' });
     expect(sendRaw).toHaveBeenCalledTimes(1);
   });
 
