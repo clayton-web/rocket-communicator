@@ -2,7 +2,9 @@ import 'server-only';
 import type { HandoffDeliveryPath } from '@aicaa/domain';
 import { GmailSendRawError, sendRawMessage, type GmailSendRawResponse } from '../gmail-api-client';
 import { buildMimeMessage, toBase64Url, type MimeBuildOptions } from './mime';
-import type { OutboundMessage } from './outbound-types';
+import type { OutboundMimeMessage } from './outbound-types';
+
+export type GmailTransportDeliveryPath = HandoffDeliveryPath | 'gmail_reply';
 import {
   classifyGmailSendHttpStatus,
   classifyMimeError,
@@ -22,8 +24,9 @@ import {
  * - NEVER decides eligibility, creates a HandoffAttempt, activates a capability, or writes DB state.
  * - NEVER returns or logs OAuth tokens, message bodies, subjects, recipient content, capability
  *   links, or attachment data.
- * - Does NOT set threadId / In-Reply-To / References — both paths create a NEW outbound thread
- *   unless a caller explicitly opts into threading via `threadId` (deferred to orchestration).
+ * - Does NOT set threadId / In-Reply-To / References unless a caller explicitly opts into
+ *   threading. Existing assignment, forward, reminder, and notification sends omit those fields
+ *   and still create a NEW outbound thread.
  */
 
 export interface GmailSendAcceptance {
@@ -33,7 +36,7 @@ export interface GmailSendAcceptance {
   providerThreadId?: string;
   /** Accepted timestamp, normalized to ISO 8601 at the application boundary. */
   acceptedAt: string;
-  deliveryPath: HandoffDeliveryPath;
+  deliveryPath: GmailTransportDeliveryPath;
 }
 
 export type GmailSendResult =
@@ -57,10 +60,11 @@ export interface GmailTransportDeps {
 export interface GmailSendCommand {
   /** Already-authorized Gmail access token. Never logged. */
   accessToken: string;
-  /** Fully-composed outbound message (assignment_email or gmail_forward). */
-  message: OutboundMessage;
+  /** Fully-composed outbound message (assignment_email, gmail_forward, or gmail_reply). */
+  message: OutboundMimeMessage & { deliveryPath: GmailTransportDeliveryPath };
   /**
    * Optional deliberate threading. Omitted by A7.4 builders so a new outbound thread is created.
+   * EI replies pass the source Gmail threadId.
    */
   threadId?: string;
   /** Optional correlation id for privacy-safe logs. */

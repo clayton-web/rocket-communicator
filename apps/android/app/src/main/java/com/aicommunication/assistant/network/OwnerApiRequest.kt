@@ -12,7 +12,9 @@ data class OwnerApiRequest(
     /** A non-JSON body (multipart upload). Used only when set; jsonBody is then ignored. */
     val rawBody: ByteArray? = null,
     val rawContentType: String? = null,
-    val requiresAuthentication: Boolean = true
+    val requiresAuthentication: Boolean = true,
+    /** Optional read timeout for this call. Null keeps the shared client timeout. */
+    val readTimeoutSeconds: Long? = null
 ) {
     enum class Method {
         GET,

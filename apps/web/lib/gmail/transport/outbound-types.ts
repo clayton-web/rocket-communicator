@@ -71,6 +71,13 @@ export interface OutboundMimeMessage {
    * carrying this marker would be excluded from an ingestion path that has every reason to see it.
    */
   rocketGenerated?: RocketGeneratedMarker;
+  /**
+   * Optional RFC 5322 reply threading. Omitted by every existing sender so assignment emails,
+   * Gmail forwards, reminders, and notifications stay byte-identical. When present, MIME emits
+   * In-Reply-To and References; callers cannot supply arbitrary header names.
+   */
+  inReplyTo?: string;
+  references?: string;
 }
 
 export interface OutboundMessage extends OutboundMimeMessage {

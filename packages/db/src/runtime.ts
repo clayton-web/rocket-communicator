@@ -151,6 +151,8 @@ export {
 export {
   getCommunicationEventById,
   getTemporaryCommunicationExcerptByEventId,
+  listCommunicationEventsByProviderThreadId,
+  listTemporaryCommunicationExcerptsByEventIds,
   listEligibleGmailIntakeEvents,
   // D181 Messages Review. The Owner review route writes these only after D161 classifies a
   // request as new; they must fail at load if the serverless bundle loses the binding.
@@ -167,6 +169,22 @@ export {
   persistGmailSenderExclusion,
   removeGmailSenderExclusion,
 } from './transactions/gmail-sender-exclusion-transactions.js';
+export {
+  getEmailAttentionByEventId,
+  listEmailAttentionByOrganization,
+  listEmailAttentionByThreadId,
+  upsertEmailAttentionRecognition,
+  recordEmailAttentionDecision,
+  markEmailAttentionShown,
+  correctEmailAttentionClassification,
+} from './repositories/email-attention-repository.js';
+export {
+  getEmailIntelligenceSendByIdempotencyKey,
+  findUnresolvedEmailIntelligenceSend,
+  claimEmailIntelligenceSend,
+  createEmailIntelligenceSend,
+  settleEmailIntelligenceSend,
+} from './repositories/email-intelligence-send-repository.js';
 
 // A5.3 Owner Gmail OAuth / connection surface (server-only runtime bridge).
 export {

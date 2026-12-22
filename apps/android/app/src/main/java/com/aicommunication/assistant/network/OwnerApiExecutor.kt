@@ -35,6 +35,11 @@ class OwnerApiExecutor(
     suspend fun <T> execute(request: OwnerApiRequest, clazz: Class<T>): OwnerApiResult<T> =
         execute(request, clazz as Type)
 
+    suspend fun executeBytes(request: OwnerApiRequest): OwnerApiResult<ByteArray> =
+        withContext(Dispatchers.IO) {
+            executeBytesInternal(request, allowRefreshRetry = true)
+        }
+
     private suspend fun <T> executeInternal(
         request: OwnerApiRequest,
         valueType: Type,
@@ -56,8 +61,9 @@ class OwnerApiExecutor(
         }
 
         val httpRequest = buildHttpRequest(request, accessToken)
+        val client = clientFor(request)
         return try {
-            httpClient.newCall(httpRequest).execute().use { response ->
+            client.newCall(httpRequest).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 when {
                     response.isSuccessful -> {
@@ -105,6 +111,69 @@ class OwnerApiExecutor(
         } catch (error: Exception) {
             OwnerApiResult.Unexpected(error.message ?: "Unexpected networking failure.")
         }
+    }
+
+    private suspend fun executeBytesInternal(
+        request: OwnerApiRequest,
+        allowRefreshRetry: Boolean
+    ): OwnerApiResult<ByteArray> {
+        if (!apiConfig.isConfigured) {
+            return OwnerApiResult.NotConfigured
+        }
+        if (!connectivity.isNetworkValidated()) {
+            return OwnerApiResult.Connectivity
+        }
+
+        var accessToken: String? = null
+        if (request.requiresAuthentication) {
+            accessToken = tokenProvider.currentAccessToken()
+            if (accessToken.isNullOrBlank()) {
+                return OwnerApiResult.Unauthorized
+            }
+        }
+
+        val httpRequest = buildHttpRequest(request, accessToken)
+        return try {
+            httpClient.newCall(httpRequest).execute().use { response ->
+                when {
+                    response.isSuccessful -> {
+                        val bytes = response.body?.bytes() ?: ByteArray(0)
+                        OwnerApiResult.Success(bytes)
+                    }
+                    response.code == 401 && request.requiresAuthentication -> {
+                        if (allowRefreshRetry) {
+                            val refreshed = tokenProvider.refreshAccessToken()
+                            if (!refreshed.isNullOrBlank()) {
+                                return executeBytesInternal(request, allowRefreshRetry = false)
+                            }
+                        }
+                        OwnerApiResult.Unauthorized
+                    }
+                    else -> {
+                        val body = response.body?.string().orEmpty()
+                        val parsed = parseApiErrorBody(body, response.code)
+                        OwnerApiResult.HttpError(
+                            httpStatus = response.code,
+                            code = parsed.code,
+                            message = parsed.message,
+                            requestId = parsed.requestId
+                        )
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            OwnerApiResult.Connectivity
+        } catch (error: Exception) {
+            OwnerApiResult.Unexpected(error.message ?: "Unexpected networking failure.")
+        }
+    }
+
+    private fun clientFor(request: OwnerApiRequest): OkHttpClient {
+        val timeoutSeconds = request.readTimeoutSeconds ?: return httpClient
+        return httpClient
+            .newBuilder()
+            .readTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
     }
 
     private fun buildHttpRequest(request: OwnerApiRequest, accessToken: String?): Request {

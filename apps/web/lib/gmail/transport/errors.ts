@@ -51,6 +51,12 @@ export interface TransportFailure {
   message: string;
   /** Deterministic, non-reversible fingerprint (code[:status]) for correlation/logs. */
   fingerprint: string;
+  /**
+   * HTTP status from users.messages.send, when this failure came from an HTTP response.
+   * Absent for MIME, network, and timeout failures. Does not change code, category, or
+   * the shared ambiguous flag; Email Intelligence reads it after submission.
+   */
+  httpStatus?: number;
 }
 
 interface TaxonomyEntry {
@@ -167,6 +173,11 @@ export function transportFailure(
  * only the status code drives classification.
  */
 export function classifyGmailSendHttpStatus(status: number): TransportFailure {
+  const failure = classifyGmailSendHttpCode(status);
+  return { ...failure, httpStatus: status };
+}
+
+function classifyGmailSendHttpCode(status: number): TransportFailure {
   if (status === 401) {
     return transportFailure('GMAIL_AUTHORIZATION_INVALID', status);
   }
@@ -189,7 +200,8 @@ export function classifyGmailSendHttpStatus(status: number): TransportFailure {
   if (status >= 500 && status <= 599) {
     return transportFailure('GMAIL_PROVIDER_UNAVAILABLE', status);
   }
-  // Any other non-2xx is treated as an invalid-message rejection (non-retryable).
+  // Any other non-2xx, including 408 and 3xx, stays a non-ambiguous rejection here.
+  // Email Intelligence applies its own post-submission rule and does not change this result.
   return transportFailure('GMAIL_INVALID_MESSAGE', status);
 }
 

@@ -1,6 +1,8 @@
 import { AiProviderError } from './errors.js';
 import type { SuggestionExtractionProvider } from './types.js';
 import { OpenAiCompatibleSuggestionProvider } from './providers/openai-compatible.js';
+import { OpenAiCompatibleEmailReplyDraftProvider } from './providers/openai-compatible-reply-draft.js';
+import type { EmailReplyDraftProvider } from './types.js';
 import { DEFAULT_SUGGESTION_POLICY_VERSION } from './types.js';
 
 export interface SuggestionAiEnvConfig {
@@ -82,6 +84,24 @@ export function createSuggestionExtractionProvider(
 ): SuggestionExtractionProvider {
   assertSuggestionAiConfigured(config);
   return new OpenAiCompatibleSuggestionProvider({
+    apiKey: config.apiKey!,
+    baseUrl: config.baseUrl ?? undefined,
+    model: config.model,
+    policyVersion: config.policyVersion,
+    fetchImpl: options?.fetchImpl,
+  });
+}
+
+/**
+ * EI reply drafting reuses the A6 OpenAI-compatible credentials and kill switch.
+ * No new provider, SDK, or credential is introduced.
+ */
+export function createEmailReplyDraftProvider(
+  config: SuggestionAiEnvConfig = readSuggestionAiEnvConfig(),
+  options?: { fetchImpl?: typeof fetch },
+): EmailReplyDraftProvider {
+  assertSuggestionAiConfigured(config);
+  return new OpenAiCompatibleEmailReplyDraftProvider({
     apiKey: config.apiKey!,
     baseUrl: config.baseUrl ?? undefined,
     model: config.model,

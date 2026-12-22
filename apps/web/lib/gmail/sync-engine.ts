@@ -4,7 +4,7 @@ import {
   asCommunicationEventId,
   asTemporaryCommunicationExcerptId,
   computeDefaultGmailExcerptPurgeAt,
-  isGmailInboxEligible,
+  isGmailPersistEligible,
   isRocketGeneratedOwnerNotification,
   MAX_GMAIL_HISTORY_PAGES_PER_RUN,
   MAX_GMAIL_MESSAGES_PER_RUN,
@@ -22,6 +22,7 @@ import {
   OWNER_NOTIFICATION_INTENT_ID_PREFIX,
 } from '@/lib/notifications/capture-config';
 import { GmailConfigError } from './config';
+import { isEmailIntelligenceEnabled, resolveGmailPersistPolicy } from './email-intelligence-config';
 import { GmailRequestError } from './errors';
 import {
   defaultGmailApiClient,
@@ -211,7 +212,7 @@ function toParsedFixture(
   };
 
   if (
-    isGmailInboxEligible(normalized.labelIds) &&
+    isGmailPersistEligible(normalized.labelIds, resolveGmailPersistPolicy()) &&
     normalized.excerptContent &&
     normalized.excerptContent.length > 0
   ) {
@@ -770,9 +771,10 @@ async function runIncrementalHistory(
       pageToken,
     });
 
-    const messageIds = extractMessageIdsFromHistory(historyPage.history).filter(
-      (messageId) => !fetchedMessageIds.has(messageId),
-    );
+    const messageIds = extractMessageIdsFromHistory(
+      historyPage.history,
+      resolveGmailPersistPolicy().additionalLabelIds,
+    ).filter((messageId) => !fetchedMessageIds.has(messageId));
     // All-or-nothing per page: do not advance past unfetched messages on this page.
     if (messageIds.length > remainingMessages) {
       stoppedEarly = true;
@@ -828,6 +830,8 @@ async function runIncrementalHistory(
       ingestRunId: runId,
       syncedAt: ctx.now,
       messages: fixtures,
+      persistPolicy: resolveGmailPersistPolicy(),
+      recordEmailAttention: isEmailIntelligenceEnabled(),
     });
 
     eventsCreated += persisted.eventsCreated;
