@@ -184,6 +184,55 @@ export async function listHistory(input: {
   };
 }
 
+export interface GmailMessageListResponse {
+  messages: Array<{ id: string; threadId?: string }>;
+  nextPageToken?: string;
+}
+
+/**
+ * users.messages.list for Inbox gap recovery. `labelIds` is an AND filter, so callers
+ * pass one label at a time. `q` is a Gmail search such as `after:<unix seconds>`.
+ * A 404 here is not an expired history cursor.
+ */
+export async function listMessages(input: {
+  accessToken: string;
+  labelIds: readonly string[];
+  q?: string;
+  pageToken?: string;
+  maxResults?: number;
+}): Promise<GmailMessageListResponse> {
+  const params = new URLSearchParams();
+  for (const labelId of input.labelIds) {
+    params.append('labelIds', labelId);
+  }
+  if (input.q) {
+    params.set('q', input.q);
+  }
+  params.set('maxResults', String(input.maxResults ?? 100));
+  if (input.pageToken) {
+    params.set('pageToken', input.pageToken);
+  }
+
+  const raw = await gmailFetch<{
+    messages?: Array<{ id?: string; threadId?: string }>;
+    nextPageToken?: string;
+  }>(input.accessToken, `/messages?${params.toString()}`, { treat404As: 'unknown' });
+
+  const messages: Array<{ id: string; threadId?: string }> = [];
+  for (const message of raw.messages ?? []) {
+    if (typeof message.id === 'string' && message.id.length > 0) {
+      messages.push({
+        id: message.id,
+        threadId: typeof message.threadId === 'string' ? message.threadId : undefined,
+      });
+    }
+  }
+  return {
+    messages,
+    nextPageToken: raw.nextPageToken,
+  };
+}
+
 /**
  * users.messages.get with format=full and a narrow fields projection.
  * One request yields metadata + body parts for excerpt extraction without attachments.get.
@@ -383,6 +432,7 @@ export async function sendRawMessage(input: {
 export type GmailApiClient = {
   getProfile: typeof getProfile;
   listHistory: typeof listHistory;
+  listMessages?: typeof listMessages;
   getMessage: typeof getMessage;
   getAttachment: typeof getAttachment;
   sendRawMessage: typeof sendRawMessage;
@@ -391,6 +441,7 @@ export type GmailApiClient = {
 export const defaultGmailApiClient: GmailApiClient = {
   getProfile,
   listHistory,
+  listMessages,
   getMessage,
   getAttachment,
   sendRawMessage,

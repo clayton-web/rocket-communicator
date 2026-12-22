@@ -338,7 +338,7 @@ Confirm invocations via the scheduler's execution logs and `GmailSyncRun` rows w
 
 **Disable safely:** pause or delete the scheduler job, or unset/rotate `CRON_SECRET` (auth fails closed). Overlapping invocations are safe via per-account sync locks.
 
-**Eligibility:** `connected` + `historyState=valid` + non-null `historyId` + credential present. The engine never seeds unset History during a scheduler invocation. At most three accounts per invocation, sequential, `maxDuration=60`, stop starting accounts with under 15 s remaining. A Gmail 429 stops remaining accounts for that invocation.
+**Eligibility:** non-null `historyId` + credential present, and either (`connected` + `historyState=valid`) or (`resync_required` + `historyState=resync_required`). Valid cursors use incremental History. Expired or `resync_required` cursors recover the Inbox gap as part of the same poll. The engine never seeds unset History during a scheduler invocation. At most three accounts per invocation, sequential, `maxDuration=60`, stop starting accounts with under 15 s remaining. A Gmail 429 stops remaining accounts for that invocation.
 
 Gmail settings UI and History recovery / `resync_required` operator UX remain deferred.
 

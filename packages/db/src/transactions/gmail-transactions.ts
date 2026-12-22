@@ -66,6 +66,12 @@ export async function persistGmailHistoryPageTransaction(input: {
   defaultExcerptPurgeAt?: string;
   persistPolicy?: GmailPersistPolicy;
   recordEmailAttention?: boolean;
+  /**
+   * Inbox gap recovery persists messages without advancing the history cursor.
+   * The account stays `resync_required` until a later commit supplies the captured
+   * profile historyId and leaves this unset.
+   */
+  holdCursor?: boolean;
 }): Promise<PersistGmailHistoryPageResult> {
   const transactionStartedAt = performance.now();
   try {
@@ -80,6 +86,13 @@ export async function persistGmailHistoryPageTransaction(input: {
         throw persistenceValidation(
           'historyIdBefore does not match persisted cursor; refusing silent advance (D075/D076).',
         );
+      }
+      if (input.holdCursor) {
+        if (input.historyIdBefore == null || input.historyIdAfter !== input.historyIdBefore) {
+          throw persistenceValidation(
+            'Gap recovery must not advance the history cursor until the Inbox window is fully persisted.',
+          );
+        }
       }
 
       let eventsCreated = 0;
@@ -272,15 +285,22 @@ export async function persistGmailHistoryPageTransaction(input: {
 
       const updated = await tx.communicationAccount.update({
         where: { id: input.accountId },
-        data: {
-          historyId: input.historyIdAfter,
-          historyState: 'valid',
-          lastSyncAt: fromIso(input.syncedAt)!,
-          lastSuccessAt: fromIso(input.syncedAt)!,
-          lastErrorCode: null,
-          lastErrorAt: null,
-          status: account.status === 'resync_required' ? 'connected' : account.status,
-        },
+        data: input.holdCursor
+          ? {
+              historyId: input.historyIdBefore,
+              historyState: 'resync_required',
+              lastSyncAt: fromIso(input.syncedAt)!,
+              status: account.status === 'needs_reauth' ? account.status : 'resync_required',
+            }
+          : {
+              historyId: input.historyIdAfter,
+              historyState: 'valid',
+              lastSyncAt: fromIso(input.syncedAt)!,
+              lastSuccessAt: fromIso(input.syncedAt)!,
+              lastErrorCode: null,
+              lastErrorAt: null,
+              status: account.status === 'resync_required' ? 'connected' : account.status,
+            },
       });
 
       return {
@@ -474,7 +494,14 @@ export async function persistGmailChannelUnavailableTransaction(input: {
 }): Promise<PersistGmailChannelUnavailableResult> {
   return input.db.$transaction(async (tx) => {
     const changed = await tx.communicationAccount.updateMany({
-      where: { id: input.accountId, organizationId: input.organizationId, status: 'connected' },
+      where: {
+        id: input.accountId,
+        organizationId: input.organizationId,
+        status:
+          input.transition === 'needs_reauth'
+            ? { in: ['connected', 'resync_required'] }
+            : 'connected',
+      },
       data: {
         status: input.transition,
         ...(input.transition === 'resync_required' ? { historyState: 'resync_required' } : {}),

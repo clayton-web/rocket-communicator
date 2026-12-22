@@ -17,6 +17,7 @@ import {
 import type { CreateAuditEventInput, DbClient } from '@aicaa/db';
 import { logDatabaseRuntimeFailure } from '@/lib/db/diagnostics';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { enforceExcerptRetention } from '@/lib/retention/excerpt-purge';
 import {
   isOwnerEventCaptureEnabled,
   OWNER_NOTIFICATION_INTENT_ID_PREFIX,
@@ -27,6 +28,7 @@ import { GmailRequestError } from './errors';
 import {
   defaultGmailApiClient,
   extractMessageIdsFromHistory,
+  listMessages as defaultListMessages,
   type GmailApiClient,
   type GmailHistoryListResponse,
 } from './gmail-api-client';
@@ -53,6 +55,12 @@ export const MAX_HISTORY_PAGES_PER_RUN = MAX_GMAIL_HISTORY_PAGES_PER_RUN;
 
 /** Soft cap on messages fetched in one Owner request. */
 export const MAX_MESSAGES_PER_RUN = MAX_GMAIL_MESSAGES_PER_RUN;
+
+/** Safety margin subtracted from last successful sync when listing Inbox by date. */
+export const GMAIL_GAP_RECOVERY_SAFETY_MARGIN_MS = 2 * 24 * 60 * 60 * 1000;
+
+/** Soft cap on users.messages.list pages scanned in one recovery invocation. */
+export const MAX_GMAIL_LIST_PAGES_PER_RUN = 10;
 
 export interface GmailSyncEngineDeps {
   gmailClient?: GmailApiClient;
@@ -261,6 +269,22 @@ function needsInitialCursor(account: CommunicationAccount): boolean {
   return account.historyState === 'unset' || account.historyId == null;
 }
 
+function needsGapRecovery(account: CommunicationAccount): boolean {
+  return account.status === 'resync_required' || account.historyState === 'resync_required';
+}
+
+export function gmailGapRecoveryAfterQuery(input: {
+  lastSuccessAt: string | null;
+  lastSyncAt: string | null;
+  connectedAt: string | null;
+  now: string;
+}): string {
+  const anchor = input.lastSuccessAt ?? input.lastSyncAt ?? input.connectedAt ?? input.now;
+  const afterMs = Date.parse(anchor) - GMAIL_GAP_RECOVERY_SAFETY_MARGIN_MS;
+  const unixSeconds = Math.max(0, Math.floor(afterMs / 1000));
+  return `after:${unixSeconds}`;
+}
+
 /**
  * Shared Gmail History sync for Owner manual/initial and system cron (A5.4 / A5.5).
  * Lock conflicts never throw — callers receive skipped_locked.
@@ -270,6 +294,7 @@ export async function runGmailAccountSync(
   deps: GmailSyncEngineDeps = {},
 ): Promise<GmailAccountSyncResult> {
   const runtime = await loadDbRuntime();
+  await enforceExcerptRetention(ctx.db, ctx.now);
   const gmailClient = deps.gmailClient ?? defaultGmailApiClient;
   const tokenProvider = deps.getAccessToken ?? getGmailAccessToken;
   const orgId = ctx.organizationId;
@@ -309,11 +334,10 @@ export async function runGmailAccountSync(
     if (account.status !== 'connected' && account.status !== 'resync_required') {
       throw new GmailRequestError('conflict', 'Gmail account is not ready to synchronize.');
     }
-  } else if (account.status === 'resync_required' || account.historyState === 'resync_required') {
-    return {
-      status: 'completed',
-      ...(await finishEarly(ctx, runtime, account, runId, 'resync_required', 'resync_required')),
-    };
+  } else if (needsGapRecovery(account)) {
+    if (account.status !== 'connected' && account.status !== 'resync_required') {
+      throw new GmailRequestError('conflict', 'Gmail account is not ready to synchronize.');
+    }
   } else if (account.status !== 'connected') {
     throw new GmailRequestError('conflict', 'Gmail account is not ready to synchronize.');
   }
@@ -436,8 +460,8 @@ export async function runGmailAccountSync(
         );
       } else if (isInitial) {
         completed = await runInitialCursor(ctx, runtime, gmailClient, accessToken, account, runId);
-      } else {
-        completed = await runIncrementalHistory(
+      } else if (needsGapRecovery(account)) {
+        completed = await runInboxGapRecovery(
           ctx,
           runtime,
           gmailClient,
@@ -445,6 +469,55 @@ export async function runGmailAccountSync(
           account,
           runId,
         );
+      } else {
+        try {
+          completed = await runIncrementalHistory(
+            ctx,
+            runtime,
+            gmailClient,
+            accessToken,
+            account,
+            runId,
+          );
+        } catch (error) {
+          const syncError = toSyncError(error);
+          if (syncError.code !== 'invalid_history') {
+            throw error;
+          }
+          const marked = await persistChannelUnavailable(ctx, runtime, {
+            account,
+            transition: 'resync_required',
+            errorCode: syncError.code,
+            audit:
+              ctx.actor.kind === 'owner'
+                ? ownerAudit({
+                    action: 'gmail_resync_required',
+                    organizationId: orgId,
+                    ownerId: ctx.actor.ownerId,
+                    communicationAccountId: account.id,
+                    now: ctx.now,
+                    requestId: ctx.requestId,
+                    outcome: 'failed',
+                  })
+                : systemAudit({
+                    action: 'gmail_resync_required',
+                    organizationId: orgId,
+                    systemId: ctx.actor.systemId,
+                    communicationAccountId: account.id,
+                    now: ctx.now,
+                    requestId: ctx.requestId,
+                    outcome: 'failed',
+                  }),
+          });
+          completed = await runInboxGapRecovery(
+            ctx,
+            runtime,
+            gmailClient,
+            accessToken,
+            marked,
+            runId,
+          );
+        }
       }
     }
   } catch (error) {
@@ -454,7 +527,42 @@ export async function runGmailAccountSync(
 
     logDatabaseRuntimeFailure(error, { requestId: ctx.requestId });
     const syncError = toSyncError(error);
-    if (syncError.code === 'invalid_history' && runCreated) {
+    if (syncError.code === 'needs_reauth' && runCreated) {
+      const marked = await persistChannelUnavailable(ctx, runtime, {
+        account,
+        transition: 'needs_reauth',
+        errorCode: syncError.code,
+        audit:
+          ctx.actor.kind === 'owner'
+            ? ownerAudit({
+                action: 'gmail_manual_sync_failed',
+                organizationId: orgId,
+                ownerId: ctx.actor.ownerId,
+                communicationAccountId: account.id,
+                now: ctx.now,
+                requestId: ctx.requestId,
+                outcome: 'failed',
+              })
+            : systemAudit({
+                action: 'gmail_needs_reauth',
+                organizationId: orgId,
+                systemId: ctx.actor.systemId,
+                communicationAccountId: account.id,
+                now: ctx.now,
+                requestId: ctx.requestId,
+                outcome: 'failed',
+              }),
+      });
+      const finished = await runtime.finishGmailSyncRun(ctx.db, {
+        organizationId: orgId,
+        runId,
+        outcome: 'needs_reauth',
+        finishedAt: ctx.now,
+        retryable: false,
+        errorCode: syncError.code,
+      });
+      completed = { run: finished, connection: mapConnectionToDto(marked) };
+    } else if (syncError.code === 'invalid_history' && runCreated) {
       const marked = await persistChannelUnavailable(ctx, runtime, {
         account,
         transition: 'resync_required',
@@ -736,6 +844,153 @@ async function runHistoryCursorReseed(
   }
 
   return { run, connection: mapConnectionToDto(page.account) };
+}
+
+/**
+ * Recover missed Inbox mail after an expired or unusable history cursor.
+ * Capture the current profile historyId before listing, persist through the existing
+ * history-page transaction, and advance the cursor only after the bounded window is done.
+ */
+async function runInboxGapRecovery(
+  ctx: GmailAccountSyncContext,
+  runtime: DbRuntime,
+  gmailClient: GmailApiClient,
+  accessToken: string,
+  account: CommunicationAccount,
+  runId: string,
+): Promise<OwnerGmailSyncResult> {
+  const listMessages = gmailClient.listMessages ?? defaultListMessages;
+  const profile = await gmailClient.getProfile(accessToken);
+  const capturedHistoryId = String(profile.historyId);
+  const persistPolicy = resolveGmailPersistPolicy();
+  const labelIdsToList = ['INBOX', ...persistPolicy.additionalLabelIds];
+  const query = gmailGapRecoveryAfterQuery({
+    lastSuccessAt: account.lastSuccessAt,
+    lastSyncAt: account.lastSyncAt,
+    connectedAt: account.connectedAt,
+    now: ctx.now,
+  });
+
+  const listedIds: string[] = [];
+  const seenIds = new Set<string>();
+  let listingIncomplete = false;
+
+  for (const labelId of labelIdsToList) {
+    let pageToken: string | undefined;
+    let pagesProcessed = 0;
+    while (pagesProcessed < MAX_GMAIL_LIST_PAGES_PER_RUN) {
+      const page = await listMessages({
+        accessToken,
+        labelIds: [labelId],
+        q: query,
+        pageToken,
+        maxResults: 100,
+      });
+      for (const message of page.messages) {
+        if (!seenIds.has(message.id)) {
+          seenIds.add(message.id);
+          listedIds.push(message.id);
+        }
+      }
+      pagesProcessed += 1;
+      if (!page.nextPageToken) {
+        break;
+      }
+      pageToken = page.nextPageToken;
+      if (pagesProcessed >= MAX_GMAIL_LIST_PAGES_PER_RUN) {
+        listingIncomplete = true;
+      }
+    }
+  }
+
+  const existing = await runtime.listCommunicationEventsByProviderMessageIds(
+    ctx.db,
+    ctx.organizationId,
+    listedIds,
+  );
+  const existingIds = new Set(existing.map((event) => event.providerMessageId));
+  const missingIds = listedIds.filter((messageId) => !existingIds.has(messageId));
+
+  const fixtures: ParsedGmailMessageFixture[] = [];
+  let messagesExamined = 0;
+  let messagesSkipped = 0;
+  let missingIndex = 0;
+  // Skipped notifications create no event (D136), so keep fetching them in this run
+  // rather than treating them as unfinished work that would stall resume.
+  const maxExamined = MAX_MESSAGES_PER_RUN * 2;
+  while (
+    missingIndex < missingIds.length &&
+    fixtures.length < MAX_MESSAGES_PER_RUN &&
+    messagesExamined < maxExamined
+  ) {
+    const messageId = missingIds[missingIndex]!;
+    missingIndex += 1;
+    try {
+      const raw = await gmailClient.getMessage({ accessToken, messageId });
+      messagesExamined += 1;
+      const normalized = normalizeGmailMessage(raw);
+      if (isRocketGeneratedOwnerNotification(normalized.rocketGeneratedMarkers)) {
+        messagesSkipped += 1;
+        continue;
+      }
+      fixtures.push(toParsedFixture(normalized, ctx.now));
+    } catch (error) {
+      if (isGmailSyncError(error) && error.code === 'malformed_message') {
+        messagesExamined += 1;
+        messagesSkipped += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  const moreMissing = missingIndex < missingIds.length;
+  const incomplete = listingIncomplete || moreMissing;
+  const historyIdBefore = account.historyId;
+  const persisted = await runtime.persistGmailHistoryPageTransaction({
+    db: ctx.db,
+    organizationId: ctx.organizationId,
+    accountId: account.id,
+    historyIdBefore,
+    historyIdAfter: incomplete ? String(historyIdBefore) : capturedHistoryId,
+    ingestRunId: runId,
+    syncedAt: ctx.now,
+    messages: fixtures,
+    persistPolicy,
+    recordEmailAttention: isEmailIntelligenceEnabled(),
+    holdCursor: incomplete,
+  });
+
+  const outcome: GmailSyncOutcome = incomplete ? 'partial' : 'succeeded';
+  const run = await runtime.finishGmailSyncRun(ctx.db, {
+    organizationId: ctx.organizationId,
+    runId,
+    outcome,
+    finishedAt: ctx.now,
+    historyIdAfter: incomplete ? historyIdBefore : capturedHistoryId,
+    messagesExamined,
+    eventsCreated: persisted.eventsCreated,
+    eventsUpdated: persisted.eventsUpdated,
+    messagesSkipped: messagesSkipped + persisted.messagesSkipped,
+    retryable: incomplete,
+    errorCode: null,
+  });
+
+  if (ctx.actor.kind === 'owner') {
+    await runtime.createAuditEvent(
+      ctx.db,
+      ownerAudit({
+        action: 'gmail_manual_sync_succeeded',
+        organizationId: ctx.organizationId,
+        ownerId: ctx.actor.ownerId,
+        communicationAccountId: account.id,
+        now: ctx.now,
+        requestId: ctx.requestId,
+      }),
+    );
+  }
+
+  return { run, connection: mapConnectionToDto(persisted.account) };
 }
 
 async function runIncrementalHistory(

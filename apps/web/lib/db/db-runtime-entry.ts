@@ -129,7 +129,9 @@ export type TracedRuntimeModule = {
   getCommunicationEventById: typeof TracedRuntimeBindings.getCommunicationEventById;
   getTemporaryCommunicationExcerptByEventId: typeof TracedRuntimeBindings.getTemporaryCommunicationExcerptByEventId;
   listCommunicationEventsByProviderThreadId: typeof TracedRuntimeBindings.listCommunicationEventsByProviderThreadId;
+  listCommunicationEventsByProviderMessageIds: typeof TracedRuntimeBindings.listCommunicationEventsByProviderMessageIds;
   listTemporaryCommunicationExcerptsByEventIds: typeof TracedRuntimeBindings.listTemporaryCommunicationExcerptsByEventIds;
+  purgeExpiredTemporaryCommunicationExcerpts: typeof TracedRuntimeBindings.purgeExpiredTemporaryCommunicationExcerpts;
   upsertGoogleMessagesReviewEvent: typeof TracedRuntimeBindings.upsertGoogleMessagesReviewEvent;
   upsertTemporaryCommunicationExcerpt: typeof TracedRuntimeBindings.upsertTemporaryCommunicationExcerpt;
   listEligibleGmailIntakeEvents: typeof TracedRuntimeBindings.listEligibleGmailIntakeEvents;
@@ -276,8 +278,12 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
       tracedRuntime.getTemporaryCommunicationExcerptByEventId,
     listCommunicationEventsByProviderThreadId:
       tracedRuntime.listCommunicationEventsByProviderThreadId,
+    listCommunicationEventsByProviderMessageIds:
+      tracedRuntime.listCommunicationEventsByProviderMessageIds,
     listTemporaryCommunicationExcerptsByEventIds:
       tracedRuntime.listTemporaryCommunicationExcerptsByEventIds,
+    purgeExpiredTemporaryCommunicationExcerpts:
+      tracedRuntime.purgeExpiredTemporaryCommunicationExcerpts,
     upsertGoogleMessagesReviewEvent: tracedRuntime.upsertGoogleMessagesReviewEvent,
     upsertTemporaryCommunicationExcerpt: tracedRuntime.upsertTemporaryCommunicationExcerpt,
     listEligibleGmailIntakeEvents: tracedRuntime.listEligibleGmailIntakeEvents,

@@ -243,8 +243,10 @@ function clampEligiblePollLimit(limit?: number): number {
 }
 
 /**
- * Accounts safe for cron incremental History poll (A5.5).
- * Requires connected + valid cursor + credential row. Never includes unset/initial accounts.
+ * Accounts safe for cron Gmail poll (A5.5).
+ * Incremental History requires connected + valid cursor. Gap recovery also polls
+ * `resync_required` accounts that still have a stored cursor and credential.
+ * Never includes unset/initial accounts.
  */
 export async function listEligibleGmailAccountsForPoll(
   db: Client,
@@ -254,10 +256,12 @@ export async function listEligibleGmailAccountsForPoll(
   const rows = await db.communicationAccount.findMany({
     where: {
       provider: 'gmail',
-      status: 'connected',
-      historyState: 'valid',
       historyId: { not: null },
       credential: { isNot: null },
+      OR: [
+        { status: 'connected', historyState: 'valid' },
+        { status: 'resync_required', historyState: 'resync_required' },
+      ],
     },
     orderBy: [{ lastSuccessAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
     take: limit,

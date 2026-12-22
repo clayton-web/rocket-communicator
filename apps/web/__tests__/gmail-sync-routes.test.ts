@@ -201,10 +201,25 @@ describe('A5.4 Gmail sync HTTP routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('does not reseed resync_required without explicit confirmation', async () => {
+    it('recovers resync_required without explicit reseed confirmation', async () => {
       await db.prisma.communicationAccount.update({
         where: { id: accountId },
-        data: { historyId: '8800', historyState: 'resync_required', status: 'resync_required' },
+        data: {
+          historyId: '8800',
+          historyState: 'resync_required',
+          status: 'resync_required',
+          lastSuccessAt: new Date(now),
+        },
+      });
+      fetchMock.mockImplementation(async (url: string) => {
+        const href = String(url);
+        if (href.includes('/profile')) {
+          return jsonResponse(200, { emailAddress: 'owner@example.com', historyId: '9900' });
+        }
+        if (href.includes('/messages?')) {
+          return jsonResponse(200, { messages: [] });
+        }
+        return jsonResponse(404, {});
       });
 
       const res = await postSync(
@@ -212,15 +227,14 @@ describe('A5.4 Gmail sync HTTP routes', () => {
       );
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(body.run.outcome).toBe('resync_required');
-      expect(body.connection.status).toBe('resync_required');
-      expect(body.connection.historyState).toBe('resync_required');
+      expect(body.run.outcome).toBe('succeeded');
+      expect(body.connection.status).toBe('connected');
+      expect(body.connection.historyState).toBe('valid');
       assertSafeDto(body);
-      expect(fetchMock).not.toHaveBeenCalled();
 
       const account = await getCommunicationAccountByOrganization(db.prisma, org);
-      expect(account?.historyId).toBe('8800');
-      expect(account?.historyState).toBe('resync_required');
+      expect(account?.historyId).toBe('9900');
+      expect(account?.historyState).toBe('valid');
     });
 
     it('reseeds after explicit Owner confirmation and hides cursor ids', async () => {

@@ -152,7 +152,9 @@ export {
   getCommunicationEventById,
   getTemporaryCommunicationExcerptByEventId,
   listCommunicationEventsByProviderThreadId,
+  listCommunicationEventsByProviderMessageIds,
   listTemporaryCommunicationExcerptsByEventIds,
+  purgeExpiredTemporaryCommunicationExcerpts,
   listEligibleGmailIntakeEvents,
   // D181 Messages Review. The Owner review route writes these only after D161 classifies a
   // request as new; they must fail at load if the serverless bundle loses the binding.

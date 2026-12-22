@@ -1,0 +1,290 @@
+// @vitest-environment node
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { asOrganizationId, asOwnerId, GMAIL_READONLY_SCOPE, ownerActor } from '@aicaa/domain';
+import {
+  getCommunicationAccountByOrganization,
+  getCommunicationEventByProviderMessageId,
+  persistGmailConnectionTransaction,
+  persistGmailHistoryPageTransaction,
+  recordEmailAttentionDecision,
+  upsertEmailAttentionRecognition,
+} from '@aicaa/db';
+import { createTestDatabase, type TestDatabase } from '@aicaa/db/testing';
+import { clearDbTestRuntime, installDbTestRuntime } from './helpers/db-test-runtime';
+import { CIPHERTEXT_PURPOSE, encryptToken } from '@/lib/gmail/token-encryption';
+import {
+  MAX_MESSAGES_PER_RUN,
+  runGmailAccountSync,
+  runOwnerGmailSync,
+} from '@/lib/gmail/sync-engine';
+import { GmailSyncError } from '@/lib/gmail/sync-errors';
+import type { GmailApiClient } from '@/lib/gmail/gmail-api-client';
+import { ENABLE_EMAIL_INTELLIGENCE_ENV } from '@/lib/gmail/email-intelligence-config';
+
+const org = 'org_gap_recovery';
+const owner = ownerActor(asOwnerId('owner_gap_recovery'), asOrganizationId(org));
+const now = '2026-12-22T12:00:00.000Z';
+const accountId = 'cacct_gap_recovery';
+const credentialId = 'gcred_gap_recovery';
+
+const material = {
+  key: Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex'),
+  version: '1',
+};
+
+function b64url(text: string): string {
+  return Buffer.from(text, 'utf8').toString('base64url');
+}
+
+function ctx(requestId: string) {
+  return { owner, db: db.prisma, now, requestId };
+}
+
+function inboxMessage(id: string) {
+  return {
+    id,
+    threadId: `thread_${id}`,
+    labelIds: ['INBOX'],
+    snippet: 'hi',
+    internalDate: '1797868800000',
+    payload: {
+      mimeType: 'text/plain',
+      headers: [
+        { name: 'From', value: 'sender@example.com' },
+        { name: 'To', value: 'owner@example.com' },
+        { name: 'Subject', value: 'Hello' },
+      ],
+      body: { data: b64url(`Body ${id}`) },
+    },
+  };
+}
+
+function recoveryClient(input: { historyId: string; messageIds: string[] }): GmailApiClient {
+  return {
+    getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+    sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+    getProfile: vi.fn(async () => ({ historyId: input.historyId })),
+    listHistory: vi.fn(),
+    listMessages: vi.fn(async () => ({
+      messages: input.messageIds.map((id) => ({ id })),
+    })),
+    getMessage: vi.fn(async ({ messageId }) => inboxMessage(messageId)),
+  };
+}
+
+let db: TestDatabase;
+const originalEi = process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+
+describe('Gmail Inbox gap recovery', () => {
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  });
+
+  afterAll(async () => {
+    clearDbTestRuntime();
+    await db.close();
+  });
+
+  beforeEach(async () => {
+    installDbTestRuntime(db.prisma);
+    process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = 'true';
+    await persistGmailConnectionTransaction({
+      db: db.prisma,
+      organizationId: org,
+      accountId,
+      emailAddress: 'owner@example.com',
+      externalAccountId: 'google-sub-gap',
+      connectedAt: now,
+      credential: {
+        id: credentialId,
+        encryptedRefreshToken: encryptToken(
+          'rt_gap_recovery',
+          CIPHERTEXT_PURPOSE.GMAIL_REFRESH_TOKEN,
+          material,
+        ),
+        grantedScopes: GMAIL_READONLY_SCOPE,
+        encryptionKeyVersion: '1',
+      },
+      audit: {
+        id: `audit_gap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        organizationId: org,
+        actorKind: 'owner',
+        ownerId: owner.ownerId,
+        action: 'gmail_connected',
+        outcome: 'succeeded',
+        recordedAt: now,
+      },
+    });
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: {
+        historyId: '1000',
+        historyState: 'resync_required',
+        status: 'resync_required',
+        lastSuccessAt: new Date('2026-12-01T21:50:00.000Z'),
+      },
+    });
+  });
+
+  afterEach(() => {
+    if (originalEi === undefined) {
+      delete process.env[ENABLE_EMAIL_INTELLIGENCE_ENV];
+    } else {
+      process.env[ENABLE_EMAIL_INTELLIGENCE_ENV] = originalEi;
+    }
+  });
+
+  it('batches recovery, holds the stale cursor, then resumes without duplicating events', async () => {
+    const messageIds = Array.from(
+      { length: MAX_MESSAGES_PER_RUN + 1 },
+      (_, index) => `msg_${index}`,
+    );
+    const firstClient = recoveryClient({ historyId: '5000', messageIds });
+
+    const first = await runOwnerGmailSync(ctx('req_gap_partial'), {
+      gmailClient: firstClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(first.run.outcome).toBe('partial');
+    expect(first.run.eventsCreated).toBe(MAX_MESSAGES_PER_RUN);
+    expect(first.run.historyIdAfter).toBe('1000');
+    const mid = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(mid?.historyId).toBe('1000');
+    expect(mid?.historyState).toBe('resync_required');
+    expect(mid?.status).toBe('resync_required');
+    expect(mid?.lastSuccessAt).toBe('2026-12-01T21:50:00.000Z');
+
+    const secondClient = recoveryClient({ historyId: '5100', messageIds });
+    const second = await runOwnerGmailSync(ctx('req_gap_resume'), {
+      gmailClient: secondClient,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.eventsCreated).toBe(1);
+    expect(second.run.historyIdAfter).toBe('5100');
+    await expect(
+      db.prisma.communicationEvent.count({ where: { organizationId: org } }),
+    ).resolves.toBe(MAX_MESSAGES_PER_RUN + 1);
+    const done = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(done?.status).toBe('connected');
+    expect(done?.historyState).toBe('valid');
+    expect(done?.historyId).toBe('5100');
+  });
+
+  it('does not duplicate an already persisted message and preserves Owner decisions', async () => {
+    await persistGmailHistoryPageTransaction({
+      db: db.prisma,
+      organizationId: org,
+      accountId,
+      historyIdBefore: '1000',
+      historyIdAfter: '1000',
+      ingestRunId: 'run_seed_existing',
+      syncedAt: now,
+      holdCursor: true,
+      recordEmailAttention: true,
+      messages: [
+        {
+          eventId: 'cevt_existing_gap' as never,
+          providerMessageId: 'msg_existing',
+          providerThreadId: 'thread_msg_existing',
+          internalDate: now,
+          receivedAt: now,
+          fromAddress: 'sender@example.com',
+          toAddresses: ['owner@example.com'],
+          subject: 'Hello',
+          snippet: 'hi',
+          labelIds: ['INBOX'],
+          hasAttachments: false,
+          attachmentMetadata: [],
+          excerptId: 'tcex_existing_gap' as never,
+          excerptContent: 'Body msg_existing',
+          excerptPurgeAt: '2026-12-29T12:00:00.000Z',
+        },
+      ],
+    });
+    const existing = await getCommunicationEventByProviderMessageId(db.prisma, org, 'msg_existing');
+    await upsertEmailAttentionRecognition(db.prisma, {
+      organizationId: org,
+      communicationEventId: existing!.id,
+      communicationAccountId: accountId,
+      providerThreadId: existing!.providerThreadId,
+      category: 'vendors',
+      attentionLevel: 'other',
+      recognizedAt: now,
+    });
+    await recordEmailAttentionDecision(db.prisma, {
+      organizationId: org,
+      communicationEventId: existing!.id,
+      state: 'dismiss',
+      decidedAt: now,
+    });
+
+    const client = recoveryClient({
+      historyId: '5200',
+      messageIds: ['msg_existing', 'msg_new'],
+    });
+    const result = await runOwnerGmailSync(ctx('req_gap_dedupe'), {
+      gmailClient: client,
+      getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+    });
+    expect(result.run.outcome).toBe('succeeded');
+    expect(result.run.eventsCreated).toBe(1);
+    expect(client.getMessage).toHaveBeenCalledTimes(1);
+    expect(client.getMessage).toHaveBeenCalledWith({
+      accessToken: 'access_token_memory_only',
+      messageId: 'msg_new',
+    });
+    await expect(
+      db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: 'msg_existing' },
+      }),
+    ).resolves.toBe(1);
+    const attention = await db.prisma.emailAttention.findFirst({
+      where: { organizationId: org, communicationEventId: existing!.id },
+    });
+    expect(attention?.state).toBe('dismiss');
+  });
+
+  it('keeps needs_reauth when recovery cannot refresh the Gmail grant', async () => {
+    const client = recoveryClient({ historyId: '5300', messageIds: [] });
+    const result = await runOwnerGmailSync(ctx('req_gap_reauth'), {
+      gmailClient: client,
+      getAccessToken: vi.fn(async () => {
+        throw new GmailSyncError('needs_reauth');
+      }),
+    });
+    expect(result.run.outcome).toBe('needs_reauth');
+    expect(client.getProfile).not.toHaveBeenCalled();
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.status).toBe('needs_reauth');
+  });
+
+  it('lets cron recover a resync_required account through the same engine', async () => {
+    const client = recoveryClient({ historyId: '5400', messageIds: ['msg_cron'] });
+    const result = await runGmailAccountSync(
+      {
+        db: db.prisma,
+        organizationId: org,
+        accountId,
+        trigger: 'cron',
+        actor: { kind: 'system', systemId: 'gmail_poll' },
+        now,
+        requestId: 'req_gap_cron',
+        allowInitial: false,
+      },
+      {
+        gmailClient: client,
+        getAccessToken: vi.fn(async () => 'access_token_memory_only'),
+      },
+    );
+    expect(result.status).toBe('completed');
+    if (result.status !== 'completed') {
+      return;
+    }
+    expect(result.run.outcome).toBe('succeeded');
+    expect(result.run.eventsCreated).toBe(1);
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.historyId).toBe('5400');
+    expect(account?.historyState).toBe('valid');
+  });
+});
