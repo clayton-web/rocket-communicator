@@ -326,6 +326,8 @@ export {
   GOOGLE_MESSAGES_PROVIDER_MESSAGE_PREFIX,
   upsertTemporaryCommunicationExcerpt,
   purgeTemporaryCommunicationExcerpt,
+  purgeExpiredTemporaryCommunicationExcerpts,
+  EXCERPT_PURGE_BATCH_LIMIT,
   getTemporaryCommunicationExcerptByEventId,
   listEligibleGmailIntakeEvents,
   GMAIL_INTAKE_MAX_SCAN,

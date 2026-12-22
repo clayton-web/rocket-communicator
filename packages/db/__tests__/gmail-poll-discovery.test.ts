@@ -109,7 +109,18 @@ describe('listEligibleGmailAccountsForPoll', () => {
     });
 
     const eligible = await listEligibleGmailAccountsForPoll(db.prisma, { limit: 3 });
-    expect(eligible).toEqual([{ id: 'acct_poll_ok', organizationId: 'org_poll_ok' }]);
+    expect(eligible).toEqual(
+      expect.arrayContaining([
+        { id: 'acct_poll_ok', organizationId: 'org_poll_ok' },
+        { id: 'acct_poll_resync', organizationId: 'org_poll_resync' },
+      ]),
+    );
+    expect(eligible).toHaveLength(2);
+
+    await db.prisma.communicationAccount.updateMany({
+      where: { id: { in: ['acct_poll_ok', 'acct_poll_resync'] } },
+      data: { status: 'disconnected' },
+    });
   });
 
   it('orders by lastSuccessAt ASC NULLS FIRST then id ASC and clamps limit', async () => {

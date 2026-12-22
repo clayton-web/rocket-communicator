@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { components } from '@aicaa/contracts/schema';
 import type { CreateAuditEventInput, DbClient, EligibleGmailAccountForPoll } from '@aicaa/db';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { enforceExcerptRetention } from '@/lib/retention/excerpt-purge';
 import { GmailRequestError } from './errors';
 import { isGmailSyncError } from './sync-errors';
 import {
@@ -49,7 +50,7 @@ function systemInvocationAudit(input: {
 
 /**
  * Internal cron Gmail poll (A5.5). Discovers eligible accounts and runs incremental sync
- * sequentially with a soft deadline. Never performs initial cursor seeding.
+ * or Inbox gap recovery sequentially with a soft deadline. Never performs initial cursor seeding.
  */
 export async function runInternalGmailPoll(input: {
   db: DbClient;
@@ -64,6 +65,7 @@ export async function runInternalGmailPoll(input: {
 }): Promise<{ response: GmailPollResponse }> {
   const runtime = await loadDbRuntime();
   const now = input.now ?? new Date().toISOString();
+  await enforceExcerptRetention(input.db, now);
   const startedAtMs = input.startedAtMs ?? Date.now();
   const deadlineMs = input.deadlineMs ?? startedAtMs + POLL_MAX_DURATION_MS;
   const maxAccounts = input.maxAccounts ?? MAX_ACCOUNTS_PER_POLL;

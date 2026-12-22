@@ -20,6 +20,7 @@ import {
 } from '@aicaa/domain';
 import type { DbClient } from '@aicaa/db';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { enforceExcerptRetention } from '@/lib/retention/excerpt-purge';
 import { GmailRequestError } from './errors';
 import { resolveGmailPersistPolicy } from './email-intelligence-config';
 import {
@@ -131,6 +132,7 @@ export async function listOwnerEmailIntelligenceReview(
   query: { cursor?: string | null; limit?: number },
 ): Promise<{ items: EmailIntelligenceReviewItemDto[]; nextCursor: string | null }> {
   const runtime = await loadDbRuntime();
+  await enforceExcerptRetention(ctx.db, ctx.now);
   const limit = Math.min(Math.max(query.limit ?? 25, 1), 100);
   const offset = decodeOffsetCursor(query.cursor);
   const excludedAddresses = await runtime.listGmailExcludedSenderAddresses(

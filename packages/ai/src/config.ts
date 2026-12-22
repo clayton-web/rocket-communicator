@@ -3,7 +3,15 @@ import type { SuggestionExtractionProvider } from './types.js';
 import { OpenAiCompatibleSuggestionProvider } from './providers/openai-compatible.js';
 import { OpenAiCompatibleEmailReplyDraftProvider } from './providers/openai-compatible-reply-draft.js';
 import type { EmailReplyDraftProvider } from './types.js';
-import { DEFAULT_SUGGESTION_POLICY_VERSION } from './types.js';
+import {
+  DEFAULT_EMAIL_REPLY_DRAFT_POLICY_VERSION,
+  DEFAULT_SUGGESTION_POLICY_VERSION,
+} from './types.js';
+import {
+  assertEmailIntelligenceDraftAiConfigured,
+  readEmailIntelligenceDraftAiEnvConfig,
+  type EmailIntelligenceDraftAiEnvConfig,
+} from './email-intelligence-draft-config.js';
 
 export interface SuggestionAiEnvConfig {
   enabled: boolean;
@@ -93,19 +101,20 @@ export function createSuggestionExtractionProvider(
 }
 
 /**
- * EI reply drafting reuses the A6 OpenAI-compatible credentials and kill switch.
- * No new provider, SDK, or credential is introduced.
+ * EI reply drafting uses a dedicated default-closed switch and the existing
+ * OpenAI-compatible credentials. It does not read INTERPRETATION_AI_ENABLED or
+ * SUGGESTION_AI_ENABLED. No new provider, SDK, or credential.
  */
 export function createEmailReplyDraftProvider(
-  config: SuggestionAiEnvConfig = readSuggestionAiEnvConfig(),
+  config: EmailIntelligenceDraftAiEnvConfig = readEmailIntelligenceDraftAiEnvConfig(),
   options?: { fetchImpl?: typeof fetch },
 ): EmailReplyDraftProvider {
-  assertSuggestionAiConfigured(config);
+  assertEmailIntelligenceDraftAiConfigured(config);
   return new OpenAiCompatibleEmailReplyDraftProvider({
     apiKey: config.apiKey!,
     baseUrl: config.baseUrl ?? undefined,
     model: config.model,
-    policyVersion: config.policyVersion,
+    policyVersion: DEFAULT_EMAIL_REPLY_DRAFT_POLICY_VERSION,
     fetchImpl: options?.fetchImpl,
   });
 }

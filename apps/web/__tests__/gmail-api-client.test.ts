@@ -5,6 +5,7 @@ import {
   getMessage,
   getProfile,
   listHistory,
+  listMessages,
 } from '@/lib/gmail/gmail-api-client';
 import { GmailSyncError } from '@/lib/gmail/sync-errors';
 
@@ -47,6 +48,33 @@ describe('A5.4 Gmail API client', () => {
         }),
       }),
     );
+  });
+
+  it('listMessages requests Inbox with an after query and does not treat 404 as invalid_history', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        messages: [{ id: 'msg_a', threadId: 'thr_a' }],
+        nextPageToken: 'page_2',
+      }),
+    );
+
+    const page = await listMessages({
+      accessToken: 't',
+      labelIds: ['INBOX'],
+      q: 'after:1700000000',
+      maxResults: 100,
+    });
+    expect(page.messages).toEqual([{ id: 'msg_a', threadId: 'thr_a' }]);
+    expect(page.nextPageToken).toBe('page_2');
+    const url = String(fetchMock.mock.calls[0]?.[0]);
+    expect(url).toContain('/messages?');
+    expect(url).toContain('labelIds=INBOX');
+    expect(url).toContain('q=after%3A1700000000');
+
+    fetchMock.mockResolvedValueOnce(new Response('not found', { status: 404 }));
+    await expect(listMessages({ accessToken: 't', labelIds: ['INBOX'] })).rejects.toMatchObject({
+      code: 'unknown',
+    });
   });
 
   it('listHistory maps 404 to invalid_history', async () => {
