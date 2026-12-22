@@ -210,6 +210,30 @@ async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promis
   };
 }
 
+const UNRESOLVED_SEND_MESSAGE =
+  'This send is awaiting reconciliation and will not be retried automatically.';
+
+async function rejectIfUnresolvedSend(
+  ctx: OwnerEmailIntelligenceContext,
+  communicationEventId: string,
+  kind: EmailIntelligenceSendKind,
+): Promise<void> {
+  const runtime = await loadDbRuntime();
+  const unresolved = await runtime.findUnresolvedEmailIntelligenceSend(ctx.db, {
+    organizationId: ctx.owner.organizationId,
+    communicationEventId,
+    kind,
+  });
+  if (unresolved) {
+    throw new GmailRequestError('conflict', UNRESOLVED_SEND_MESSAGE);
+  }
+}
+
+function submissionAmbiguous(failure: { code: string; ambiguous: boolean }): boolean {
+  // A connection error during users.messages.send cannot prove the body was not accepted.
+  return failure.ambiguous || failure.code === 'GMAIL_NETWORK_ERROR';
+}
+
 async function resolveAccessToken(
   ctx: OwnerEmailIntelligenceContext,
   deps?: EmailIntelligenceComposeDeps,
@@ -546,6 +570,7 @@ export async function sendOwnerEmailIntelligenceReply(
   if (!body) {
     throw new GmailRequestError('validation', 'Reply body is required.');
   }
+  await rejectIfUnresolvedSend(ctx, input.communicationEventId, 'reply');
   const prepared = await prepareReplySubmission(ctx, input, deps);
   return executeOwnerSend(
     ctx,
@@ -580,7 +605,7 @@ export async function sendOwnerEmailIntelligenceReply(
         return {
           ok: false as const,
           failureCode: sent.failure.code,
-          ambiguous: sent.failure.ambiguous,
+          ambiguous: submissionAmbiguous(sent.failure),
         };
       }
       return {
@@ -612,6 +637,7 @@ export async function sendOwnerEmailIntelligenceForward(
   if (!isEmailIntelligenceSendEnabled()) {
     throw new GmailRequestError('configuration_error', 'Email sending is turned off.');
   }
+  await rejectIfUnresolvedSend(ctx, input.communicationEventId, input.kind);
   let recipientEmail: string;
   try {
     recipientEmail = assertValidAddressSpec(input.recipientEmail, 'recipient');
@@ -665,7 +691,7 @@ export async function sendOwnerEmailIntelligenceForward(
         return {
           ok: false as const,
           failureCode: sent.failure.code,
-          ambiguous: sent.failure.ambiguous,
+          ambiguous: submissionAmbiguous(sent.failure),
         };
       }
       return {
@@ -724,10 +750,7 @@ async function executeOwnerSend(
     createdAt: ctx.now,
   });
   if (claim.outcome === 'unresolved') {
-    throw new GmailRequestError(
-      'conflict',
-      'This send is awaiting reconciliation and will not be retried automatically.',
-    );
+    throw new GmailRequestError('conflict', UNRESOLVED_SEND_MESSAGE);
   }
   if (claim.outcome === 'existing') {
     const existing = claim.send;
@@ -738,10 +761,7 @@ async function executeOwnerSend(
       );
     }
     if (existing.status === 'pending' || existing.status === 'ambiguous') {
-      throw new GmailRequestError(
-        'conflict',
-        'This send is awaiting reconciliation and will not be retried automatically.',
-      );
+      throw new GmailRequestError('conflict', UNRESOLVED_SEND_MESSAGE);
     }
     if (existing.status === 'failed') {
       throw new GmailRequestError(
@@ -757,20 +777,19 @@ async function executeOwnerSend(
     };
   }
 
-  await recordDraftEditAudit(ctx, {
-    eventId: event.id,
-    accountId: event.accountId,
-    kind: input.kind,
-    suggested: input.suggested,
-    finalText: input.finalText,
-  });
-
   const created = claim.send;
 
-  const accessToken = await resolveAccessToken(ctx, deps);
   let submitted = false;
   let result: Awaited<ReturnType<typeof send>>;
   try {
+    await recordDraftEditAudit(ctx, {
+      eventId: event.id,
+      accountId: event.accountId,
+      kind: input.kind,
+      suggested: input.suggested,
+      finalText: input.finalText,
+    });
+    const accessToken = await resolveAccessToken(ctx, deps);
     result = await send({
       event,
       fromEmail: ready.fromEmail,

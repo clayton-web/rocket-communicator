@@ -1232,4 +1232,224 @@ describe('Email Intelligence replies, forwards, and audit', () => {
       expect(await db.prisma.emailIntelligenceSend.count()).toBe(0);
     },
   );
+
+  it('settles a reply as failed when the access token lookup fails after the claim', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_token_reply',
+      providerMessageId: 'msg_compose',
+    });
+    let lookups = 0;
+    const sendRaw = vi
+      .fn()
+      .mockResolvedValue({ status: 200, id: 'gmail_token_reply', threadId: 'thread_ei_compose' });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_token_reply' },
+        replySend({
+          communicationEventId: 'evt_token_reply',
+          body: 'Hello',
+          idempotencyKey: 'ei-token-reply-1',
+        }),
+        {
+          ...gmailReadDeps(),
+          getAccessToken: async () => {
+            lookups += 1;
+            if (lookups > 1) {
+              throw new Error('token lookup failed');
+            }
+            return 'token';
+          },
+          sendRaw,
+        },
+      ),
+    ).rejects.toThrow('token lookup failed');
+    expect(
+      await db.prisma.emailIntelligenceSend.findFirst({
+        where: { organizationId: ORG, communicationEventId: 'evt_token_reply' },
+      }),
+    ).toMatchObject({ status: 'failed' });
+    expect(sendRaw).not.toHaveBeenCalled();
+    const retried = await sendOwnerEmailIntelligenceReply(
+      { owner, db: db.prisma, now, requestId: 'req_token_reply_ok' },
+      replySend({
+        communicationEventId: 'evt_token_reply',
+        body: 'Hello',
+        idempotencyKey: 'ei-token-reply-2',
+      }),
+      { ...gmailReadDeps(), sendRaw },
+    );
+    expect(retried.status).toBe('accepted');
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a forward as failed when the access token lookup fails after the claim', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_token_fwd',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi
+      .fn()
+      .mockResolvedValue({ status: 200, id: 'gmail_token_fwd', threadId: 'thread_fwd' });
+    await expect(
+      sendOwnerEmailIntelligenceForward(
+        { owner, db: db.prisma, now, requestId: 'req_token_fwd' },
+        {
+          communicationEventId: 'evt_token_fwd',
+          kind: 'forward',
+          recipientEmail: 'books@example.com',
+          ownerIntro: 'Please file this.',
+          idempotencyKey: 'ei-token-fwd-1',
+        },
+        {
+          getAccessToken: async () => {
+            throw new Error('token lookup failed');
+          },
+          getMessage: async () => sourceMessage(),
+          getAttachment: async () => ({ data: '', size: 0 }),
+          sendRaw,
+        },
+      ),
+    ).rejects.toThrow('token lookup failed');
+    expect(
+      await db.prisma.emailIntelligenceSend.findFirst({
+        where: { organizationId: ORG, kind: 'forward' },
+      }),
+    ).toMatchObject({ status: 'failed' });
+    const retried = await sendOwnerEmailIntelligenceForward(
+      { owner, db: db.prisma, now, requestId: 'req_token_fwd_ok' },
+      {
+        communicationEventId: 'evt_token_fwd',
+        kind: 'forward',
+        recipientEmail: 'books@example.com',
+        ownerIntro: 'Please file this.',
+        idempotencyKey: 'ei-token-fwd-2',
+      },
+      {
+        getAccessToken: async () => 'token',
+        getMessage: async () => sourceMessage(),
+        getAttachment: async () => ({ data: '', size: 0 }),
+        sendRaw,
+      },
+    );
+    expect(retried.status).toBe('accepted');
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['recipient changed', 'pat@example.com', 'pat@example.com'],
+    ['invalid recipient', 'not-an-email', 'pat@example.com'],
+    ['owner address', `${ORG}@acme.example`, 'pat@example.com'],
+    ['source unread', 'pat@example.com', 'pat@example.com'],
+  ] as const)(
+    'reports an unresolved reply instead of a later %s preparation error',
+    async (label, toAddress, preparedToAddress) => {
+      await seedEvent({
+        organizationId: ORG,
+        accountId: 'acct_ei_compose',
+        eventId: `evt_d2_${label}`,
+        providerMessageId: 'msg_compose',
+      });
+      const sendRaw = vi.fn().mockRejectedValue(new GmailSendRawError('timeout'));
+      await expect(
+        sendOwnerEmailIntelligenceReply(
+          { owner, db: db.prisma, now, requestId: `req_d2_first_${label}` },
+          replySend({
+            communicationEventId: `evt_d2_${label}`,
+            body: 'Hello',
+            idempotencyKey: `ei-d2-first-${label}`,
+          }),
+          { ...gmailReadDeps(), sendRaw },
+        ),
+      ).rejects.toMatchObject({ code: 'conflict' });
+      const replyToMessage =
+        label === 'recipient changed'
+          ? {
+              ...sourceMessage(),
+              payload: {
+                ...sourceMessage().payload,
+                headers: [
+                  ...(sourceMessage().payload?.headers ?? []),
+                  { name: 'Reply-To', value: 'Desk <desk@example.com>' },
+                ],
+              },
+            }
+          : sourceMessage();
+      await expect(
+        sendOwnerEmailIntelligenceReply(
+          { owner, db: db.prisma, now, requestId: `req_d2_prep_${label}` },
+          replySend({
+            communicationEventId: `evt_d2_${label}`,
+            body: 'Hello',
+            toAddress,
+            preparedToAddress,
+            idempotencyKey: `ei-d2-prep-${label}`,
+          }),
+          {
+            getAccessToken: async () => 'token',
+            getMessage: async () => {
+              if (label === 'source unread') {
+                throw new Error('gmail read failed');
+              }
+              return replyToMessage;
+            },
+            sendRaw,
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: 'conflict',
+        message: 'This send is awaiting reconciliation and will not be retried automatically.',
+      });
+      expect(sendRaw).toHaveBeenCalledTimes(1);
+      expect(
+        await db.prisma.emailIntelligenceSend.findFirst({
+          where: { organizationId: ORG, communicationEventId: `evt_d2_${label}` },
+        }),
+      ).toMatchObject({ status: 'ambiguous' });
+    },
+  );
+
+  it('keeps a post-submission network error ambiguous and blocks a duplicate', async () => {
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_compose',
+      eventId: 'evt_net',
+      providerMessageId: 'msg_compose',
+    });
+    const sendRaw = vi.fn().mockRejectedValue(new GmailSendRawError('network'));
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_net' },
+        replySend({
+          communicationEventId: 'evt_net',
+          body: 'Hello',
+          idempotencyKey: 'ei-net-1',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(
+      await db.prisma.emailIntelligenceSend.findFirst({
+        where: { organizationId: ORG, communicationEventId: 'evt_net' },
+      }),
+    ).toMatchObject({ status: 'ambiguous' });
+    await expect(
+      sendOwnerEmailIntelligenceReply(
+        { owner, db: db.prisma, now, requestId: 'req_net_2' },
+        replySend({
+          communicationEventId: 'evt_net',
+          body: 'Hello',
+          idempotencyKey: 'ei-net-2',
+        }),
+        { ...gmailReadDeps(), sendRaw },
+      ),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'This send is awaiting reconciliation and will not be retried automatically.',
+    });
+    expect(sendRaw).toHaveBeenCalledTimes(1);
+  });
 });

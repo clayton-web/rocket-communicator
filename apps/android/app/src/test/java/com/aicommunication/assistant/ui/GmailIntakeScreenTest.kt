@@ -342,6 +342,42 @@ class GmailIntakeScreenTest {
             .assertIsDisplayed()
     }
 
+    @Test
+    fun emailIntelligence_disablesSendWhenSendingIsOff() {
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                GmailIntakeScreen(
+                    state =
+                    GmailIntakeUiState.Ready(
+                        items = listOf(item("evt_1", "Please review")),
+                        nextCursor = null,
+                        selectedId = "evt_1",
+                        emailIntelligenceEnabled = true,
+                        sendingEnabled = false,
+                        suggestedReply = "Thanks",
+                        replyRecipient = "pat@example.com",
+                        preparedReplyRecipient = "pat@example.com",
+                        forwardRecipient = "books@example.com",
+                        forwardPreview = "Please file this."
+                    ),
+                    onBack = {},
+                    onSelect = {},
+                    onReview = {},
+                    onExclude = {},
+                    onUndoExclude = {},
+                    onRetry = {},
+                    onRefresh = {},
+                    onLoadMore = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("gmail_ei_sending_off").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("gmail_ei_send_reply").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("gmail_ei_send_forward").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("gmail_ei_suggest_reply").performScrollTo().assertIsEnabled()
+    }
+
     private fun item(id: String, subject: String) = GmailIntakeItemWire(
         id = id,
         fromAddress = "sender@example.com",
