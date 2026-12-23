@@ -38,5 +38,6 @@ data class MessagesNotificationObservation(
     val peopleWithNameCount: Int = 0,
     val peopleWithUriOrKeyCount: Int = 0,
     val messageSenderNameCount: Int = 0,
-    val messageSenderUriOrKeyCount: Int = 0
+    val messageSenderUriOrKeyCount: Int = 0,
+    val participantDestination: String? = null
 )

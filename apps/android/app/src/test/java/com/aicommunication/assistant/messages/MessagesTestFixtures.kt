@@ -29,7 +29,8 @@ internal fun observation(
     peopleWithNameCount: Int = 0,
     peopleWithUriOrKeyCount: Int = 0,
     messageSenderNameCount: Int = 0,
-    messageSenderUriOrKeyCount: Int = 0
+    messageSenderUriOrKeyCount: Int = 0,
+    participantDestination: String? = null
 ): MessagesNotificationObservation {
     return MessagesNotificationObservation(
         packageName = packageName,
@@ -60,7 +61,8 @@ internal fun observation(
         peopleWithNameCount = peopleWithNameCount,
         peopleWithUriOrKeyCount = peopleWithUriOrKeyCount,
         messageSenderNameCount = messageSenderNameCount,
-        messageSenderUriOrKeyCount = messageSenderUriOrKeyCount
+        messageSenderUriOrKeyCount = messageSenderUriOrKeyCount,
+        participantDestination = participantDestination
     )
 }
 

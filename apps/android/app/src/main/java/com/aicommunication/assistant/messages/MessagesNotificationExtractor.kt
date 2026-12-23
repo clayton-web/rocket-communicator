@@ -11,8 +11,9 @@ import androidx.core.app.NotificationCompat
 /**
  * Maps a platform notification onto [MessagesNotificationObservation].
  *
- * Uses only documented StatusBarNotification / Notification extras. Values are trimmed;
- * blank CharSequences become null. Does not reconstruct conversations or invent fields.
+ * Uses documented StatusBarNotification / Notification extras, plus the Google Messages
+ * participant-destination extra when present. Values are trimmed; blank CharSequences
+ * become null. Does not reconstruct conversations or invent fields.
  */
 object MessagesNotificationExtractor {
     fun extract(sbn: StatusBarNotification): MessagesNotificationObservation = extract(
@@ -41,7 +42,8 @@ object MessagesNotificationExtractor {
                     text = message.text?.toString()?.trim()?.ifBlank { null },
                     timestampMs = message.timestamp,
                     senderName = message.person?.name?.toString()?.trim()?.ifBlank { null },
-                    dataMimeType = message.dataMimeType?.trim()?.ifBlank { null }
+                    dataMimeType = message.dataMimeType?.trim()?.ifBlank { null },
+                    senderUri = message.person?.uri?.trim()?.ifBlank { null }
                 )
             }
         val senderLabels =
@@ -95,12 +97,20 @@ object MessagesNotificationExtractor {
             messageSenderNameCount =
             messages.count { message -> compatPersonHasName(message.person) },
             messageSenderUriOrKeyCount =
-            messages.count { message -> compatPersonHasUriOrKey(message.person) }
+            messages.count { message -> compatPersonHasUriOrKey(message.person) },
+            participantDestination = participantDestination(extras)
         )
     }
 
     private fun charSequence(extras: Bundle, key: String): String? =
         extras.getCharSequence(key)?.toString()?.trim()?.ifBlank { null }
+
+    private fun participantDestination(extras: Bundle): String? {
+        val raw =
+            charSequence(extras, PARTICIPANT_DESTINATION_EXTRA)
+                ?: extras.getString(PARTICIPANT_DESTINATION_EXTRA)?.trim()?.ifBlank { null }
+        return MessagesParticipantDestination.validated(raw)
+    }
 
     private fun firstNonBlank(vararg values: String?): String? =
         values.firstOrNull { !it.isNullOrBlank() }?.trim()?.ifBlank { null }
@@ -138,4 +148,7 @@ object MessagesNotificationExtractor {
 
     private fun compatPersonHasUriOrKey(person: androidx.core.app.Person?): Boolean =
         !person?.uri.isNullOrBlank() || !person?.key.isNullOrBlank()
+
+    const val PARTICIPANT_DESTINATION_EXTRA =
+        "extra_im_notification_participant_normalized_destination"
 }

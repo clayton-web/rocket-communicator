@@ -67,6 +67,7 @@ class MessagesAutomaticIntake(
         val senderPhone =
             MessagesPhone.normalize(eligible.senderLabel)
                 ?: MessagesPhone.normalize(observation.title)
+                ?: MessagesPhone.normalize(observation.participantDestination)
         val recipientList = loadRecipients()
         if (recipientList == null) {
             diagnostics?.appendOutcome("RECIPIENTS_LOAD_FAILED")
