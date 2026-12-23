@@ -22,7 +22,15 @@ internal fun observation(
     hasPicture: Boolean = false,
     hasMediaSession: Boolean = false,
     hasNonTextMessageMime: Boolean = false,
-    extraKeys: Set<String> = setOf("android.title", "android.text")
+    extraKeys: Set<String> = setOf("android.title", "android.text"),
+    messages: List<MessagesStyleMessage> = emptyList(),
+    rawMessagesExtraCount: Int = 0,
+    historicMessagesExtraCount: Int = 0,
+    peopleWithNameCount: Int = 0,
+    peopleWithUriOrKeyCount: Int = 0,
+    messageSenderNameCount: Int = 0,
+    messageSenderUriOrKeyCount: Int = 0,
+    participantDestination: String? = null
 ): MessagesNotificationObservation {
     return MessagesNotificationObservation(
         packageName = packageName,
@@ -46,7 +54,15 @@ internal fun observation(
         hasPicture = hasPicture,
         hasMediaSession = hasMediaSession,
         hasNonTextMessageMime = hasNonTextMessageMime,
-        extraKeys = extraKeys
+        extraKeys = extraKeys,
+        messages = messages,
+        rawMessagesExtraCount = rawMessagesExtraCount,
+        historicMessagesExtraCount = historicMessagesExtraCount,
+        peopleWithNameCount = peopleWithNameCount,
+        peopleWithUriOrKeyCount = peopleWithUriOrKeyCount,
+        messageSenderNameCount = messageSenderNameCount,
+        messageSenderUriOrKeyCount = messageSenderUriOrKeyCount,
+        participantDestination = participantDestination
     )
 }
 

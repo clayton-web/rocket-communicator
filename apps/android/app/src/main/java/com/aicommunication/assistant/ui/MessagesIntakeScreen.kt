@@ -1,5 +1,7 @@
 package com.aicommunication.assistant.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,9 +10,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -118,12 +123,29 @@ fun MessagesIntakeScreen(
                 }
             }
             is MessagesIntakeUiState.Ready ->
-                ReadyMessagesContent(
-                    state = state,
-                    onSelect = onSelect,
-                    onReview = onReview,
-                    onAutomaticIntakeChanged = onAutomaticIntakeChanged
-                )
+                if (state.eligible.isEmpty()) {
+                    Column(
+                        modifier =
+                        Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ReadyMessagesContent(
+                            state = state,
+                            onSelect = onSelect,
+                            onReview = onReview,
+                            onAutomaticIntakeChanged = onAutomaticIntakeChanged
+                        )
+                    }
+                } else {
+                    ReadyMessagesContent(
+                        state = state,
+                        onSelect = onSelect,
+                        onReview = onReview,
+                        onAutomaticIntakeChanged = onAutomaticIntakeChanged
+                    )
+                }
         }
 
         AicaaTextButton(onClick = onBack, modifier = Modifier.testTag("messages_intake_back")) {
@@ -216,8 +238,11 @@ private fun ColumnScope.ReadyMessagesContent(
             modifier = Modifier.testTag("messages_intake_filtered")
         )
     }
-    if (state.shapes.isNotEmpty()) {
-        DebugShapeSection(shapes = state.shapes)
+    if (state.diagnosticLines.isNotEmpty() || state.shapes.isNotEmpty()) {
+        DebugShapeSection(
+            shapes = state.shapes,
+            diagnosticLines = state.diagnosticLines
+        )
     }
 }
 
@@ -264,7 +289,16 @@ private fun MessagesIntakeRow(
 }
 
 @Composable
-private fun DebugShapeSection(shapes: List<MessagesNotificationShape>) {
+private fun DebugShapeSection(
+    shapes: List<MessagesNotificationShape>,
+    diagnosticLines: List<String>
+) {
+    val context = LocalContext.current
+    val lines =
+        diagnosticLines.ifEmpty {
+            shapes.map { it.debugLine() }
+        }
+    val copyText = diagnosticLines.ifEmpty { lines }.joinToString("\n\n")
     Column(
         modifier = Modifier.testTag("messages_intake_debug_shapes"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -279,13 +313,34 @@ private fun DebugShapeSection(shapes: List<MessagesNotificationShape>) {
             style = AicaaTextStyles.body,
             color = AicaaColors.muted
         )
-        shapes.forEachIndexed { index, shape ->
-            Text(
-                text = shape.debugLine(),
-                fontSize = 13.sp,
-                color = AicaaColors.muted,
-                modifier = Modifier.testTag("messages_intake_debug_shape_$index")
-            )
+        AicaaTextButton(
+            onClick = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(
+                    ClipData.newPlainText("messages-diagnostics", copyText)
+                )
+            },
+            modifier = Modifier.testTag("messages_intake_debug_copy")
+        ) {
+            Text(text = stringResource(R.string.messages_intake_debug_copy))
+        }
+        Column(
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+                .verticalScroll(rememberScrollState())
+                .testTag("messages_intake_debug_scroll"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            lines.forEachIndexed { index, line ->
+                Text(
+                    text = line,
+                    fontSize = 13.sp,
+                    color = AicaaColors.muted,
+                    modifier = Modifier.testTag("messages_intake_debug_shape_$index")
+                )
+            }
         }
     }
 }

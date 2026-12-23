@@ -19,10 +19,12 @@ import com.aicommunication.assistant.capture.TaskOwnerRepository
 import com.aicommunication.assistant.messages.AndroidMessagesNotificationAccess
 import com.aicommunication.assistant.messages.MessagesAutomaticIntake
 import com.aicommunication.assistant.messages.MessagesAutomaticIntakeSettings
+import com.aicommunication.assistant.messages.MessagesDiagnosticsGate
 import com.aicommunication.assistant.messages.MessagesLocalReviewStore
 import com.aicommunication.assistant.messages.MessagesNotificationShapeProbe
 import com.aicommunication.assistant.messages.MessagesOwnerRepository
 import com.aicommunication.assistant.messages.MessagesPendingIntakeStore
+import com.aicommunication.assistant.messages.MessagesProcessedOccurrenceStore
 import com.aicommunication.assistant.network.AndroidConnectivityMonitor
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.network.OwnerApiExecutor
@@ -104,6 +106,9 @@ class AicaaApplication : Application() {
     lateinit var messagesPendingIntakeStore: MessagesPendingIntakeStore
         private set
 
+    lateinit var messagesProcessedOccurrenceStore: MessagesProcessedOccurrenceStore
+        private set
+
     lateinit var messagesAutomaticIntake: MessagesAutomaticIntake
         private set
 
@@ -142,16 +147,26 @@ class AicaaApplication : Application() {
                 diagnostics = captureSubmissionDiagnostics()
             )
         messagesReviewStore = MessagesLocalReviewStore()
-        messagesShapeProbe = MessagesNotificationShapeProbe(enabled = BuildConfig.DEBUG)
+        messagesShapeProbe =
+            MessagesNotificationShapeProbe(
+                enabled =
+                MessagesDiagnosticsGate.enabled(
+                    debugBuild = BuildConfig.DEBUG,
+                    apiBaseUrl = BuildConfig.API_BASE_URL
+                )
+            )
         messagesAutomaticIntakeSettings = MessagesAutomaticIntakeSettings.from(this)
         messagesPendingIntakeStore = MessagesPendingIntakeStore(this)
+        messagesProcessedOccurrenceStore = MessagesProcessedOccurrenceStore(this)
         messagesAutomaticIntake =
             MessagesAutomaticIntake(
                 settings = messagesAutomaticIntakeSettings,
                 pendingStore = messagesPendingIntakeStore,
                 repository = messagesOwnerRepository,
                 recipients = recipientOwnerRepository,
-                access = AndroidMessagesNotificationAccess(this)
+                access = AndroidMessagesNotificationAccess(this),
+                processedStore = messagesProcessedOccurrenceStore,
+                diagnostics = messagesShapeProbe
             )
         registerMessagesIntakeNetworkRetry()
 

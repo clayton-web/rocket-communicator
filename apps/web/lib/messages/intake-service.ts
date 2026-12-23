@@ -45,7 +45,10 @@ function senderIdentity(senderLabel: string, senderPhone: string | null): string
  *
  * Restricted content is refused before any write. Professional items reuse
  * CommunicationEvent, TemporaryCommunicationExcerpt, and EmailAttention.
- * No interpretation, Task, or send path is invoked.
+ * Deduping is by opaque per-message `sourceOccurrenceId`, not by conversation
+ * notification key, so a later message in the same thread is a new event even
+ * after an earlier Attention item was dismissed. No interpretation, Task, or
+ * send path is invoked.
  */
 export async function persistMessagesIntelligenceIntake(
   ctx: MessagesIntakeContext,

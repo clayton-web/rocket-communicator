@@ -267,6 +267,147 @@ describe('Messages Intelligence automatic intake', () => {
     expect((await after.json()).items).toHaveLength(0);
   });
 
+  it('treats distinct per-message occurrence ids as independent even with the same conversation key prefix', async () => {
+    const conversationKey =
+      '0|com.google.android.apps.messaging|2|com.google.android.apps.messaging:incoming_message:2017|10255';
+    const first = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: `${conversationKey}|m1`,
+          selectedText: 'Confirmed',
+          observedAt: '2026-12-22T12:00:00.000Z',
+        }),
+      ),
+    );
+    const second = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: `${conversationKey}|m2`,
+          selectedText: 'Can we meet?',
+          observedAt: '2026-12-22T12:01:00.000Z',
+        }),
+      ),
+    );
+    const third = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: `${conversationKey}|m3`,
+          selectedText: 'Confirmed',
+          observedAt: '2026-12-22T12:02:00.000Z',
+        }),
+      ),
+    );
+    expect((await first.json()).duplicate).toBe(false);
+    expect((await second.json()).duplicate).toBe(false);
+    expect((await third.json()).duplicate).toBe(false);
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: ORG, sourceType: 'google_messages' },
+      }),
+    ).toBe(3);
+    expect(await db.prisma.emailAttention.count()).toBe(3);
+    expect(await db.prisma.temporaryCommunicationExcerpt.count()).toBe(3);
+  });
+
+  it('keeps retrying the same occurrence id as a duplicate without creating a second event', async () => {
+    const body = eligibleBody({
+      sourceOccurrenceId: 'mi1_retry_same_occurrence',
+      selectedText: 'Please send the lease renewal',
+    });
+    const first = await createIntake(intakeRequest(body, 'messages-intake-s24-retry-1'));
+    const firstJson = await first.json();
+    const retry = await createIntake(intakeRequest(body, 'messages-intake-s24-retry-2'));
+    expect(firstJson.duplicate).toBe(false);
+    const retryJson = await retry.json();
+    expect(retryJson.duplicate).toBe(true);
+    expect(retryJson.communicationEventId).toBe(firstJson.communicationEventId);
+    expect(await db.prisma.communicationEvent.count()).toBe(1);
+  });
+
+  it('surfaces a new message as open after the prior conversation item was dismissed', async () => {
+    const first = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'mi1_dismissed_first',
+          selectedText: 'Tenant in Unit 304 reports a water leak',
+        }),
+      ),
+    );
+    const firstId = (await first.json()).communicationEventId as string;
+    const dismiss = await decideAttention(
+      new Request('http://localhost/api/v1/attention/communications/decisions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ communicationEventId: firstId, decision: 'dismiss' }),
+      }),
+    );
+    expect((await dismiss.json()).state).toBe('dismiss');
+
+    const replay = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'mi1_dismissed_first',
+          selectedText: 'Tenant in Unit 304 reports a water leak',
+        }),
+      ),
+    );
+    expect((await replay.json()).duplicate).toBe(true);
+    const afterReplay = await listAttention(
+      new Request('http://localhost/api/v1/attention/communications'),
+    );
+    expect((await afterReplay.json()).items).toHaveLength(0);
+
+    const next = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'mi1_dismissed_second',
+          selectedText: 'The tenant is waiting in the lobby',
+          observedAt: '2026-12-22T12:05:00.000Z',
+        }),
+      ),
+    );
+    const nextJson = await next.json();
+    expect(nextJson.duplicate).toBe(false);
+    expect(nextJson.communicationEventId).not.toBe(firstId);
+
+    const listed = await listAttention(
+      new Request('http://localhost/api/v1/attention/communications'),
+    );
+    const page = await listed.json();
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].id).toBe(nextJson.communicationEventId);
+    expect(page.items[0].state).toBe('open');
+    const dismissed = await db.prisma.emailAttention.findFirst({
+      where: { communicationEventId: firstId },
+    });
+    expect(dismissed?.state).toBe('dismiss');
+  });
+
+  it('does not persist an excluded OTP when a later eligible occurrence is posted', async () => {
+    const otp = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'mi1_otp_stacked',
+          selectedText: 'Your verification code is 482910',
+        }),
+      ),
+    );
+    expect((await otp.json()).exclusionReason).toBe('otp_or_financial');
+    const work = await createIntake(
+      intakeRequest(
+        eligibleBody({
+          sourceOccurrenceId: 'mi1_work_after_otp',
+          selectedText: 'Tenant in Unit 304 reports a water leak',
+        }),
+      ),
+    );
+    expect((await work.json()).accepted).toBe(true);
+    expect(await db.prisma.communicationEvent.count()).toBe(1);
+    const excerpt = await db.prisma.temporaryCommunicationExcerpt.findFirst();
+    expect(excerpt?.content).toBe('Tenant in Unit 304 reports a water leak');
+    expect(excerpt?.content.includes('verification code')).toBe(false);
+  });
+
   it('does not expose a Messages send route', async () => {
     const { existsSync } = await import('node:fs');
     const path = await import('node:path');
