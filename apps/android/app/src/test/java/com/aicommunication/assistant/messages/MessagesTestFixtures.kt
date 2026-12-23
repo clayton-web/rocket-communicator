@@ -24,12 +24,6 @@ internal fun observation(
     hasNonTextMessageMime: Boolean = false,
     extraKeys: Set<String> = setOf("android.title", "android.text"),
     messages: List<MessagesStyleMessage> = emptyList(),
-    rawMessagesExtraCount: Int = 0,
-    historicMessagesExtraCount: Int = 0,
-    peopleWithNameCount: Int = 0,
-    peopleWithUriOrKeyCount: Int = 0,
-    messageSenderNameCount: Int = 0,
-    messageSenderUriOrKeyCount: Int = 0,
     participantDestination: String? = null
 ): MessagesNotificationObservation {
     return MessagesNotificationObservation(
@@ -56,12 +50,6 @@ internal fun observation(
         hasNonTextMessageMime = hasNonTextMessageMime,
         extraKeys = extraKeys,
         messages = messages,
-        rawMessagesExtraCount = rawMessagesExtraCount,
-        historicMessagesExtraCount = historicMessagesExtraCount,
-        peopleWithNameCount = peopleWithNameCount,
-        peopleWithUriOrKeyCount = peopleWithUriOrKeyCount,
-        messageSenderNameCount = messageSenderNameCount,
-        messageSenderUriOrKeyCount = messageSenderUriOrKeyCount,
         participantDestination = participantDestination
     )
 }

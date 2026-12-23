@@ -27,7 +27,6 @@ class MessagesAutomaticIntake(
     private val access: MessagesNotificationAccess? = null,
     private val processedStore: MessagesProcessedOccurrenceStore =
         MessagesProcessedOccurrenceStore.inMemory(),
-    private val diagnostics: MessagesNotificationShapeProbe? = null,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val mutex = Mutex()
@@ -51,17 +50,12 @@ class MessagesAutomaticIntake(
         observation: MessagesNotificationObservation,
         eligible: MessagesEligibilityDecision.Eligible
     ) {
-        if (!canCollect()) {
-            diagnostics?.appendOutcome(collectBlockReason())
-            return
-        }
+        if (!canCollect()) return
         if (MessagesSensitiveContent.isOtpOrFinancial(eligible.displayText, eligible.senderLabel)) {
-            diagnostics?.appendOutcome("OTP_OR_FINANCIAL")
             return
         }
         val sourceOccurrenceId = MessagesOccurrenceIdentity.from(observation, eligible.displayText)
         if (processedStore.contains(sourceOccurrenceId, clock())) {
-            diagnostics?.appendOutcome("ALREADY_PROCESSED")
             return
         }
         val senderPhone =
@@ -69,9 +63,6 @@ class MessagesAutomaticIntake(
                 ?: MessagesPhone.normalize(observation.title)
                 ?: MessagesPhone.normalize(observation.participantDestination)
         val recipientList = loadRecipients()
-        if (recipientList == null) {
-            diagnostics?.appendOutcome("RECIPIENTS_LOAD_FAILED")
-        }
         if (recipientList != null &&
             !MessagesProfessionalGate.isAuthorizedForUpload(
                 eligible.senderLabel,
@@ -80,7 +71,6 @@ class MessagesAutomaticIntake(
                 recipientList
             )
         ) {
-            diagnostics?.appendOutcome("NOT_PROFESSIONAL")
             return
         }
         pendingStore.enqueue(
@@ -95,7 +85,6 @@ class MessagesAutomaticIntake(
             ),
             clock()
         )
-        diagnostics?.appendOutcome("ENQUEUED")
         flush(recipientList)
     }
 
@@ -103,16 +92,9 @@ class MessagesAutomaticIntake(
         if (!canCollect()) return
         mutex.withLock {
             if (pendingStore.readAll(clock()).isEmpty()) return
-            val recipientList = knownRecipients ?: loadRecipients()
-            if (recipientList == null) {
-                diagnostics?.appendOutcome("RECIPIENTS_LOAD_FAILED")
-                return
-            }
+            val recipientList = knownRecipients ?: loadRecipients() ?: return
             pendingStore.readAll(clock()).forEach { item ->
-                if (!canCollect()) {
-                    diagnostics?.appendOutcome(collectBlockReason())
-                    return
-                }
+                if (!canCollect()) return
                 val otp = MessagesSensitiveContent.isOtpOrFinancial(
                     item.selectedText,
                     item.senderLabel
@@ -126,9 +108,6 @@ class MessagesAutomaticIntake(
                 if (otp || !authorized) {
                     pendingStore.remove(item.sourceOccurrenceId, clock())
                     processedStore.remember(item.sourceOccurrenceId, clock())
-                    diagnostics?.appendOutcome(
-                        if (otp) "OTP_OR_FINANCIAL" else "NOT_PROFESSIONAL"
-                    )
                     return@forEach
                 }
                 when (
@@ -145,10 +124,8 @@ class MessagesAutomaticIntake(
                     is OwnerApiResult.Success -> {
                         pendingStore.remove(item.sourceOccurrenceId, clock())
                         processedStore.remember(item.sourceOccurrenceId, clock())
-                        diagnostics?.appendOutcome("UPLOADED")
                     }
-                    is OwnerApiResult.HttpError -> {
-                        diagnostics?.appendOutcome("HTTP_ERROR_${result.httpStatus}")
+                    is OwnerApiResult.HttpError ->
                         when {
                             result.httpStatus == 400 -> {
                                 pendingStore.remove(item.sourceOccurrenceId, clock())
@@ -158,13 +135,7 @@ class MessagesAutomaticIntake(
                             isTemporaryHttpStatus(result.httpStatus) -> Unit
                             else -> Unit
                         }
-                    }
-                    OwnerApiResult.Unauthorized ->
-                        diagnostics?.appendOutcome("HTTP_ERROR_401")
-                    OwnerApiResult.Connectivity,
-                    OwnerApiResult.NotConfigured,
-                    is OwnerApiResult.Unexpected ->
-                        diagnostics?.appendOutcome("NETWORK_ERROR")
+                    else -> Unit
                 }
             }
         }
@@ -178,12 +149,6 @@ class MessagesAutomaticIntake(
             return false
         }
         return true
-    }
-
-    private fun collectBlockReason(): String = if (!settings.isEnabled()) {
-        "TOGGLE_OFF"
-    } else {
-        "ACCESS_REVOKED"
     }
 
     private fun observedAtMs(observation: MessagesNotificationObservation): Long {

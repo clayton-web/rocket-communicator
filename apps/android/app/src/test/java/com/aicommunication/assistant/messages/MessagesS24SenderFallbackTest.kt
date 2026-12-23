@@ -311,9 +311,6 @@ class MessagesS24SenderFallbackTest {
             MessagesNotificationExtractor.PARTICIPANT_DESTINATION_EXTRA
         ),
         messages = messages,
-        rawMessagesExtraCount = messages.size,
-        messageSenderNameCount = 0,
-        messageSenderUriOrKeyCount = 0,
         participantDestination = destination
     )
 

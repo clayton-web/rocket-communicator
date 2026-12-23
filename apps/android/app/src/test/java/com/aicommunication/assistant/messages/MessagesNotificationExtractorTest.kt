@@ -59,16 +59,6 @@ class MessagesNotificationExtractorTest {
         assertEquals("Can you call me", observed.messages.single().text)
         assertEquals(1_700_000_000_000L, observed.messages.single().timestampMs)
         assertEquals("Ada", observed.messages.single().senderName)
-        assertEquals(1, observed.rawMessagesExtraCount)
-        assertEquals(0, observed.historicMessagesExtraCount)
-        assertEquals(1, observed.messageSenderNameCount)
-        val shape = MessagesNotificationShape.from(observed)
-        val line = shape.debugLine()
-        assertTrue(line.indexOf("title=") < line.indexOf("keys="))
-        assertTrue(line.contains("messagingStyleMessageCount=1"))
-        assertTrue(line.contains("rawMessagesExtraCount=1"))
-        assertFalse(line.contains("Ada"))
-        assertFalse(line.contains("Can you call me"))
     }
 
     @Test
@@ -108,8 +98,6 @@ class MessagesNotificationExtractorTest {
             )
 
         assertEquals(3, observed.messages.size)
-        assertEquals(3, observed.rawMessagesExtraCount)
-        assertEquals(3, observed.messageSenderNameCount)
         assertEquals("Your verification code is 482910", observed.messages[0].text)
         assertEquals(1_700_000_000_000L, observed.messages[0].timestampMs)
         assertEquals(

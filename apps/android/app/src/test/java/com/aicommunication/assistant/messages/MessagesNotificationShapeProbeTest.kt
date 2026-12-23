@@ -85,7 +85,6 @@ class MessagesNotificationShapeProbeTest {
         assertFalse(shape.debugLine().contains(SYNTH_SENDER))
         assertFalse(shape.toString().contains(SYNTH_SENDER))
         assertTrue(shape.debugLine().contains("keyTagEqualsSenderDisplayValue=true"))
-        assertTrue(shape.debugLine().indexOf("title=") < shape.debugLine().indexOf("keys="))
     }
 
     @Test
@@ -128,13 +127,9 @@ class MessagesNotificationShapeProbeTest {
         val root = androidAppRoot()
         val application =
             File(root, "src/main/java/com/aicommunication/assistant/AicaaApplication.kt").readText()
-        assertTrue(application.contains("MessagesDiagnosticsGate.enabled("))
-        assertTrue(application.contains("debugBuild = BuildConfig.DEBUG"))
-        assertTrue(application.contains("apiBaseUrl = BuildConfig.API_BASE_URL"))
-        assertFalse(
+        assertTrue(
             application.contains("MessagesNotificationShapeProbe(enabled = BuildConfig.DEBUG)")
         )
-        assertFalse(application.contains("rocket-communicator-web.vercel.app"))
         val eligibility =
             File(
                 root,

@@ -8,7 +8,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import com.aicommunication.assistant.messages.MessagesFilteredItem
 import com.aicommunication.assistant.messages.MessagesIneligibilityReason
 import com.aicommunication.assistant.messages.MessagesIntakeUiState
@@ -283,7 +282,6 @@ class MessagesIntakeScreenTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("messages_intake_debug_shapes").performScrollTo()
         composeRule.onNodeWithTag("messages_intake_debug_shapes").assertIsDisplayed()
         composeRule.onNodeWithTag("messages_intake_debug_shape_0").assertIsDisplayed()
         composeRule.onNodeWithText(key, substring = true).assertDoesNotExist()
@@ -294,42 +292,6 @@ class MessagesIntakeScreenTest {
         composeRule.onNodeWithText("keyTagClass=opaque_alphanumeric", substring = true)
             .assertIsDisplayed()
         composeRule.onNodeWithText("keySegments=5", substring = true).assertIsDisplayed()
-    }
-
-    @Test
-    fun diagnosticLines_showReasonCodesWithoutPrivateContent() {
-        composeRule.setContent {
-            AicaaFoundationTheme {
-                MessagesIntakeScreen(
-                    state =
-                    MessagesIntakeUiState.Ready(
-                        eligible = emptyList(),
-                        filtered = emptyList(),
-                        listenerError = false,
-                        shapes = emptyList(),
-                        diagnosticLines =
-                        listOf(
-                            "t=2026-12-23T05:30:00Z src=posted auto=true " +
-                                "cand=0 top=GROUP_OR_AMBIGUOUS outcomes=GROUP_OR_AMBIGUOUS " +
-                                "messages=3 title=true text=true"
-                        )
-                    ),
-                    onBack = {},
-                    onOpenNotificationAccess = {},
-                    onRefreshAccess = {},
-                    onSelect = {},
-                    onReview = {}
-                )
-            }
-        }
-        composeRule.onNodeWithTag("messages_intake_debug_shapes").performScrollTo()
-        composeRule.onNodeWithTag("messages_intake_debug_shapes").assertIsDisplayed()
-        composeRule.onNodeWithTag("messages_intake_debug_copy").assertIsDisplayed()
-        composeRule.onNodeWithTag("messages_intake_debug_scroll").assertIsDisplayed()
-        composeRule.onNodeWithText("top=GROUP_OR_AMBIGUOUS", substring = true)
-            .assertIsDisplayed()
-        composeRule.onNodeWithText("SECRET-BODY", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText("+16043732370", substring = true).assertDoesNotExist()
     }
 
     private fun eligibleItem() = MessagesReviewItem(

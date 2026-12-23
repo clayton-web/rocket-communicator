@@ -250,9 +250,8 @@
     <string name="messages_intake_filtered">Some recent Messages could not be reviewed: %1$s.</string>
     <string name="messages_intake_listener_error">Rocket could not read a Google Messages notification.</string>
     <string name="messages_intake_back">Back</string>
-    <string name="messages_intake_debug_title">Notification diagnostics (dev)</string>
-    <string name="messages_intake_debug_body">Delivery, structure, candidate counts, and reason codes only. Message text, phone numbers, sender names, notification keys, and tags are not shown.</string>
-    <string name="messages_intake_debug_copy">Copy diagnostics</string>
+    <string name="messages_intake_debug_title">Notification shape (debug)</string>
+    <string name="messages_intake_debug_body">Field presence and derived key structure only. Message text, phone numbers, notification keys, and tags are not shown.</string>
     <string name="messages_review_action">Review with Rocket</string>
     <string name="messages_reviewing">Reviewing…</string>
     <string name="messages_review_result_body">Proposals only. Rocket created no Task from this message.</string>

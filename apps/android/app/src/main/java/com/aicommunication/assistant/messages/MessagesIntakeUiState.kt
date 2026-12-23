@@ -10,7 +10,6 @@ sealed class MessagesIntakeUiState {
         val filtered: List<MessagesFilteredItem>,
         val listenerError: Boolean,
         val shapes: List<MessagesNotificationShape>,
-        val diagnosticLines: List<String> = emptyList(),
         val selectedId: String? = null,
         val reviewing: Boolean = false,
         val reviewError: String? = null,

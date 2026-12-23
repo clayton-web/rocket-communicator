@@ -5,7 +5,7 @@ package com.aicommunication.assistant.messages
  *
  * Records which extras and flags were present, plus derived StatusBarNotification.key
  * structure, never message bodies, phone numbers, raw keys, or tags.
- * Enabled only by [MessagesDiagnosticsGate]. Not uploaded, not logged, not an analytics event.
+ * Disabled in non-debug builds. Not uploaded, not logged, not an analytics event.
  */
 data class MessagesNotificationShape(
     val extraKeys: List<String>,
@@ -34,13 +34,7 @@ data class MessagesNotificationShape(
     val keyTagLengthBucket: MessagesNotificationKeyTagLengthBucket,
     val keyTagEqualsSenderDisplayValue: Boolean,
     val keyTagEqualsTitleOrConversationTitle: Boolean,
-    val keyTagEqualsPlainTextBody: Boolean,
-    val rawMessagesExtraCount: Int,
-    val historicMessagesExtraCount: Int,
-    val peopleWithNameCount: Int,
-    val peopleWithUriOrKeyCount: Int,
-    val messageSenderNameCount: Int,
-    val messageSenderUriOrKeyCount: Int
+    val keyTagEqualsPlainTextBody: Boolean
 ) {
     fun debugLine(): String {
         val group =
@@ -55,19 +49,8 @@ data class MessagesNotificationShape(
                 false -> "false"
                 null -> "absent"
             }
-        return "hasConversationTitle=$hasConversationTitle " +
+        return "keys=${extraKeys.joinToString(",")} " +
             "title=$hasTitle text=$hasText bigText=$hasBigText " +
-            "peopleCount=$peopleCount " +
-            "isGroupConversation=$group isGroupSummary=$isGroupSummary " +
-            "messagingStylePresent=$messagingStylePresent " +
-            "messagingStyleIsGroup=$styleGroup " +
-            "messagingStyleMessageCount=$messagingStyleMessageCount " +
-            "rawMessagesExtraCount=$rawMessagesExtraCount " +
-            "historicMessagesExtraCount=$historicMessagesExtraCount " +
-            "peopleWithNameCount=$peopleWithNameCount " +
-            "peopleWithUriOrKeyCount=$peopleWithUriOrKeyCount " +
-            "messageSenderNameCount=$messageSenderNameCount " +
-            "messageSenderUriOrKeyCount=$messageSenderUriOrKeyCount " +
             "people=$hasPeople/$peopleCount " +
             "groupExtra=$group groupSummary=$isGroupSummary " +
             "messaging=$messagingStylePresent messagingGroup=$styleGroup " +
@@ -84,8 +67,7 @@ data class MessagesNotificationShape(
             "keyTagLengthBucket=${keyTagLengthBucket.debugLabel} " +
             "keyTagEqualsSenderDisplayValue=$keyTagEqualsSenderDisplayValue " +
             "keyTagEqualsTitleOrConversationTitle=$keyTagEqualsTitleOrConversationTitle " +
-            "keyTagEqualsPlainTextBody=$keyTagEqualsPlainTextBody " +
-            "keys=${extraKeys.joinToString(",")}"
+            "keyTagEqualsPlainTextBody=$keyTagEqualsPlainTextBody"
     }
 
     companion object {
@@ -120,13 +102,7 @@ data class MessagesNotificationShape(
                 keyTagEqualsSenderDisplayValue = key.keyTagEqualsSenderDisplayValue,
                 keyTagEqualsTitleOrConversationTitle =
                 key.keyTagEqualsTitleOrConversationTitle,
-                keyTagEqualsPlainTextBody = key.keyTagEqualsPlainTextBody,
-                rawMessagesExtraCount = observation.rawMessagesExtraCount,
-                historicMessagesExtraCount = observation.historicMessagesExtraCount,
-                peopleWithNameCount = observation.peopleWithNameCount,
-                peopleWithUriOrKeyCount = observation.peopleWithUriOrKeyCount,
-                messageSenderNameCount = observation.messageSenderNameCount,
-                messageSenderUriOrKeyCount = observation.messageSenderUriOrKeyCount
+                keyTagEqualsPlainTextBody = key.keyTagEqualsPlainTextBody
             )
         }
     }
@@ -138,9 +114,6 @@ class MessagesNotificationShapeProbe(
 ) {
     private val lock = Any()
     private val shapes = ArrayDeque<MessagesNotificationShape>()
-    private val events = ArrayDeque<MessagesIntakeDiagnosticEvent>()
-
-    fun isEnabled(): Boolean = enabled
 
     fun record(observation: MessagesNotificationObservation) {
         if (!enabled) return
@@ -157,58 +130,9 @@ class MessagesNotificationShapeProbe(
         }
     }
 
-    fun recordDelivery(
-        observation: MessagesNotificationObservation,
-        deliverySource: String,
-        recordedAtMs: Long,
-        candidateCount: Int,
-        topLevelOutcome: String,
-        automaticIntakeEnabled: Boolean,
-        outcomes: List<String>
-    ) {
-        if (!enabled) return
-        val shape = MessagesNotificationShape.from(observation)
-        val event =
-            MessagesIntakeDiagnosticEvent(
-                recordedAtMs = recordedAtMs,
-                deliverySource = deliverySource,
-                shape = shape,
-                candidateCount = candidateCount,
-                topLevelOutcome = topLevelOutcome,
-                automaticIntakeEnabled = automaticIntakeEnabled,
-                outcomes = outcomes
-            )
-        synchronized(lock) {
-            shapes.addFirst(shape)
-            events.addFirst(event)
-            while (shapes.size > maxShapes) {
-                shapes.removeLast()
-            }
-            while (events.size > maxShapes) {
-                events.removeLast()
-            }
-        }
-    }
-
-    fun appendOutcome(code: String) {
-        if (!enabled || code.isBlank()) return
-        synchronized(lock) {
-            val latest = events.firstOrNull() ?: return
-            events.removeFirst()
-            events.addFirst(latest.copy(outcomes = latest.outcomes + code))
-        }
-    }
-
     fun recent(): List<MessagesNotificationShape> = synchronized(lock) { shapes.toList() }
 
-    fun recentEvents(): List<MessagesIntakeDiagnosticEvent> = synchronized(lock) { events.toList() }
-
-    fun recentLines(): List<String> = recentEvents().map { it.debugLine() }
-
     fun clear() {
-        synchronized(lock) {
-            shapes.clear()
-            events.clear()
-        }
+        synchronized(lock) { shapes.clear() }
     }
 }

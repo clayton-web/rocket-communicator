@@ -19,7 +19,6 @@ import com.aicommunication.assistant.capture.TaskOwnerRepository
 import com.aicommunication.assistant.messages.AndroidMessagesNotificationAccess
 import com.aicommunication.assistant.messages.MessagesAutomaticIntake
 import com.aicommunication.assistant.messages.MessagesAutomaticIntakeSettings
-import com.aicommunication.assistant.messages.MessagesDiagnosticsGate
 import com.aicommunication.assistant.messages.MessagesLocalReviewStore
 import com.aicommunication.assistant.messages.MessagesNotificationShapeProbe
 import com.aicommunication.assistant.messages.MessagesOwnerRepository
@@ -147,14 +146,7 @@ class AicaaApplication : Application() {
                 diagnostics = captureSubmissionDiagnostics()
             )
         messagesReviewStore = MessagesLocalReviewStore()
-        messagesShapeProbe =
-            MessagesNotificationShapeProbe(
-                enabled =
-                MessagesDiagnosticsGate.enabled(
-                    debugBuild = BuildConfig.DEBUG,
-                    apiBaseUrl = BuildConfig.API_BASE_URL
-                )
-            )
+        messagesShapeProbe = MessagesNotificationShapeProbe(enabled = BuildConfig.DEBUG)
         messagesAutomaticIntakeSettings = MessagesAutomaticIntakeSettings.from(this)
         messagesPendingIntakeStore = MessagesPendingIntakeStore(this)
         messagesProcessedOccurrenceStore = MessagesProcessedOccurrenceStore(this)
@@ -165,8 +157,7 @@ class AicaaApplication : Application() {
                 repository = messagesOwnerRepository,
                 recipients = recipientOwnerRepository,
                 access = AndroidMessagesNotificationAccess(this),
-                processedStore = messagesProcessedOccurrenceStore,
-                diagnostics = messagesShapeProbe
+                processedStore = messagesProcessedOccurrenceStore
             )
         registerMessagesIntakeNetworkRetry()
 
