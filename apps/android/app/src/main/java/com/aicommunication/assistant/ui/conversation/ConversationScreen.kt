@@ -1178,7 +1178,11 @@ private fun Composer(
                     modifier = Modifier.padding(bottom = 4.dp).testTag("composer_one_at_a_time")
                 )
             }
-            VoiceStatusBar(voice, voiceActions)
+            VoiceStatusBar(
+                voice = voice,
+                actions = voiceActions,
+                speakEnabled = state.activeTurn == null && !state.busy
+            )
             Row(verticalAlignment = Alignment.Bottom) {
                 VoiceSpeakButton(
                     voice = voice,

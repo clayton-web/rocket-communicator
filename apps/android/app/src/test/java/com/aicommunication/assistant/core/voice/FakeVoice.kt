@@ -75,6 +75,11 @@ class FakeVoiceCapture : VoiceCapture {
         capturing = false
         listener?.onError(lastGeneration, message)
     }
+
+    fun emitEnded() {
+        capturing = false
+        listener?.onEnded(lastGeneration)
+    }
 }
 
 class FakeVoicePlayback : VoicePlayback {

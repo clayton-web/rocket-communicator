@@ -37,9 +37,16 @@ data class VoiceActions(
 )
 
 @Composable
-fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
+fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions, speakEnabled: Boolean = true) {
     if (!voice.showControls) return
     val pulse = RocketPulseMapping.from(voice)
+    val pulseClick: (() -> Unit)? = when (pulse) {
+        RocketPulseState.Processing -> null
+        RocketPulseState.Speaking -> actions.onStopPlayback
+        RocketPulseState.Listening, RocketPulseState.Initializing -> actions.onSpeak
+        RocketPulseState.Standby, RocketPulseState.Error ->
+            if (speakEnabled) actions.onSpeak else null
+    }
     val fallbacks = PulseStatusFallbacks(
         standby = stringResource(R.string.voice_standby),
         initializing = stringResource(R.string.voice_initializing),
@@ -68,7 +75,9 @@ fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
             RocketPulse(
                 state = pulse,
                 intensity = if (pulse == RocketPulseState.Listening) voice.voiceIntensity else 0f,
-                contentDescription = message
+                contentDescription = message,
+                onClick = pulseClick,
+                enabled = pulseClick != null
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

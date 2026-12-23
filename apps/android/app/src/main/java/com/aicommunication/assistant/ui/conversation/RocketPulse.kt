@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -31,7 +32,9 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,7 +70,9 @@ fun RocketPulse(
     contentDescription: String,
     modifier: Modifier = Modifier,
     size: Dp = 96.dp,
-    reduceMotion: Boolean = rememberReduceMotion()
+    reduceMotion: Boolean = rememberReduceMotion(),
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = onClick != null
 ) {
     val visible = LocalRocketPulseVisible.current && rememberHostVisible()
     val animate = RocketPulseMotion.shouldAnimate(
@@ -86,7 +91,21 @@ fun RocketPulse(
         modifier = modifier
             .size(size)
             .testTag("rocket_pulse")
-            .semantics { this.contentDescription = contentDescription }
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                if (onClick != null) role = Role.Button
+            }
     ) {
         Canvas(
             modifier = Modifier
