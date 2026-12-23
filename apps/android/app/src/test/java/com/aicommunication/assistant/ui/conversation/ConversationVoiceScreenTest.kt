@@ -71,7 +71,8 @@ class ConversationVoiceScreenTest {
         composeRule.onNodeWithTag("voice_speak").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("composer_input").assertIsDisplayed()
         composeRule.onNodeWithTag("composer_send").assertIsDisplayed()
-        composeRule.onNodeWithTag("rocket_pulse_standby").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_standby", useUnmergedTree = true)
+            .assertIsDisplayed()
         assertEquals(1, spoken)
     }
 
@@ -107,7 +108,8 @@ class ConversationVoiceScreenTest {
             }
         }
         composeRule.onNodeWithTag("voice_status").assertIsDisplayed()
-        composeRule.onNodeWithTag("rocket_pulse_speaking").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_speaking", useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("voice_stop_speaking").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("turn_correct").assertIsDisplayed()
         assertEquals(1, stoppedPlayback)
@@ -125,7 +127,8 @@ class ConversationVoiceScreenTest {
             )
         )
         composeRule.onNodeWithTag("voice_status").assertIsDisplayed()
-        composeRule.onNodeWithTag("rocket_pulse_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_error", useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("composer_send").assertIsDisplayed()
     }
 }

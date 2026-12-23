@@ -36,6 +36,8 @@ class VoiceSessionController(
     private var listenStartedAt = 0L
     private var released = false
     private var committedSubmitted = false
+    private var finishRequested = false
+    private val committedSegments = mutableListOf<String>()
 
     fun snapshot(): VoiceUiState = state
 
@@ -46,16 +48,11 @@ class VoiceSessionController(
             return
         }
         if (state.phase == VoicePhase.Listening || state.phase == VoicePhase.Initializing) {
-            capture.stopListening()
-            publish(
-                state.copy(
-                    phase = VoicePhase.Processing,
-                    capturing = true,
-                    micActive = false,
-                    voiceIntensity = 0f,
-                    statusMessage = PROCESSING
-                )
-            )
+            finishListening()
+            return
+        }
+        if (state.phase == VoicePhase.Processing && !committedSubmitted) {
+            finishListening()
             return
         }
         if (!permission.granted()) {
@@ -108,6 +105,7 @@ class VoiceSessionController(
             return
         }
         generation += 1
+        clearCommittedBuffer()
         stopCapture(cancel = true)
         publish(idle(alert = true, statusMessage = "Listening cancelled. Nothing was sent."))
     }
@@ -123,6 +121,7 @@ class VoiceSessionController(
     /** Stops capture and playback. Does not cancel a submitted Core request. */
     fun endVoiceInteraction() {
         generation += 1
+        clearCommittedBuffer()
         stopCapture(cancel = true)
         playback.stop()
         pendingVoiceKey = null
@@ -154,7 +153,7 @@ class VoiceSessionController(
 
     fun handleRms(callbackGeneration: Int, rmsdB: Float) {
         if (!accepts(callbackGeneration)) return
-        if (state.phase == VoicePhase.Initializing) markListeningReady()
+        if (state.phase == VoicePhase.Initializing && state.capturing) markListeningReady()
         if (state.phase != VoicePhase.Listening || !state.micActive) {
             if (state.voiceIntensity != 0f) publish(state.copy(voiceIntensity = 0f))
             return
@@ -175,11 +174,11 @@ class VoiceSessionController(
         if (state.phase != VoicePhase.Listening && state.phase != VoicePhase.Initializing) return
         publish(
             state.copy(
-                phase = VoicePhase.Processing,
+                phase = if (finishRequested) VoicePhase.Processing else VoicePhase.Initializing,
                 capturing = false,
                 micActive = false,
                 voiceIntensity = 0f,
-                statusMessage = PROCESSING
+                statusMessage = if (finishRequested) PROCESSING else INITIALIZING
             )
         )
     }
@@ -188,24 +187,38 @@ class VoiceSessionController(
         if (!accepts(callbackGeneration)) return
         if (state.phase == VoicePhase.Initializing) markListeningReady()
         if (state.phase != VoicePhase.Listening) return
-        publish(state.copy(partialTranscript = text))
+        publish(state.copy(partialTranscript = liveTranscript(text)))
     }
 
     fun handleFinal(callbackGeneration: Int, text: String) {
         if (!accepts(callbackGeneration)) return
         latency.recognitionDone()
-        stopCapture(cancel = false)
         val committed = text.trim()
-        if (committed.isEmpty()) {
-            publish(
-                idle(
-                    alert = true,
-                    statusMessage = "No speech was recognized. Nothing was sent."
-                )
-            )
+        if (committed.isNotEmpty()) {
+            committedSegments += committed
+        }
+        if (finishRequested || clock() - listenStartedAt >= MAX_CAPTURE_MS) {
+            submitBufferedOrEmpty()
             return
         }
-        if (committed.length > MESSAGE_MAX) {
+        if (committed.isEmpty()) {
+            if (committedSegments.isNotEmpty()) {
+                submitBufferedOrEmpty()
+            } else {
+                stopCapture(cancel = true)
+                publish(
+                    idle(
+                        alert = true,
+                        statusMessage = "No speech was recognized. Nothing was sent."
+                    )
+                )
+            }
+            return
+        }
+        val combined = combinedCommitted()
+        if (combined.length > MESSAGE_MAX) {
+            clearCommittedBuffer()
+            stopCapture(cancel = true)
             publish(
                 idle(
                     alert = true,
@@ -214,46 +227,30 @@ class VoiceSessionController(
             )
             return
         }
-        publish(
-            state.copy(
-                phase = VoicePhase.Processing,
-                capturing = false,
-                micActive = false,
-                voiceIntensity = 0f,
-                partialTranscript = "",
-                statusMessage = PROCESSING,
-                alert = false
-            )
-        )
-        val submitted = submitCommitted(committed)
-        if (submitted) {
-            committedSubmitted = true
-            latency.submitted()
-            publish(state.copy(submitted = true))
-        }
-        if (!submitted) {
-            publish(
-                idle(
-                    alert = true,
-                    statusMessage = if (!canSubmit()) {
-                        "Rocket is still on the last message. The spoken text was kept for review."
-                    } else {
-                        "The spoken instruction was not sent."
-                    }
-                )
-            )
-        }
+        continueCapture()
     }
 
     fun handleCaptureError(callbackGeneration: Int, message: String) {
         if (!accepts(callbackGeneration)) return
+        if (committedSegments.isNotEmpty() && isSilenceEnd(message)) {
+            submitBufferedOrEmpty()
+            return
+        }
+        clearCommittedBuffer()
         stopCapture(cancel = true)
         publish(idle(alert = true, statusMessage = message))
     }
 
     fun handleCaptureEnded(callbackGeneration: Int) {
         if (!accepts(callbackGeneration)) return
-        if (state.phase == VoicePhase.Listening || state.phase == VoicePhase.Initializing) {
+        if (committedSegments.isNotEmpty()) {
+            submitBufferedOrEmpty()
+            return
+        }
+        if (state.phase == VoicePhase.Listening ||
+            state.phase == VoicePhase.Initializing ||
+            state.phase == VoicePhase.Processing
+        ) {
             stopCapture(cancel = true)
             publish(idle(alert = true, statusMessage = "Listening ended. Nothing was sent."))
         }
@@ -262,6 +259,11 @@ class VoiceSessionController(
     fun onListenTimeout() {
         if (state.phase != VoicePhase.Listening && state.phase != VoicePhase.Initializing) return
         if (clock() - listenStartedAt < MAX_CAPTURE_MS) return
+        finishRequested = true
+        if (committedSegments.isNotEmpty() && !capture.capturing) {
+            submitBufferedOrEmpty()
+            return
+        }
         capture.stopListening()
         publish(
             state.copy(
@@ -303,6 +305,32 @@ class VoiceSessionController(
             }
             return
         }
+        if (turn.phase == TurnPhase.Failed ||
+            turn.phase == TurnPhase.NotSent ||
+            turn.phase == TurnPhase.Uncertain
+        ) {
+            pendingVoiceKey = null
+            pendingVoiceRequestId = null
+            committedSubmitted = false
+            publish(
+                idle(
+                    alert = true,
+                    statusMessage = when (turn.phase) {
+                        TurnPhase.NotSent -> "The spoken instruction was not sent."
+                        TurnPhase.Uncertain -> "The spoken instruction outcome is uncertain."
+                        else -> "I couldn't finish that."
+                    }
+                )
+            )
+            return
+        }
+        if (turn.phase == TurnPhase.Cancelled) {
+            pendingVoiceKey = null
+            pendingVoiceRequestId = null
+            committedSubmitted = false
+            publish(idle())
+            return
+        }
         if (turn.phase != TurnPhase.Answered) return
         val answer = turn.answer ?: return
         latency.settled()
@@ -340,55 +368,163 @@ class VoiceSessionController(
             return
         }
         committedSubmitted = false
-        generation += 1
-        val current = generation
+        finishRequested = false
+        clearCommittedBuffer()
         listenStartedAt = clock()
         latency.captureStarted()
         boundConversationId = conversationId()
+        beginCaptureSegment(resetTranscript = true)
+    }
+
+    private fun finishListening() {
+        finishRequested = true
+        if (committedSegments.isNotEmpty() && !capture.capturing) {
+            submitBufferedOrEmpty()
+            return
+        }
+        capture.stopListening()
+        publish(
+            state.copy(
+                phase = VoicePhase.Processing,
+                capturing = capture.capturing,
+                micActive = false,
+                voiceIntensity = 0f,
+                statusMessage = PROCESSING
+            )
+        )
+        if (committedSegments.isNotEmpty() && !capture.capturing) {
+            submitBufferedOrEmpty()
+        }
+    }
+
+    private fun continueCapture() {
+        if (clock() - listenStartedAt >= MAX_CAPTURE_MS) {
+            submitBufferedOrEmpty()
+            return
+        }
+        beginCaptureSegment(resetTranscript = false)
+    }
+
+    private fun beginCaptureSegment(resetTranscript: Boolean) {
+        generation += 1
+        val current = generation
         publish(
             state.copy(
                 phase = VoicePhase.Initializing,
                 capturing = true,
                 micActive = false,
                 voiceIntensity = 0f,
-                partialTranscript = "",
+                partialTranscript = if (resetTranscript) "" else combinedCommitted(),
                 statusMessage = INITIALIZING,
                 alert = false
             )
         )
-        capture.start(
-            current,
-            object : VoiceCapture.Listener {
-                override fun onPartial(generation: Int, text: String) {
-                    handlePartial(generation, text)
-                }
-
-                override fun onFinal(generation: Int, text: String) {
-                    handleFinal(generation, text)
-                }
-
-                override fun onError(generation: Int, message: String) {
-                    handleCaptureError(generation, message)
-                }
-
-                override fun onEnded(generation: Int) {
-                    handleCaptureEnded(generation)
-                }
-
-                override fun onReady(generation: Int) {
-                    handleReady(generation)
-                }
-
-                override fun onEndOfSpeech(generation: Int) {
-                    handleEndOfSpeech(generation)
-                }
-
-                override fun onRms(generation: Int, rmsdB: Float) {
-                    handleRms(generation, rmsdB)
-                }
-            }
-        )
+        capture.start(current, captureListener())
     }
+
+    private fun captureListener() = object : VoiceCapture.Listener {
+        override fun onPartial(generation: Int, text: String) {
+            handlePartial(generation, text)
+        }
+
+        override fun onFinal(generation: Int, text: String) {
+            handleFinal(generation, text)
+        }
+
+        override fun onError(generation: Int, message: String) {
+            handleCaptureError(generation, message)
+        }
+
+        override fun onEnded(generation: Int) {
+            handleCaptureEnded(generation)
+        }
+
+        override fun onReady(generation: Int) {
+            handleReady(generation)
+        }
+
+        override fun onEndOfSpeech(generation: Int) {
+            handleEndOfSpeech(generation)
+        }
+
+        override fun onRms(generation: Int, rmsdB: Float) {
+            handleRms(generation, rmsdB)
+        }
+    }
+
+    private fun submitBufferedOrEmpty() {
+        val combined = combinedCommitted()
+        clearCommittedBuffer()
+        finishRequested = false
+        stopCapture(cancel = true)
+        if (combined.isEmpty()) {
+            publish(
+                idle(
+                    alert = true,
+                    statusMessage = "No speech was recognized. Nothing was sent."
+                )
+            )
+            return
+        }
+        if (combined.length > MESSAGE_MAX) {
+            publish(
+                idle(
+                    alert = true,
+                    statusMessage = "That instruction is too long to send. You can edit it as text."
+                )
+            )
+            return
+        }
+        publish(
+            state.copy(
+                phase = VoicePhase.Processing,
+                capturing = false,
+                micActive = false,
+                voiceIntensity = 0f,
+                partialTranscript = "",
+                statusMessage = PROCESSING,
+                alert = false
+            )
+        )
+        val submitted = submitCommitted(combined)
+        if (submitted) {
+            committedSubmitted = true
+            latency.submitted()
+            publish(state.copy(submitted = true))
+        }
+        if (!submitted) {
+            publish(
+                idle(
+                    alert = true,
+                    statusMessage = if (!canSubmit()) {
+                        "Rocket is still on the last message. The spoken text was kept for review."
+                    } else {
+                        "The spoken instruction was not sent."
+                    }
+                )
+            )
+        }
+    }
+
+    private fun combinedCommitted(): String = committedSegments.joinToString(" ").trim()
+
+    private fun liveTranscript(partial: String): String {
+        val committed = combinedCommitted()
+        return when {
+            committed.isEmpty() -> partial
+            partial.isBlank() -> committed
+            else -> "$committed $partial"
+        }
+    }
+
+    private fun clearCommittedBuffer() {
+        committedSegments.clear()
+        finishRequested = false
+    }
+
+    private fun isSilenceEnd(message: String): Boolean =
+        message.contains("No speech was recognized") ||
+            message.contains("Listening ended")
 
     private fun markListeningReady() {
         if (state.phase == VoicePhase.Listening && state.micActive) return
@@ -399,6 +535,7 @@ class VoiceSessionController(
                 capturing = true,
                 micActive = true,
                 statusMessage = LISTENING,
+                partialTranscript = liveTranscript(""),
                 alert = false
             )
         )
@@ -513,7 +650,7 @@ class VoiceSessionController(
             "Microphone access is off. Voice stays unavailable and written " +
                 "conversation still works."
         const val INITIALIZING = "Preparing speech recognition…"
-        const val LISTENING = "Listening… tap again to stop."
+        const val LISTENING = "Listening… tap Rocket to send."
         const val PROCESSING = "Working on the spoken instruction…"
         const val SPEAKING = "Speaking… tap to stop."
     }

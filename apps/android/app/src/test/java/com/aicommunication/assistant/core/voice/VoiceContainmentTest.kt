@@ -46,6 +46,12 @@ class VoiceContainmentTest {
         assertTrue(source.contains("createOnDeviceSpeechRecognizer"))
         assertTrue(source.contains("isOnDeviceRecognitionAvailable"))
         assertTrue(source.contains("onRmsChanged"))
+        assertTrue(source.contains("EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5_000L"))
+        assertTrue(
+            source.contains("EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS")
+        )
+        assertTrue(source.contains("4_000L"))
+        assertTrue(source.contains("EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5_000L"))
         assertFalse(source.contains("createSpeechRecognizer("))
         assertFalse(source.contains("AudioRecord"))
     }
