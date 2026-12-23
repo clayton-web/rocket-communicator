@@ -69,6 +69,8 @@ class VoiceSessionControllerTest {
         capture.emitPartial("Compare the")
         assertEquals(emptyList<String>(), submitted)
         capture.emitFinal("Compare the three synthetic units.")
+        assertEquals(emptyList<String>(), submitted)
+        controller.onSpeakTapped()
         assertEquals(listOf("Compare the three synthetic units."), submitted)
     }
 
@@ -95,6 +97,7 @@ class VoiceSessionControllerTest {
     fun spokenReplyIsPlayedOnceForTheMatchingRequest() {
         controller.onSpeakTapped()
         capture.emitFinal("Summarize the minutes.")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         val answered = turn("r1", TurnPhase.Answered, "The minutes cover parking.")
         controller.onTurnsUpdated(listOf(answered), "thread-1")
@@ -108,6 +111,7 @@ class VoiceSessionControllerTest {
     fun switchingConversationsStopsUnrelatedPlayback() {
         controller.onSpeakTapped()
         capture.emitFinal("Hello")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         controller.onTurnsUpdated(
             listOf(turn("r1", TurnPhase.Answered, "Hi there.")),
@@ -123,6 +127,7 @@ class VoiceSessionControllerTest {
     fun stoppingPlaybackLeavesTheWrittenAnswerAlone() {
         controller.onSpeakTapped()
         capture.emitFinal("Hello")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         val answered = turn("r1", TurnPhase.Answered, "Full written answer.")
         controller.onTurnsUpdated(listOf(answered), "thread-1")
@@ -136,6 +141,7 @@ class VoiceSessionControllerTest {
         repeat(10) { index ->
             controller.onSpeakTapped()
             capture.emitFinal("Turn $index")
+            controller.onSpeakTapped()
             val id = "r$index"
             controller.noteSubmittedTurn(id)
             controller.onTurnsUpdated(
@@ -152,6 +158,7 @@ class VoiceSessionControllerTest {
     fun micIsReleasedAfterCompletionCancelNavigationLockAndFocusLoss() {
         controller.onSpeakTapped()
         capture.emitFinal("Done speaking")
+        controller.onSpeakTapped()
         assertFalse(capture.capturing)
 
         controller.onSpeakTapped()
@@ -177,6 +184,7 @@ class VoiceSessionControllerTest {
     fun playbackStopsPromptlyAndCleansUp() {
         controller.onSpeakTapped()
         capture.emitFinal("Hello")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         controller.onTurnsUpdated(
             listOf(turn("r1", TurnPhase.Answered, "Spoken answer.")),
@@ -230,6 +238,7 @@ class VoiceSessionControllerTest {
         )
         controller.onSpeakTapped()
         capture.emitFinal("Hello")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         controller.onTurnsUpdated(
             listOf(turn("r1", TurnPhase.Answered, "Written only.")),
@@ -243,6 +252,7 @@ class VoiceSessionControllerTest {
     fun consequentialApprovalDoesNotAutoConfirm() {
         controller.onSpeakTapped()
         capture.emitFinal("Send the draft email to the tenant.")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r9")
         controller.onTurnsUpdated(
             listOf(turn("r9", TurnPhase.NeedsApproval, message = "Send the draft email.")),
@@ -257,6 +267,7 @@ class VoiceSessionControllerTest {
     fun endingVoiceDoesNotCancelAnUnderlyingTask() {
         controller.onSpeakTapped()
         capture.emitFinal("Start the long review.")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r3")
         controller.onTurnsUpdated(listOf(turn("r3", TurnPhase.Working)), "thread-1")
         controller.endVoiceInteraction()
@@ -270,6 +281,7 @@ class VoiceSessionControllerTest {
         canSubmit = false
         controller.onSpeakTapped()
         capture.emitFinal("Follow up on the last answer.")
+        controller.onSpeakTapped()
         assertEquals(listOf("Follow up on the last answer."), submitted)
         assertTrue(controller.state.statusMessage!!.contains("kept for review"))
     }
@@ -298,6 +310,7 @@ class VoiceSessionControllerTest {
         )
         controller.onSpeakTapped()
         capture.emitFinal("Hello")
+        controller.onSpeakTapped()
         controller.noteSubmittedTurn("r1")
         val answered = turn("r1", TurnPhase.Answered, "Ready now.")
         controller.onTurnsUpdated(listOf(answered), "thread-1")
@@ -312,6 +325,137 @@ class VoiceSessionControllerTest {
         controller.onTurnsUpdated(listOf(answered), "thread-1")
         assertEquals(1, playback.spoken.size)
         assertTrue(spoken.alreadySpoken("r1"))
+    }
+
+    @Test
+    fun initializingDoesNotClaimTheMicrophoneIsListening() {
+        capture.autoReady = false
+        controller.onSpeakTapped()
+        assertEquals(VoicePhase.Initializing, controller.state.phase)
+        assertTrue(controller.state.capturing)
+        assertFalse(controller.state.micActive)
+        assertEquals(0f, controller.state.voiceIntensity)
+        capture.emitRms(8f)
+        assertEquals(VoicePhase.Listening, controller.state.phase)
+        assertTrue(controller.state.micActive)
+    }
+
+    @Test
+    fun rmsUpdatesIntensityOnlyWhileListening() {
+        controller.onSpeakTapped()
+        capture.emitRms(10f)
+        val listeningLevel = controller.state.voiceIntensity
+        assertTrue(listeningLevel > 0f)
+        capture.emitEndOfSpeech()
+        assertEquals(VoicePhase.Initializing, controller.state.phase)
+        assertFalse(controller.state.micActive)
+        assertEquals(0f, controller.state.voiceIntensity)
+        capture.emitRms(10f)
+        assertEquals(0f, controller.state.voiceIntensity)
+    }
+
+    @Test
+    fun partialTranscriptionIsKeptWhileListeningAndNeverSubmitted() {
+        controller.onSpeakTapped()
+        capture.emitPartial("Compare the three")
+        assertEquals("Compare the three", controller.state.partialTranscript)
+        assertEquals(emptyList<String>(), submitted)
+        assertEquals(VoicePhase.Listening, controller.state.phase)
+        assertTrue(controller.state.micActive)
+    }
+
+    @Test
+    fun cancelAfterSubmittedTurnDoesNotClaimNothingWasSent() {
+        controller.onSpeakTapped()
+        capture.emitFinal("Compare the three synthetic units.")
+        controller.onSpeakTapped()
+        assertEquals(listOf("Compare the three synthetic units."), submitted)
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+        assertTrue(controller.state.submitted)
+        controller.cancelListening()
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+        assertTrue(controller.state.submitted)
+        assertFalse(controller.state.alert)
+        assertEquals(VoiceSessionController.PROCESSING, controller.state.statusMessage)
+        assertEquals(listOf("Compare the three synthetic units."), submitted)
+    }
+
+    @Test
+    fun captureErrorsAndCancellationsRaiseTheAmberAlert() {
+        controller.onSpeakTapped()
+        controller.cancelListening()
+        assertTrue(controller.state.alert)
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        controller.onSpeakTapped()
+        capture.emitError("Speech recognition stopped. Nothing was sent. You can keep typing.")
+        assertTrue(controller.state.alert)
+        assertFalse(controller.state.micActive)
+        assertFalse(capture.capturing)
+    }
+
+    @Test
+    fun briefPauseAppendsCommittedTextAndKeepsListeningUntilFinishOrSilence() {
+        controller.onSpeakTapped()
+        capture.emitFinal("Compare the three")
+        assertEquals(emptyList<String>(), submitted)
+        assertEquals(VoicePhase.Listening, controller.state.phase)
+        assertTrue(controller.state.partialTranscript.contains("Compare the three"))
+        capture.emitFinal("synthetic units.")
+        assertEquals(emptyList<String>(), submitted)
+        controller.onSpeakTapped()
+        assertEquals(listOf("Compare the three synthetic units."), submitted)
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+    }
+
+    @Test
+    fun followUpSilenceAfterBufferedSpeechSubmitsTheCombinedTranscriptOnce() {
+        controller.onSpeakTapped()
+        capture.emitFinal("Compare the three")
+        capture.emitEnded()
+        assertEquals(listOf("Compare the three"), submitted)
+        capture.emitEnded()
+        assertEquals(listOf("Compare the three"), submitted)
+    }
+
+    @Test
+    fun cancelDiscardsBufferedSegmentsAndSubmitsNothing() {
+        controller.onSpeakTapped()
+        capture.emitFinal("Send the email")
+        controller.cancelListening()
+        capture.emitFinal("now", generation = capture.lastGeneration)
+        assertEquals(emptyList<String>(), submitted)
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertTrue(controller.state.statusMessage!!.contains("Nothing was sent"))
+    }
+
+    @Test
+    fun failedCancelledUnsentAndUncertainTurnsLeaveProcessing() {
+        fun submitAndTrack(id: String) {
+            controller.onSpeakTapped()
+            capture.emitFinal("Spoken $id")
+            controller.onSpeakTapped()
+            controller.noteSubmittedTurn(id)
+        }
+        submitAndTrack("fail")
+        controller.onTurnsUpdated(listOf(turn("fail", TurnPhase.Failed)), "thread-1")
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertTrue(controller.state.alert)
+        playback.finish()
+
+        submitAndTrack("cancel")
+        controller.onTurnsUpdated(listOf(turn("cancel", TurnPhase.Cancelled)), "thread-1")
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertFalse(controller.state.alert)
+
+        submitAndTrack("unsent")
+        controller.onTurnsUpdated(listOf(turn("unsent", TurnPhase.NotSent)), "thread-1")
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertTrue(controller.state.alert)
+
+        submitAndTrack("uncertain")
+        controller.onTurnsUpdated(listOf(turn("uncertain", TurnPhase.Uncertain)), "thread-1")
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        assertTrue(controller.state.alert)
     }
 
     @Test

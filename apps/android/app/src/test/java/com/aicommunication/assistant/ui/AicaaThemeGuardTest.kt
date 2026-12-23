@@ -278,7 +278,10 @@ class AicaaThemeGuardTest {
                 assertFalse("${file.name} introduces $token", text.contains(token))
             }
             MOTION_APIS.forEach { token ->
-                assertFalse("${file.name} introduces $token", text.contains(token))
+                // RV-003 authorizes Rocket Pulse animation in this one conversation control.
+                val pulseMotion =
+                    file.name == "RocketPulse.kt" && token == "rememberInfiniteTransition"
+                assertFalse("${file.name} introduces $token", !pulseMotion && text.contains(token))
             }
             FONT_APIS.forEach { token ->
                 assertFalse("${file.name} introduces $token", text.contains(token))

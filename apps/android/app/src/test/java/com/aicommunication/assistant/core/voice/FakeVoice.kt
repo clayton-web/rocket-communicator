@@ -21,6 +21,7 @@ class FakeVoiceCapture : VoiceCapture {
     var cancelCount = 0
     var stopCount = 0
     var destroyed = false
+    var autoReady = true
     override var capturing: Boolean = false
 
     override fun start(generation: Int, listener: VoiceCapture.Listener) {
@@ -28,6 +29,20 @@ class FakeVoiceCapture : VoiceCapture {
         lastGeneration = generation
         this.listener = listener
         capturing = true
+        if (autoReady) listener.onReady(generation)
+    }
+
+    fun emitReady() {
+        listener?.onReady(lastGeneration)
+    }
+
+    fun emitRms(rmsdB: Float) {
+        listener?.onRms(lastGeneration, rmsdB)
+    }
+
+    fun emitEndOfSpeech() {
+        capturing = false
+        listener?.onEndOfSpeech(lastGeneration)
     }
 
     override fun stopListening() {
@@ -60,6 +75,11 @@ class FakeVoiceCapture : VoiceCapture {
         capturing = false
         listener?.onError(lastGeneration, message)
     }
+
+    fun emitEnded() {
+        capturing = false
+        listener?.onEnded(lastGeneration)
+    }
 }
 
 class FakeVoicePlayback : VoicePlayback {
@@ -69,10 +89,11 @@ class FakeVoicePlayback : VoicePlayback {
     override var speaking: Boolean = false
     private var onDone: (() -> Unit)? = null
 
-    override fun speak(utteranceId: String, text: String, onDone: () -> Unit) {
+    override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onStart: () -> Unit) {
         spoken += utteranceId to text
         speaking = true
         this.onDone = onDone
+        onStart()
     }
 
     override fun stop() {

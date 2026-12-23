@@ -74,12 +74,22 @@ class AndroidOnDeviceSpeechRecognizer(
     }
 
     private val callback = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) = Unit
-        override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onReadyForSpeech(params: Bundle?) {
+            listener?.onReady(generation)
+        }
+
+        override fun onBeginningOfSpeech() {
+            listener?.onReady(generation)
+        }
+
+        override fun onRmsChanged(rmsdB: Float) {
+            listener?.onRms(generation, rmsdB)
+        }
+
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() {
             capturing = false
+            listener?.onEndOfSpeech(generation)
         }
 
         override fun onError(error: Int) {
@@ -123,6 +133,13 @@ class AndroidOnDeviceSpeechRecognizer(
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, "com.aicommunication.assistant")
+                // Hints only. The on-device engine may ignore them. They never select cloud.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5_000L)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    4_000L
+                )
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5_000L)
             }
 
         private fun firstResult(bundle: Bundle?): String? =

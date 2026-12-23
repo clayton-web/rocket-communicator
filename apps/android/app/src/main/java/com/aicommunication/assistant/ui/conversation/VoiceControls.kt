@@ -18,9 +18,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.aicommunication.assistant.R
+import com.aicommunication.assistant.core.voice.PulseStatusFallbacks
+import com.aicommunication.assistant.core.voice.RocketPulseMapping
+import com.aicommunication.assistant.core.voice.RocketPulseState
 import com.aicommunication.assistant.core.voice.VoicePhase
 import com.aicommunication.assistant.core.voice.VoiceSessionController
 import com.aicommunication.assistant.core.voice.VoiceUiState
+import com.aicommunication.assistant.ui.theme.AicaaColors
 import com.aicommunication.assistant.ui.theme.AicaaTextButton
 
 data class VoiceActions(
@@ -33,16 +37,30 @@ data class VoiceActions(
 )
 
 @Composable
-fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
+fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions, speakEnabled: Boolean = true) {
     if (!voice.showControls) return
-    val message = when (voice.phase) {
-        VoicePhase.Listening -> voice.partialTranscript.ifBlank {
-            stringResource(R.string.voice_listening)
-        }
-        VoicePhase.Processing -> stringResource(R.string.voice_processing)
-        VoicePhase.Speaking -> stringResource(R.string.voice_speaking)
-        else -> voice.statusMessage
-    } ?: return
+    val pulse = RocketPulseMapping.from(voice)
+    val pulseClick: (() -> Unit)? = when (pulse) {
+        RocketPulseState.Processing -> null
+        RocketPulseState.Speaking -> actions.onStopPlayback
+        RocketPulseState.Listening, RocketPulseState.Initializing -> actions.onSpeak
+        RocketPulseState.Standby, RocketPulseState.Error ->
+            if (speakEnabled) actions.onSpeak else null
+    }
+    val fallbacks = PulseStatusFallbacks(
+        standby = stringResource(R.string.voice_standby),
+        initializing = stringResource(R.string.voice_initializing),
+        listening = stringResource(R.string.voice_listening),
+        processing = stringResource(R.string.voice_processing),
+        speaking = stringResource(R.string.voice_speaking),
+        error = stringResource(R.string.voice_error)
+    )
+    val message = RocketPulseMapping.statusText(voice, fallbacks)
+    val statusColor = if (pulse == RocketPulseState.Error) {
+        AicaaColors.warning
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -50,16 +68,44 @@ fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
             .testTag("voice_status")
             .semantics { liveRegion = LiveRegionMode.Polite }
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RocketPulse(
+                state = pulse,
+                intensity = if (pulse == RocketPulseState.Listening) voice.voiceIntensity else 0f,
+                contentDescription = message,
+                onClick = pulseClick,
+                enabled = pulseClick != null
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = statusColor,
+                    modifier = Modifier.testTag("voice_status_text")
+                )
+                if (pulse == RocketPulseState.Listening && voice.partialTranscript.isNotBlank()) {
+                    Text(
+                        text = voice.partialTranscript,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .testTag("voice_partial")
+                    )
+                }
+            }
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (voice.phase == VoicePhase.Listening || voice.phase == VoicePhase.Processing) {
+            if (voice.phase == VoicePhase.Listening ||
+                voice.phase == VoicePhase.Initializing ||
+                (voice.phase == VoicePhase.Processing && !voice.submitted)
+            ) {
                 AicaaTextButton(
                     onClick = actions.onCancelListening,
                     modifier = Modifier.testTag("voice_cancel_listening")
@@ -91,7 +137,8 @@ fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
 fun VoiceSpeakButton(voice: VoiceUiState, enabled: Boolean, actions: VoiceActions) {
     if (!voice.showControls) return
     val label = when (voice.phase) {
-        VoicePhase.Listening -> stringResource(R.string.voice_stop_listening)
+        VoicePhase.Listening, VoicePhase.Initializing ->
+            stringResource(R.string.voice_stop_listening)
         VoicePhase.Speaking -> stringResource(R.string.voice_stop_speaking)
         else -> stringResource(R.string.voice_speak)
     }
@@ -104,6 +151,7 @@ fun VoiceSpeakButton(voice: VoiceUiState, enabled: Boolean, actions: VoiceAction
             }
         },
         enabled = enabled || voice.phase == VoicePhase.Listening ||
+            voice.phase == VoicePhase.Initializing ||
             voice.phase == VoicePhase.Speaking,
         modifier = Modifier.testTag("voice_speak")
     ) {
