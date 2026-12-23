@@ -55,6 +55,63 @@ class MessagesNotificationExtractorTest {
         assertFalse(observed.isGroupSummary)
         assertTrue(observed.extraKeys.contains(Notification.EXTRA_TITLE))
         assertTrue(observed.extraKeys.contains(Notification.EXTRA_TEXT))
+        assertEquals(1, observed.messages.size)
+        assertEquals("Can you call me", observed.messages.single().text)
+        assertEquals(1_700_000_000_000L, observed.messages.single().timestampMs)
+        assertEquals("Ada", observed.messages.single().senderName)
+    }
+
+    @Test
+    fun extract_readsEachStackedMessagingStyleMessage() {
+        val person = Person.Builder().setName("Pat Tenant").build()
+        val notification =
+            Notification.Builder(context, "messages")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Pat Tenant")
+                .setContentText("Tenant in Unit 304 reports a water leak")
+                .setStyle(
+                    Notification.MessagingStyle(person)
+                        .setGroupConversation(false)
+                        .addMessage("Your verification code is 482910", 1_700_000_000_000L, person)
+                        .addMessage(
+                            "Fraud alert: $450.00 charged to card ending 1234",
+                            1_700_000_001_000L,
+                            person
+                        )
+                        .addMessage(
+                            "Tenant in Unit 304 reports a water leak",
+                            1_700_000_002_000L,
+                            person
+                        )
+                )
+                .build()
+
+        val observed =
+            MessagesNotificationExtractor.extract(
+                packageName = GoogleMessagesPackages.GOOGLE_MESSAGES,
+                notificationKey =
+                "0|com.google.android.apps.messaging|2|" +
+                    "com.google.android.apps.messaging:incoming_message:2017|10255",
+                notificationId = 2,
+                postTimeMs = 1_700_000_002_000L,
+                notification = notification
+            )
+
+        assertEquals(3, observed.messages.size)
+        assertEquals("Your verification code is 482910", observed.messages[0].text)
+        assertEquals(1_700_000_000_000L, observed.messages[0].timestampMs)
+        assertEquals(
+            "Fraud alert: $450.00 charged to card ending 1234",
+            observed.messages[1].text
+        )
+        assertEquals(
+            "Tenant in Unit 304 reports a water leak",
+            observed.messages[2].text
+        )
+        assertEquals(
+            "Tenant in Unit 304 reports a water leak",
+            observed.latestMessageText
+        )
     }
 
     @Test

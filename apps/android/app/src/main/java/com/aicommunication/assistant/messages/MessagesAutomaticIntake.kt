@@ -25,6 +25,8 @@ class MessagesAutomaticIntake(
     private val repository: MessagesOwnerRepository,
     private val recipients: RecipientOwnerRepository,
     private val access: MessagesNotificationAccess? = null,
+    private val processedStore: MessagesProcessedOccurrenceStore =
+        MessagesProcessedOccurrenceStore.inMemory(),
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val mutex = Mutex()
@@ -35,11 +37,13 @@ class MessagesAutomaticIntake(
         settings.setEnabled(enabled)
         if (!enabled) {
             pendingStore.clear()
+            processedStore.clear()
         }
     }
 
     fun onNotificationAccessRevoked() {
         pendingStore.clear()
+        processedStore.clear()
     }
 
     suspend fun onEligible(
@@ -48,6 +52,10 @@ class MessagesAutomaticIntake(
     ) {
         if (!canCollect()) return
         if (MessagesSensitiveContent.isOtpOrFinancial(eligible.displayText, eligible.senderLabel)) {
+            return
+        }
+        val sourceOccurrenceId = MessagesOccurrenceIdentity.from(observation, eligible.displayText)
+        if (processedStore.contains(sourceOccurrenceId, clock())) {
             return
         }
         val senderPhone =
@@ -67,9 +75,9 @@ class MessagesAutomaticIntake(
         pendingStore.enqueue(
             PendingMessagesIntake(
                 idempotencyKey = MessagesOwnerRepository.newIntakeIdempotencyKey(),
-                sourceOccurrenceId = observation.notificationKey,
+                sourceOccurrenceId = sourceOccurrenceId,
                 selectedText = eligible.displayText,
-                observedAt = Instant.ofEpochMilli(observation.postTimeMs).toString(),
+                observedAt = Instant.ofEpochMilli(observedAtMs(observation)).toString(),
                 senderLabel = eligible.senderLabel,
                 senderPhone = senderPhone,
                 createdAt = Instant.ofEpochMilli(clock()).toString()
@@ -98,6 +106,7 @@ class MessagesAutomaticIntake(
                 )
                 if (otp || !authorized) {
                     pendingStore.remove(item.sourceOccurrenceId, clock())
+                    processedStore.remember(item.sourceOccurrenceId, clock())
                     return@forEach
                 }
                 when (
@@ -111,14 +120,16 @@ class MessagesAutomaticIntake(
                             senderPhone = item.senderPhone
                         )
                 ) {
-                    is OwnerApiResult.Success -> pendingStore.remove(
-                        item.sourceOccurrenceId,
-                        clock()
-                    )
+                    is OwnerApiResult.Success -> {
+                        pendingStore.remove(item.sourceOccurrenceId, clock())
+                        processedStore.remember(item.sourceOccurrenceId, clock())
+                    }
                     is OwnerApiResult.HttpError ->
                         when {
-                            result.httpStatus == 400 ->
+                            result.httpStatus == 400 -> {
                                 pendingStore.remove(item.sourceOccurrenceId, clock())
+                                processedStore.remember(item.sourceOccurrenceId, clock())
+                            }
                             result.httpStatus == 404 -> return
                             isTemporaryHttpStatus(result.httpStatus) -> Unit
                             else -> Unit
@@ -133,9 +144,15 @@ class MessagesAutomaticIntake(
         if (!settings.isEnabled()) return false
         if (access != null && !access.isEnabled()) {
             pendingStore.clear()
+            processedStore.clear()
             return false
         }
         return true
+    }
+
+    private fun observedAtMs(observation: MessagesNotificationObservation): Long {
+        val messageTimestamp = observation.messages.singleOrNull()?.timestampMs ?: 0L
+        return if (messageTimestamp > 0L) messageTimestamp else observation.postTimeMs
     }
 
     private suspend fun loadRecipients(): List<RecipientWire>? {

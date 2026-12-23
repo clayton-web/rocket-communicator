@@ -23,6 +23,7 @@ import com.aicommunication.assistant.messages.MessagesLocalReviewStore
 import com.aicommunication.assistant.messages.MessagesNotificationShapeProbe
 import com.aicommunication.assistant.messages.MessagesOwnerRepository
 import com.aicommunication.assistant.messages.MessagesPendingIntakeStore
+import com.aicommunication.assistant.messages.MessagesProcessedOccurrenceStore
 import com.aicommunication.assistant.network.AndroidConnectivityMonitor
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.network.OwnerApiExecutor
@@ -104,6 +105,9 @@ class AicaaApplication : Application() {
     lateinit var messagesPendingIntakeStore: MessagesPendingIntakeStore
         private set
 
+    lateinit var messagesProcessedOccurrenceStore: MessagesProcessedOccurrenceStore
+        private set
+
     lateinit var messagesAutomaticIntake: MessagesAutomaticIntake
         private set
 
@@ -145,13 +149,15 @@ class AicaaApplication : Application() {
         messagesShapeProbe = MessagesNotificationShapeProbe(enabled = BuildConfig.DEBUG)
         messagesAutomaticIntakeSettings = MessagesAutomaticIntakeSettings.from(this)
         messagesPendingIntakeStore = MessagesPendingIntakeStore(this)
+        messagesProcessedOccurrenceStore = MessagesProcessedOccurrenceStore(this)
         messagesAutomaticIntake =
             MessagesAutomaticIntake(
                 settings = messagesAutomaticIntakeSettings,
                 pendingStore = messagesPendingIntakeStore,
                 repository = messagesOwnerRepository,
                 recipients = recipientOwnerRepository,
-                access = AndroidMessagesNotificationAccess(this)
+                access = AndroidMessagesNotificationAccess(this),
+                processedStore = messagesProcessedOccurrenceStore
             )
         registerMessagesIntakeNetworkRetry()
 

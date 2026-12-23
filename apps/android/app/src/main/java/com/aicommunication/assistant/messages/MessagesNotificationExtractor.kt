@@ -34,10 +34,17 @@ object MessagesNotificationExtractor {
         val style =
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         val messages = style?.messages.orEmpty()
+        val extractedMessages =
+            messages.map { message ->
+                MessagesStyleMessage(
+                    text = message.text?.toString()?.trim()?.ifBlank { null },
+                    timestampMs = message.timestamp,
+                    senderName = message.person?.name?.toString()?.trim()?.ifBlank { null },
+                    dataMimeType = message.dataMimeType?.trim()?.ifBlank { null }
+                )
+            }
         val senderLabels =
-            messages.mapNotNull { message ->
-                message.person?.name?.toString()?.trim()?.ifBlank { null }
-            }.distinct()
+            extractedMessages.mapNotNull { message -> message.senderName }.distinct()
         val people = peopleList(extras)
 
         return MessagesNotificationObservation(
@@ -76,7 +83,8 @@ object MessagesNotificationExtractor {
                 val mime = message.dataMimeType
                 !mime.isNullOrBlank() && !mime.startsWith("text/")
             },
-            extraKeys = extraKeys
+            extraKeys = extraKeys,
+            messages = extractedMessages
         )
     }
 

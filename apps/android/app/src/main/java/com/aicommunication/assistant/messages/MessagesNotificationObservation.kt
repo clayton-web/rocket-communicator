@@ -6,7 +6,8 @@ package com.aicommunication.assistant.messages
  * Fields are only those the platform Notification / StatusBarNotification APIs actually
  * expose. Title is a display label, not a canonical phone number. No SMS-versus-RCS
  * inference. Conversation identity is whatever Android provided; it is not treated as a
- * stable thread id.
+ * stable thread id. [messages] holds MessagingStyle entries when the platform provided
+ * them so stacked unread messages can be inspected independently.
  */
 data class MessagesNotificationObservation(
     val packageName: String,
@@ -30,5 +31,6 @@ data class MessagesNotificationObservation(
     val hasPicture: Boolean,
     val hasMediaSession: Boolean,
     val hasNonTextMessageMime: Boolean,
-    val extraKeys: Set<String>
+    val extraKeys: Set<String>,
+    val messages: List<MessagesStyleMessage> = emptyList()
 )

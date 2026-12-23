@@ -5,8 +5,9 @@ import android.service.notification.StatusBarNotification
 /**
  * Device-local Google Messages notification intake (D181 first slice).
  *
- * Allowlisted packages only. No network, no interpretation, no TaskSuggestion, no Task,
- * no server CommunicationEvent, no TemporaryCommunicationExcerpt, no Exclude Number.
+ * Allowlisted packages only. Manual Review still records the notification as one local
+ * item. Automatic intake inspects MessagingStyle messages independently when present.
+ * No interpretation, no TaskSuggestion, no Task, no Exclude Number.
  */
 object MessagesNotificationIntake {
     fun onPosted(
@@ -41,12 +42,16 @@ object MessagesNotificationIntake {
         probe.record(observation)
         val decision = MessagesEligibility.classify(observation)
         store.record(observation, decision)
-        if (
-            automaticIntake != null &&
-            automaticIntake.isEnabled() &&
-            decision is MessagesEligibilityDecision.Eligible
-        ) {
-            launchUpload?.invoke { automaticIntake.onEligible(observation, decision) }
+        if (automaticIntake != null && automaticIntake.isEnabled()) {
+            val candidates = MessagesStackedMessages.candidates(observation)
+            launchUpload?.invoke {
+                candidates.forEach { candidate ->
+                    val candidateDecision = MessagesEligibility.classify(candidate)
+                    if (candidateDecision is MessagesEligibilityDecision.Eligible) {
+                        automaticIntake.onEligible(candidate, candidateDecision)
+                    }
+                }
+            }
         }
     }
 }
