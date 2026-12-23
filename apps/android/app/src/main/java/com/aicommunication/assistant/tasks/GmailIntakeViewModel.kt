@@ -104,13 +104,7 @@ class GmailIntakeViewModel(
         if (current.loadingMore || current.reviewing || current.excluding) return
         viewModelScope.launch {
             _uiState.value = current.copy(loadingMore = true, errorMessage = null)
-            when (
-                val result =
-                    loadReviewPage(
-                        cursor = cursor,
-                        emailIntelligence = current.emailIntelligenceEnabled
-                    )
-            ) {
+            when (val result = loadReviewPage(cursor = cursor)) {
                 is ReviewPage.Ready ->
                     _uiState.value =
                         current.copy(
@@ -749,36 +743,14 @@ class GmailIntakeViewModel(
         else -> string(R.string.gmail_review_error_generic)
     }
 
-    private suspend fun loadReviewPage(
-        cursor: String? = null,
-        emailIntelligence: Boolean? = null
-    ): ReviewPage {
-        if (emailIntelligence != false) {
-            when (val ei = repository.listEmailIntelligenceReview(cursor = cursor)) {
-                is OwnerApiResult.Success ->
-                    return ReviewPage.Ready(
-                        items = ei.value.items,
-                        nextCursor = ei.value.nextCursor,
-                        emailIntelligenceEnabled = true,
-                        sendingEnabled = ei.value.sendingEnabled != false
-                    )
-                OwnerApiResult.Unauthorized -> return ReviewPage.Unauthorized
-                OwnerApiResult.Connectivity -> {
-                    if (emailIntelligence == true) return ReviewPage.Connectivity
-                }
-                else -> {
-                    if (emailIntelligence == true) {
-                        return ReviewPage.Failed(string(R.string.gmail_intake_error_generic))
-                    }
-                }
-            }
-        }
-        return when (val result = repository.listIntake(cursor = cursor)) {
+    private suspend fun loadReviewPage(cursor: String? = null): ReviewPage =
+        when (val result = repository.listEmailIntelligenceReview(cursor = cursor)) {
             is OwnerApiResult.Success ->
                 ReviewPage.Ready(
                     items = result.value.items,
                     nextCursor = result.value.nextCursor,
-                    emailIntelligenceEnabled = false
+                    emailIntelligenceEnabled = true,
+                    sendingEnabled = result.value.sendingEnabled != false
                 )
             OwnerApiResult.Unauthorized -> ReviewPage.Unauthorized
             OwnerApiResult.Connectivity -> ReviewPage.Connectivity
@@ -793,7 +765,6 @@ class GmailIntakeViewModel(
                     result.message.ifBlank { string(R.string.gmail_intake_error_generic) }
                 )
         }
-    }
 
     private fun applyListResult(result: ReviewPage) {
         when (result) {

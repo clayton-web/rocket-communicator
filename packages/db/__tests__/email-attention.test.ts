@@ -8,7 +8,11 @@ import {
   createOrUpdatePendingCommunicationAccount,
   getCommunicationEventByProviderMessageId,
   getEmailAttentionByEventId,
+  listCommunicationEventsByIds,
+  listCommunicationEventsByProviderThreadIds,
+  listEmailAttentionByEventIds,
   markEmailAttentionShown,
+  markEmailAttentionShownMany,
   persistConnectedCommunicationAccount,
   persistGmailHistoryPageTransaction,
   recordEmailAttentionDecision,
@@ -178,5 +182,27 @@ describe('Email Intelligence persistence (PGlite)', () => {
       limit: 25,
     });
     expect(intake.items.map((item) => item.providerMessageId)).not.toContain('msg_allow');
+  });
+
+  it('loads review candidates and shown markers in set-based queries', async () => {
+    const events = await listCommunicationEventsByIds(db.prisma, org, ['evt_allow', 'missing']);
+    expect(events.map((event) => event.id)).toEqual(['evt_allow']);
+    const threadEvents = await listCommunicationEventsByProviderThreadIds(db.prisma, org, [
+      'thread_ei',
+    ]);
+    expect(threadEvents.map((event) => event.providerMessageId)).toEqual(
+      expect.arrayContaining(['msg_inbox', 'msg_allow']),
+    );
+    const attention = await listEmailAttentionByEventIds(db.prisma, org, ['evt_allow']);
+    expect(attention).toHaveLength(1);
+
+    await markEmailAttentionShownMany(db.prisma, {
+      organizationId: org,
+      communicationEventIds: ['evt_allow'],
+      shownAt: '2026-12-21T14:00:00.000Z',
+    });
+    const shown = await getEmailAttentionByEventId(db.prisma, org, 'evt_allow');
+    expect(shown?.firstShownAt).toBe(later);
+    expect(shown?.lastShownAt).toBe('2026-12-21T14:00:00.000Z');
   });
 });

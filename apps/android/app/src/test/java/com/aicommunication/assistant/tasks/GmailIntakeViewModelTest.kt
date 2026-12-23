@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -247,12 +248,13 @@ class GmailIntakeViewModelTest {
         assertEquals("Please review", ready.items.single().subject)
         assertNull(ready.selectedId)
         assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
-        assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
     fun reviewWithRocket_postsSelectedCommunicationEventIdAndIdempotencyKey() = runTest {
         enqueueIntake(itemJson("evt_review_ok", "Quote revision"))
+        enqueueConversation()
         enqueueReview(proposalReviewBody("sug-1", "Send the revised quote"))
         val vm = loadedAndSelected("evt_review_ok")
 
@@ -260,7 +262,14 @@ class GmailIntakeViewModelTest {
         vm.awaitSettled()
 
         assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
-        assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_review_ok/history",
+            server.takeRequest().path
+        )
+        assertEquals(
+            "/api/v1/gmail/intelligence/review/evt_review_ok/attachments",
+            server.takeRequest().path
+        )
         val review = server.takeRequest()
         assertEquals("POST", review.method)
         assertEquals("/api/v1/gmail/reviews", review.path)
@@ -278,6 +287,7 @@ class GmailIntakeViewModelTest {
     @Test
     fun reviewWithRocket_zeroSuggestionsIsTruthfulSuccess() = runTest {
         enqueueIntake(itemJson("evt_empty", "Thinking out loud"))
+        enqueueConversation()
         enqueueReview(emptyReviewBody)
         val vm = loadedAndSelected("evt_empty")
 
@@ -289,13 +299,15 @@ class GmailIntakeViewModelTest {
         assertEquals("Thinking out loud", result.sourceText)
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         assertEquals("/api/v1/gmail/reviews", server.takeRequest().path)
-        assertEquals(3, server.requestCount)
+        assertEquals(4, server.requestCount)
     }
 
     @Test
     fun reviewRetry_reusesTheSameIdempotencyKeyAfterDependencyUnavailable() = runTest {
         enqueueIntake(itemJson("evt_review_ok", "Quote revision"))
+        enqueueConversation()
         enqueueError(503, "DEPENDENCY_UNAVAILABLE")
         enqueueReview(emptyReviewBody)
         val vm = loadedAndSelected("evt_review_ok")
@@ -309,7 +321,8 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
-        assertEquals(4, server.requestCount)
+        assertEquals(5, server.requestCount)
+        server.takeRequest()
         server.takeRequest()
         server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
@@ -322,6 +335,7 @@ class GmailIntakeViewModelTest {
     @Test
     fun reviewRetry_reusesTheSameIdempotencyKeyAfterLostUnexpectedResponse() = runTest {
         enqueueIntake(itemJson("evt_review_ok", "Quote revision"))
+        enqueueConversation()
         server.enqueue(MockResponse().setResponseCode(200).setBody("{"))
         enqueueReview(emptyReviewBody)
         val vm = loadedAndSelected("evt_review_ok")
@@ -335,6 +349,7 @@ class GmailIntakeViewModelTest {
 
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         assertEquals(firstKey, server.takeRequest().getHeader("Idempotency-Key"))
     }
@@ -342,6 +357,7 @@ class GmailIntakeViewModelTest {
     @Test
     fun aNewExplicitReviewAfterSuccessMintsAFreshKey() = runTest {
         enqueueIntake(itemJson("evt_review_ok", "Quote revision"))
+        enqueueConversation()
         enqueueReview(emptyReviewBody)
         enqueueReview(emptyReviewBody)
         val vm = loadedAndSelected("evt_review_ok")
@@ -355,6 +371,7 @@ class GmailIntakeViewModelTest {
 
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         val secondKey = server.takeRequest().getHeader("Idempotency-Key")
         assertNotEquals(firstKey, secondKey)
@@ -363,6 +380,7 @@ class GmailIntakeViewModelTest {
     @Test
     fun terminalNotFoundClearsTheAttemptSoTheNextReviewIsANewKey() = runTest {
         enqueueIntake(itemJson("evt_missing", "Gone"))
+        enqueueConversation()
         enqueueError(404, "NOT_FOUND")
         enqueueReview(emptyReviewBody)
         val vm = loadedAndSelected("evt_missing")
@@ -379,6 +397,7 @@ class GmailIntakeViewModelTest {
 
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         val firstKey = server.takeRequest().getHeader("Idempotency-Key")
         val secondKey = server.takeRequest().getHeader("Idempotency-Key")
         assertNotEquals(firstKey, secondKey)
@@ -387,6 +406,7 @@ class GmailIntakeViewModelTest {
     @Test
     fun dependencyUnavailable_doesNotCreateATaskOrOpenProposals() = runTest {
         enqueueIntake(itemJson("evt_review_ok", "Quote revision"))
+        enqueueConversation()
         enqueueError(503, "DEPENDENCY_UNAVAILABLE")
         val vm = loadedAndSelected("evt_review_ok")
 
@@ -396,8 +416,9 @@ class GmailIntakeViewModelTest {
         assertNull(vm.openReviewResult.value)
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         assertEquals("/api/v1/gmail/reviews", server.takeRequest().path)
-        assertEquals(3, server.requestCount)
+        assertEquals(4, server.requestCount)
     }
 
     @Test
@@ -410,9 +431,8 @@ class GmailIntakeViewModelTest {
         vm.reviewWithRocket()
         vm.awaitSettled()
 
-        assertEquals(2, server.requestCount)
+        assertEquals(1, server.requestCount)
         assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
-        assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
     }
 
     @Test
@@ -425,6 +445,68 @@ class GmailIntakeViewModelTest {
 
         assertTrue(vm.uiState.value is GmailIntakeUiState.Error)
         assertEquals(1, sessionInvalidated)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun load_timeoutOrConnectivitySurfacesWithoutLegacyIntakeFallback() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        val vm = viewModel()
+
+        vm.load()
+        vm.awaitSettled()
+
+        val error = vm.uiState.value as GmailIntakeUiState.Error
+        assertEquals(
+            "Cannot reach Rocket right now. Check your connection and try again.",
+            error.message
+        )
+        assertTrue(error.connectivityIssue)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun load_serverErrorSurfacesWithoutLegacyIntakeFallback() = runTest {
+        enqueueError(500, "INTERNAL_ERROR")
+        val vm = viewModel()
+
+        vm.load()
+        vm.awaitSettled()
+
+        val error = vm.uiState.value as GmailIntakeUiState.Error
+        assertEquals("nope", error.message)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun load_clientErrorSurfacesWithoutLegacyIntakeFallback() = runTest {
+        enqueueError(404, "NOT_FOUND")
+        val vm = viewModel()
+
+        vm.load()
+        vm.awaitSettled()
+
+        val error = vm.uiState.value as GmailIntakeUiState.Error
+        assertEquals("nope", error.message)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun load_parseFailureSurfacesWithoutLegacyIntakeFallback() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{"))
+        val vm = viewModel()
+
+        vm.load()
+        vm.awaitSettled()
+
+        val error = vm.uiState.value as GmailIntakeUiState.Error
+        assertTrue(error.message.isNotBlank())
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -433,12 +515,14 @@ class GmailIntakeViewModelTest {
             itemJson("evt_blocked", "Blocked", "blocked@example.com"),
             itemJson("evt_keep", "Keep", "keep@example.com")
         )
+        enqueueConversation()
         enqueueExclusion("gsex_1")
         enqueueIntake(itemJson("evt_keep", "Keep", "keep@example.com"))
         val vm = viewModel()
         vm.load()
         vm.awaitSettled()
         vm.select("evt_blocked")
+        vm.awaitSettled()
 
         vm.excludeSender()
         vm.awaitSettled()
@@ -450,17 +534,19 @@ class GmailIntakeViewModelTest {
         assertNull(ready.excludeError)
         server.takeRequest()
         server.takeRequest()
+        server.takeRequest()
         val exclude = server.takeRequest()
         assertEquals("POST", exclude.method)
         assertEquals("/api/v1/gmail/sender-exclusions", exclude.path)
         assertTrue(exclude.body.readUtf8().contains("\"communicationEventId\":\"evt_blocked\""))
         assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
-        assertEquals("/api/v1/gmail/intake?limit=25", server.takeRequest().path)
+        assertEquals(5, server.requestCount)
     }
 
     @Test
     fun excludeSender_failureLeavesItemsUnchanged() = runTest {
         enqueueIntake(itemJson("evt_blocked", "Blocked", "blocked@example.com"))
+        enqueueConversation()
         enqueueError(400, "VALIDATION_ERROR")
         val vm = loadedAndSelected("evt_blocked")
 
@@ -471,12 +557,13 @@ class GmailIntakeViewModelTest {
         assertEquals(listOf("evt_blocked"), ready.items.map { it.id })
         assertNull(ready.undoExclusionId)
         assertNotNull(ready.excludeError)
-        assertEquals(3, server.requestCount)
+        assertEquals(4, server.requestCount)
     }
 
     @Test
     fun undoExclude_clearsUndoStateAfterServerSuccess() = runTest {
         enqueueIntake(itemJson("evt_blocked", "Blocked", "blocked@example.com"))
+        enqueueConversation()
         enqueueExclusion("gsex_1")
         enqueueIntake()
         enqueueExclusion("gsex_1")
@@ -501,6 +588,8 @@ class GmailIntakeViewModelTest {
         val undo = server.takeRequest()
         assertEquals("DELETE", undo.method)
         assertEquals("/api/v1/gmail/sender-exclusions/gsex_1", undo.path)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(7, server.requestCount)
     }
 
     private suspend fun loadedAndSelected(id: String): GmailIntakeViewModel {
@@ -508,6 +597,7 @@ class GmailIntakeViewModelTest {
         vm.load()
         vm.awaitSettled()
         vm.select(id)
+        vm.awaitSettled()
         return vm
     }
 
@@ -532,23 +622,25 @@ class GmailIntakeViewModelTest {
         connectivity = FixedConnectivityMonitor(validated = true)
     )
 
-    private fun enqueueEiOff() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(404)
-                .setBody(
-                    """{"error":{"code":"NOT_FOUND","message":"off","requestId":"r"}}"""
-                )
-        )
-    }
-
     private fun enqueueIntake(vararg items: String) {
-        enqueueEiOff()
         val joined = items.joinToString(",")
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"items":[$joined],"nextCursor":null}""")
+                .setBody("""{"items":[$joined],"nextCursor":null,"sendingEnabled":true}""")
+        )
+    }
+
+    private fun enqueueConversation() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
         )
     }
 

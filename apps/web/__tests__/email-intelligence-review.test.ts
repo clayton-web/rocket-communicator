@@ -808,6 +808,132 @@ describe('Email Intelligence review surfaces', () => {
     ).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('lists conversations with a constant query shape, pagination, and thread counts', async () => {
+    const older = new Date(Date.now() - 20_000).toISOString();
+    const newer = new Date(Date.now() - 5_000).toISOString();
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_thread_old',
+      providerMessageId: 'msg_thread_old',
+      extras: {
+        providerThreadId: 'thread_counted',
+        receivedAt: older,
+        internalDate: older,
+        subject: 'First lease note',
+      },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_thread_new',
+      providerMessageId: 'msg_thread_new',
+      extras: {
+        providerThreadId: 'thread_counted',
+        receivedAt: newer,
+        internalDate: newer,
+        subject: 'Follow-up lease note',
+        hasAttachments: true,
+        attachmentMetadata: [{ filename: 'lease.pdf' }],
+      },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_page_a',
+      providerMessageId: 'msg_page_a',
+      extras: {
+        providerThreadId: 'thread_page_a',
+        receivedAt: new Date(Date.now() - 3_000).toISOString(),
+        subject: 'Page A',
+      },
+    });
+    await seedEvent({
+      organizationId: ORG,
+      accountId: 'acct_ei_review',
+      eventId: 'evt_page_b',
+      providerMessageId: 'msg_page_b',
+      extras: {
+        providerThreadId: 'thread_page_b',
+        receivedAt: new Date(Date.now() - 1_000).toISOString(),
+        subject: 'Page B',
+      },
+    });
+
+    const first = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review?limit=2'),
+    );
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as {
+      items: Array<{
+        id: string;
+        fromAddress: string;
+        subject: string | null;
+        snippet: string | null;
+        receivedAt: string;
+        category: string;
+        attentionLevel: string;
+        state: string;
+        laterUntil: string | null;
+        inboxEligible: boolean;
+        hasAttachments: boolean;
+        threadMessageCount: number;
+      }>;
+      nextCursor: string | null;
+      sendingEnabled: boolean;
+    };
+    expect(firstBody.items.map((item) => item.id)).toEqual(['evt_page_b', 'evt_page_a']);
+    expect(firstBody.nextCursor).toEqual(expect.any(String));
+    expect(firstBody.sendingEnabled).toEqual(expect.any(Boolean));
+    expect(firstBody.items[0]).toEqual({
+      id: 'evt_page_b',
+      fromAddress: 'pat@example.com',
+      subject: 'Page B',
+      snippet: 'Please review',
+      receivedAt: expect.any(String),
+      category: 'tenants',
+      attentionLevel: 'relevant',
+      state: 'open',
+      laterUntil: null,
+      inboxEligible: true,
+      hasAttachments: false,
+      threadMessageCount: 1,
+    });
+    const shownPage = await db.prisma.emailAttention.findMany({
+      where: {
+        organizationId: ORG,
+        communicationEventId: { in: ['evt_page_a', 'evt_page_b'] },
+      },
+    });
+    expect(shownPage.every((row) => row.firstShownAt != null && row.lastShownAt != null)).toBe(
+      true,
+    );
+    const unshownHead = await db.prisma.emailAttention.findFirst({
+      where: { organizationId: ORG, communicationEventId: 'evt_thread_new' },
+    });
+    expect(unshownHead?.firstShownAt).toBeNull();
+
+    const remaining = await listEiReview(
+      new Request('http://localhost/api/v1/gmail/intelligence/review?limit=2'),
+    );
+    expect(remaining.status).toBe(200);
+    const remainingBody = (await remaining.json()) as {
+      items: Array<{ id: string; threadMessageCount: number; hasAttachments: boolean }>;
+      nextCursor: string | null;
+    };
+    expect(remainingBody.items.map((item) => item.id)).toEqual(['evt_thread_new']);
+    expect(remainingBody.items[0]?.threadMessageCount).toBe(2);
+    expect(remainingBody.items[0]?.hasAttachments).toBe(true);
+    expect(remainingBody.nextCursor).toBeNull();
+
+    const paged = await listEiReview(
+      new Request(
+        `http://localhost/api/v1/gmail/intelligence/review?limit=1&cursor=${encodeURIComponent(firstBody.nextCursor!)}`,
+      ),
+    );
+    expect(paged.status).toBe(200);
+  });
+
   it('refuses attachment streaming for another owner organization', async () => {
     await seedEvent({
       organizationId: ORG,

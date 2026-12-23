@@ -317,6 +317,8 @@ export {
   getCommunicationEventById,
   getCommunicationEventByProviderMessageId,
   listCommunicationEventsByProviderThreadId,
+  listCommunicationEventsByProviderThreadIds,
+  listCommunicationEventsByIds,
   listCommunicationEventsByProviderMessageIds,
   listTemporaryCommunicationExcerptsByEventIds,
   upsertCommunicationEvent,
@@ -344,9 +346,11 @@ export {
   getEmailAttentionByEventId,
   listEmailAttentionByOrganization,
   listEmailAttentionByThreadId,
+  listEmailAttentionByEventIds,
   upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,
+  markEmailAttentionShownMany,
   correctEmailAttentionClassification,
 } from './repositories/email-attention-repository.js';
 export {

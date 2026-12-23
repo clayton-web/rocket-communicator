@@ -81,6 +81,45 @@ export async function listCommunicationEventsByProviderThreadId(
   return rows.map(mapCommunicationEvent);
 }
 
+export async function listCommunicationEventsByIds(
+  db: Client,
+  organizationId: string,
+  eventIds: string[],
+): Promise<CommunicationEvent[]> {
+  const uniqueIds = [...new Set(eventIds)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      id: { in: uniqueIds },
+    },
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
+export async function listCommunicationEventsByProviderThreadIds(
+  db: Client,
+  organizationId: string,
+  providerThreadIds: string[],
+): Promise<CommunicationEvent[]> {
+  const uniqueIds = [...new Set(providerThreadIds)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      sourceType: 'gmail',
+      providerThreadId: { in: uniqueIds },
+      status: 'active',
+    },
+    orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
 export async function listCommunicationEventsByProviderMessageIds(
   db: Client,
   organizationId: string,
