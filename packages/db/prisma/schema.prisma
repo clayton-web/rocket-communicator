@@ -1674,3 +1674,199 @@ model EmailIntelligenceSend {
   @@index([organizationId, communicationEventId])
   @@map("email_intelligence_send")
 }
+
+/// Canonical Professional Contact Intelligence party. Distinct from communicator Recipients.
+/// Optional recipient_id is a plain identifier, never a foreign key, so existing recipient
+/// rows stay unchanged.
+model CiParty {
+  id             String   @id @db.VarChar(64)
+  organizationId String   @map("organization_id") @db.VarChar(64)
+  partyKind      String   @map("party_kind") @db.VarChar(32)
+  displayName    String   @map("display_name") @db.VarChar(256)
+  nameNormalized String   @map("name_normalized") @db.VarChar(256)
+  recipientId    String?  @map("recipient_id") @db.VarChar(64)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([organizationId, nameNormalized])
+  @@index([organizationId, recipientId])
+  @@map("ci_party")
+}
+
+/// One email, phone, or other contact method for a canonical party.
+model CiContactMethod {
+  id                 String   @id @db.VarChar(64)
+  organizationId     String   @map("organization_id") @db.VarChar(64)
+  partyId            String   @map("party_id") @db.VarChar(64)
+  methodKind         String   @map("method_kind") @db.VarChar(16)
+  valueRaw           String   @map("value_raw") @db.VarChar(320)
+  valueNormalized    String   @map("value_normalized") @db.VarChar(320)
+  verificationStatus String   @map("verification_status") @db.VarChar(64)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, partyId, methodKind, valueNormalized])
+  @@index([organizationId, valueNormalized])
+  @@map("ci_contact_method")
+}
+
+/// Canonical building or civic property. Newly discovered rows default to unknown
+/// management status and are never assumed to remain under management.
+model CiProperty {
+  id                String   @id @db.VarChar(64)
+  organizationId    String   @map("organization_id") @db.VarChar(64)
+  canonicalKey      String   @map("canonical_key") @db.VarChar(256)
+  addressNormalized String   @map("address_normalized") @db.VarChar(512)
+  civicNumber       String?  @map("civic_number") @db.VarChar(32)
+  streetName        String?  @map("street_name") @db.VarChar(128)
+  streetSuffix      String?  @map("street_suffix") @db.VarChar(32)
+  city              String?  @db.VarChar(128)
+  province          String?  @db.VarChar(32)
+  postalCode        String?  @map("postal_code") @db.VarChar(16)
+  operationalStatus String   @map("operational_status") @db.VarChar(32)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, canonicalKey])
+  @@index([organizationId, civicNumber, streetName])
+  @@map("ci_property")
+}
+
+/// Canonical rental unit or sub-unit under a property.
+model CiUnit {
+  id                         String   @id @db.VarChar(64)
+  organizationId             String   @map("organization_id") @db.VarChar(64)
+  propertyId                 String   @map("property_id") @db.VarChar(64)
+  unitKey                    String   @map("unit_key") @db.VarChar(64)
+  unitLabel                  String   @map("unit_label") @db.VarChar(64)
+  operationalOccupancyStatus String   @map("operational_occupancy_status") @db.VarChar(32)
+  createdAt                  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, propertyId, unitKey])
+  @@map("ci_unit")
+}
+
+/// Cross-system identity map. External ids stay strings; no cross-database foreign keys.
+model CiExternalIdentity {
+  id            String   @id @db.VarChar(64)
+  organizationId String  @map("organization_id") @db.VarChar(64)
+  entityType    String   @map("entity_type") @db.VarChar(32)
+  entityId      String   @map("entity_id") @db.VarChar(64)
+  sourceSystem  String   @map("source_system") @db.VarChar(32)
+  externalId    String   @map("external_id") @db.VarChar(256)
+  aliasSlug     String?  @map("alias_slug") @db.VarChar(256)
+  verifiedBasis String   @map("verified_basis") @db.VarChar(64)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, sourceSystem, entityType, externalId])
+  @@index([organizationId, entityType, entityId])
+  @@map("ci_external_identity")
+}
+
+/// Executed agreement or audit-trail reference. Duplicate Drive copies stay flagged
+/// so they never create a second intelligence record.
+model CiDocument {
+  id                    String   @id @db.VarChar(64)
+  organizationId        String   @map("organization_id") @db.VarChar(64)
+  sha256                String   @db.Char(64)
+  sourceSystem          String   @map("source_system") @db.VarChar(32)
+  driveFileId           String?  @map("drive_file_id") @db.VarChar(128)
+  driveLink             String?  @map("drive_link") @db.VarChar(512)
+  dropboxSignRequestId  String?  @map("dropbox_sign_request_id") @db.VarChar(64)
+  documentType          String   @map("document_type") @db.VarChar(64)
+  completionDate        String?  @map("completion_date") @db.VarChar(10)
+  effectiveDate         String?  @map("effective_date") @db.VarChar(10)
+  termStart             String?  @map("term_start") @db.VarChar(10)
+  termEnd               String?  @map("term_end") @db.VarChar(10)
+  termType              String?  @map("term_type") @db.VarChar(32)
+  auditTrailStatus      String   @map("audit_trail_status") @db.VarChar(32)
+  isDuplicateIgnored    Boolean  @default(false) @map("is_duplicate_ignored")
+  duplicateOfDocumentId String?  @map("duplicate_of_document_id") @db.VarChar(64)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([organizationId, sha256])
+  @@index([organizationId, driveFileId])
+  @@map("ci_document")
+}
+
+/// Contractual or professional relationship. Current contractual status is stored
+/// separately from operational occupancy verification.
+model CiRelationship {
+  id                      String   @id @db.VarChar(64)
+  organizationId          String   @map("organization_id") @db.VarChar(64)
+  partyId                 String?  @map("party_id") @db.VarChar(64)
+  propertyId              String?  @map("property_id") @db.VarChar(64)
+  unitId                  String?  @map("unit_id") @db.VarChar(64)
+  documentId              String?  @map("document_id") @db.VarChar(64)
+  relationshipRole        String   @map("relationship_role") @db.VarChar(32)
+  temporalStatus          String   @map("temporal_status") @db.VarChar(16)
+  contractualVerification String   @map("contractual_verification") @db.VarChar(64)
+  operationalVerification String   @map("operational_verification") @db.VarChar(64)
+  completionDate          String?  @map("completion_date") @db.VarChar(10)
+  termStart               String?  @map("term_start") @db.VarChar(10)
+  termEnd                 String?  @map("term_end") @db.VarChar(10)
+  termType                String?  @map("term_type") @db.VarChar(32)
+  isLatestContractual     Boolean  @default(false) @map("is_latest_contractual")
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([organizationId, partyId])
+  @@index([organizationId, propertyId, unitId])
+  @@map("ci_relationship")
+}
+
+/// Field-level source evidence for a contact-intelligence fact.
+model CiFieldEvidence {
+  id                 String   @id @db.VarChar(64)
+  organizationId     String   @map("organization_id") @db.VarChar(64)
+  entityType         String   @map("entity_type") @db.VarChar(32)
+  entityId           String   @map("entity_id") @db.VarChar(64)
+  fieldName          String   @map("field_name") @db.VarChar(64)
+  observedValue      String?  @map("observed_value") @db.VarChar(512)
+  sourceSystem       String   @map("source_system") @db.VarChar(32)
+  sourceRef          String?  @map("source_ref") @db.VarChar(256)
+  documentId         String?  @map("document_id") @db.VarChar(64)
+  verificationStatus String   @map("verification_status") @db.VarChar(64)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, entityType, entityId, fieldName, sourceSystem, sourceRef])
+  @@index([organizationId, entityType, entityId])
+  @@map("ci_field_evidence")
+}
+
+/// Explicit conflict or uncertainty. Open rows are never auto-resolved by lookup.
+model CiConflict {
+  id             String   @id @db.VarChar(64)
+  organizationId String   @map("organization_id") @db.VarChar(64)
+  entityType     String   @map("entity_type") @db.VarChar(32)
+  entityId       String   @map("entity_id") @db.VarChar(64)
+  fieldName      String   @map("field_name") @db.VarChar(64)
+  leftValue      String?  @map("left_value") @db.VarChar(512)
+  rightValue     String?  @map("right_value") @db.VarChar(512)
+  summary        String   @db.VarChar(512)
+  status         String   @db.VarChar(16)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([organizationId, entityType, entityId])
+  @@map("ci_conflict")
+}
+
+/// Resumable ingestion cursor. One row per organization and provider.
+model CiIngestRun {
+  id             String   @id @db.VarChar(64)
+  organizationId String   @map("organization_id") @db.VarChar(64)
+  provider       String   @db.VarChar(64)
+  cursorKey      String?  @map("cursor_key") @db.VarChar(256)
+  lastStatus     String   @map("last_status") @db.VarChar(32)
+  statsJson      Json?    @map("stats_json")
+  lastRunAt      DateTime @map("last_run_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([organizationId, provider])
+  @@map("ci_ingest_run")
+}

@@ -760,20 +760,35 @@ function SYNTHETIC_FALLBACK(registry: readonly AgentCapability[]): AgentCapabili
 }
 
 function instructionTexts(capability: AgentCapability): {
-  ids: Array<'PS-R' | 'CA-0' | 'synthetic-ai-browse' | 'synthetic-page-read' | 'report' | 'cancel'>;
+  ids: Array<
+    | 'PS-R'
+    | 'CA-0'
+    | 'synthetic-ai-browse'
+    | 'synthetic-page-read'
+    | 'report'
+    | 'cancel'
+    | 'contact-intelligence-lookup'
+  >;
   texts: Record<string, string | null>;
 } {
   const ids = requiredInstructionIds(capability).filter(
     (
       id,
     ): id is
-      'PS-R' | 'CA-0' | 'synthetic-ai-browse' | 'synthetic-page-read' | 'report' | 'cancel' =>
+      | 'PS-R'
+      | 'CA-0'
+      | 'synthetic-ai-browse'
+      | 'synthetic-page-read'
+      | 'report'
+      | 'cancel'
+      | 'contact-intelligence-lookup' =>
       id === 'PS-R' ||
       id === 'CA-0' ||
       id === 'synthetic-ai-browse' ||
       id === 'synthetic-page-read' ||
       id === 'report' ||
-      id === 'cancel',
+      id === 'cancel' ||
+      id === 'contact-intelligence-lookup',
   );
   if (usesBrowser(capability.tools) && !ids.includes('PS-R')) ids.push('PS-R');
   const texts: Record<string, string | null> = {};
