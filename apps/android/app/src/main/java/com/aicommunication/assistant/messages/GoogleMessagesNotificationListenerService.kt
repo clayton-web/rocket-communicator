@@ -31,7 +31,8 @@ class GoogleMessagesNotificationListenerService : NotificationListenerService() 
                     deps.store,
                     deps.probe,
                     deps.automaticIntake,
-                    ::launchUpload
+                    deliverySource = MessagesNotificationIntake.DELIVERY_CONNECTED,
+                    launchUpload = ::launchUpload
                 )
             }
             if (deps.automaticIntake.isEnabled()) {
@@ -52,7 +53,8 @@ class GoogleMessagesNotificationListenerService : NotificationListenerService() 
                 deps.store,
                 deps.probe,
                 deps.automaticIntake,
-                ::launchUpload
+                deliverySource = MessagesNotificationIntake.DELIVERY_POSTED,
+                launchUpload = ::launchUpload
             )
         } catch (_: RuntimeException) {
             deps.store.setListenerError(LISTENER_ERROR)

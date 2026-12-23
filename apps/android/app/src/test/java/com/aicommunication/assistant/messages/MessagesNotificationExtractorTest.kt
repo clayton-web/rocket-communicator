@@ -59,6 +59,16 @@ class MessagesNotificationExtractorTest {
         assertEquals("Can you call me", observed.messages.single().text)
         assertEquals(1_700_000_000_000L, observed.messages.single().timestampMs)
         assertEquals("Ada", observed.messages.single().senderName)
+        assertEquals(1, observed.rawMessagesExtraCount)
+        assertEquals(0, observed.historicMessagesExtraCount)
+        assertEquals(1, observed.messageSenderNameCount)
+        val shape = MessagesNotificationShape.from(observed)
+        val line = shape.debugLine()
+        assertTrue(line.indexOf("title=") < line.indexOf("keys="))
+        assertTrue(line.contains("messagingStyleMessageCount=1"))
+        assertTrue(line.contains("rawMessagesExtraCount=1"))
+        assertFalse(line.contains("Ada"))
+        assertFalse(line.contains("Can you call me"))
     }
 
     @Test
@@ -98,6 +108,8 @@ class MessagesNotificationExtractorTest {
             )
 
         assertEquals(3, observed.messages.size)
+        assertEquals(3, observed.rawMessagesExtraCount)
+        assertEquals(3, observed.messageSenderNameCount)
         assertEquals("Your verification code is 482910", observed.messages[0].text)
         assertEquals(1_700_000_000_000L, observed.messages[0].timestampMs)
         assertEquals(
@@ -136,5 +148,67 @@ class MessagesNotificationExtractorTest {
         assertTrue(observed.isGroupSummary)
         assertNull(observed.isGroupConversation)
         assertFalse(observed.messagingStylePresent)
+    }
+
+    @Test
+    fun extract_readsParticipantDestinationWithoutUsingItAsTitle() {
+        val notification =
+            Notification.Builder(context, "messages")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentText("Urgent: tenant in unit 304 has a water leak")
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setStyle(
+                    Notification.MessagingStyle(" ")
+                        .setGroupConversation(false)
+                        .addMessage(
+                            "Urgent: tenant in unit 304 has a water leak",
+                            1_700_000_000_000L,
+                            null as Person?
+                        )
+                )
+                .build()
+        notification.extras.putString(
+            MessagesNotificationExtractor.PARTICIPANT_DESTINATION_EXTRA,
+            "  +16043732370  "
+        )
+
+        val observed =
+            MessagesNotificationExtractor.extract(
+                packageName = GoogleMessagesPackages.GOOGLE_MESSAGES,
+                notificationKey = "s24-rcs",
+                notificationId = 3,
+                postTimeMs = 1_700_000_000_000L,
+                notification = notification
+            )
+
+        assertNull(observed.title)
+        assertNull(observed.singlePersonName)
+        assertNull(observed.messages.single().senderName)
+        assertEquals("+16043732370", observed.participantDestination)
+
+        notification.extras.putString(
+            MessagesNotificationExtractor.PARTICIPANT_DESTINATION_EXTRA,
+            "+16043732370,+16045550100"
+        )
+        val ambiguous =
+            MessagesNotificationExtractor.extract(
+                packageName = GoogleMessagesPackages.GOOGLE_MESSAGES,
+                notificationKey = "s24-rcs",
+                notificationId = 3,
+                postTimeMs = 1_700_000_000_000L,
+                notification = notification
+            )
+        assertNull(ambiguous.participantDestination)
+        assertTrue(
+            observed.extraKeys.contains(
+                MessagesNotificationExtractor.PARTICIPANT_DESTINATION_EXTRA
+            )
+        )
+        val eligible =
+            MessagesEligibility.classify(observed) as MessagesEligibilityDecision.Eligible
+        assertEquals("+16043732370", eligible.senderLabel)
+        val line = MessagesNotificationShape.from(observed).debugLine()
+        assertFalse(line.contains("+16043732370"))
+        assertFalse(line.contains("6043732370"))
     }
 }

@@ -32,5 +32,12 @@ data class MessagesNotificationObservation(
     val hasMediaSession: Boolean,
     val hasNonTextMessageMime: Boolean,
     val extraKeys: Set<String>,
-    val messages: List<MessagesStyleMessage> = emptyList()
+    val messages: List<MessagesStyleMessage> = emptyList(),
+    val rawMessagesExtraCount: Int = 0,
+    val historicMessagesExtraCount: Int = 0,
+    val peopleWithNameCount: Int = 0,
+    val peopleWithUriOrKeyCount: Int = 0,
+    val messageSenderNameCount: Int = 0,
+    val messageSenderUriOrKeyCount: Int = 0,
+    val participantDestination: String? = null
 )

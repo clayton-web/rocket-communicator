@@ -11,5 +11,6 @@ data class MessagesStyleMessage(
     val timestampMs: Long,
     val senderName: String?,
     val dataMimeType: String?,
-    val ordinal: Int = 0
+    val ordinal: Int = 0,
+    val senderUri: String? = null
 )

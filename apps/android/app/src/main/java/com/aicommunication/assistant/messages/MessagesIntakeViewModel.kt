@@ -157,6 +157,7 @@ class MessagesIntakeViewModel(
                 filtered = snap.filtered,
                 listenerError = snap.listenerError != null,
                 shapes = shapeProbe.recent(),
+                diagnosticLines = shapeProbe.recentLines(),
                 selectedId = nextSelected,
                 reviewing = reviewing ?: previous?.reviewing ?: false,
                 reviewError =
