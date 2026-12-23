@@ -57,6 +57,46 @@ export async function getEmailAttentionByEventId(
   return row ? mapEmailAttention(row) : null;
 }
 
+export async function listEmailAttentionByEventIds(
+  db: Client,
+  organizationId: string,
+  communicationEventIds: string[],
+): Promise<EmailAttentionRecord[]> {
+  const uniqueIds = [...new Set(communicationEventIds)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+  const rows = await db.emailAttention.findMany({
+    where: {
+      organizationId,
+      communicationEventId: { in: uniqueIds },
+    },
+  });
+  return rows.map(mapEmailAttention);
+}
+
+export async function listOwnerCorrectedEmailAttentionEventIds(
+  db: Client,
+  organizationId: string,
+  communicationEventIds: string[],
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(communicationEventIds)];
+  if (uniqueIds.length === 0) {
+    return new Set();
+  }
+  const rows = await db.auditEvent.findMany({
+    where: {
+      organizationId,
+      communicationEventId: { in: uniqueIds },
+      action: 'email_intelligence.correction',
+    },
+    select: { communicationEventId: true },
+  });
+  return new Set(
+    rows.flatMap((row) => (row.communicationEventId ? [row.communicationEventId] : [])),
+  );
+}
+
 /**
  * Create or refresh recognition fields. Owner state and shown markers are preserved so a
  * later sync cannot undo Keep/Later/Dismiss or reset duplicate-processing markers.
@@ -134,6 +174,81 @@ export async function upsertEmailAttentionRecognition(
   return mapEmailAttention(row);
 }
 
+export async function createEmailAttentionRecognitions(
+  db: Client,
+  inputs: Array<{
+    organizationId: string;
+    communicationEventId: string;
+    communicationAccountId?: string | null;
+    providerThreadId: string;
+    category: EmailAttentionCategory;
+    attentionLevel: EmailAttentionLevel;
+    recognizedAt: string;
+  }>,
+): Promise<void> {
+  if (inputs.length === 0) {
+    return;
+  }
+  const data = inputs.map((input) => {
+    if (!isEmailAttentionCategory(input.category) || !isEmailAttentionLevel(input.attentionLevel)) {
+      throw persistenceValidation('EmailAttention recognition values are invalid.');
+    }
+    const recognizedAt = fromIso(input.recognizedAt);
+    if (!recognizedAt) {
+      throw persistenceValidation('EmailAttention recognizedAt is invalid.');
+    }
+    return {
+      id: attentionIdForEvent(input.communicationEventId),
+      organizationId: input.organizationId,
+      communicationEventId: input.communicationEventId,
+      communicationAccountId: input.communicationAccountId ?? null,
+      providerThreadId: input.providerThreadId,
+      category: input.category,
+      attentionLevel: input.attentionLevel,
+      state: 'open' as const,
+      laterUntil: null,
+      firstShownAt: null,
+      lastShownAt: null,
+      recognizedAt,
+    };
+  });
+  await db.emailAttention.createMany({ data, skipDuplicates: true });
+}
+
+export async function refreshEmailAttentionRecognition(
+  db: Client,
+  input: {
+    existing: EmailAttentionRecord;
+    communicationAccountId?: string | null;
+    providerThreadId: string;
+    category: EmailAttentionCategory;
+    attentionLevel: EmailAttentionLevel;
+    recognizedAt: string;
+    preserveOwnerClassification: boolean;
+  },
+): Promise<EmailAttentionRecord> {
+  if (!isEmailAttentionCategory(input.category) || !isEmailAttentionLevel(input.attentionLevel)) {
+    throw persistenceValidation('EmailAttention recognition values are invalid.');
+  }
+  const recognizedAt = fromIso(input.recognizedAt);
+  if (!recognizedAt) {
+    throw persistenceValidation('EmailAttention recognizedAt is invalid.');
+  }
+  const row = await db.emailAttention.update({
+    where: { id: input.existing.id },
+    data: {
+      providerThreadId: input.providerThreadId,
+      communicationAccountId: input.communicationAccountId ?? input.existing.communicationAccountId,
+      category: input.preserveOwnerClassification ? input.existing.category : input.category,
+      attentionLevel: input.preserveOwnerClassification
+        ? input.existing.attentionLevel
+        : input.attentionLevel,
+      recognizedAt,
+    },
+  });
+  return mapEmailAttention(row);
+}
+
 export async function recordEmailAttentionDecision(
   db: Client,
   input: {
@@ -196,6 +311,54 @@ export async function markEmailAttentionShown(
     },
   });
   return mapEmailAttention(row);
+}
+
+/**
+ * Bulk shown-marker update for a review page. Preserves an existing firstShownAt and always
+ * refreshes lastShownAt, matching markEmailAttentionShown.
+ */
+export async function markEmailAttentionShownMany(
+  db: Client,
+  input: {
+    organizationId: string;
+    communicationEventIds: string[];
+    shownAt: string;
+  },
+): Promise<void> {
+  const uniqueIds = [...new Set(input.communicationEventIds)];
+  if (uniqueIds.length === 0) {
+    return;
+  }
+  const shownAt = fromIso(input.shownAt);
+  if (!shownAt) {
+    throw persistenceValidation('EmailAttention shownAt is invalid.');
+  }
+  // Refresh already-shown rows first. The reverse order would match those rows again after
+  // firstShownAt is set, double-counting the page and failing the existence check.
+  const alreadyShown = await db.emailAttention.updateMany({
+    where: {
+      organizationId: input.organizationId,
+      communicationEventId: { in: uniqueIds },
+      firstShownAt: { not: null },
+    },
+    data: {
+      lastShownAt: shownAt,
+    },
+  });
+  const firstShown = await db.emailAttention.updateMany({
+    where: {
+      organizationId: input.organizationId,
+      communicationEventId: { in: uniqueIds },
+      firstShownAt: null,
+    },
+    data: {
+      firstShownAt: shownAt,
+      lastShownAt: shownAt,
+    },
+  });
+  if (firstShown.count + alreadyShown.count !== uniqueIds.length) {
+    throw persistenceValidation('EmailAttention record not found to mark shown.');
+  }
 }
 
 /** Owner category/level correction. Does not change Keep/Later/Dismiss state. */

@@ -129,16 +129,22 @@ export type TracedRuntimeModule = {
   getCommunicationEventById: typeof TracedRuntimeBindings.getCommunicationEventById;
   getTemporaryCommunicationExcerptByEventId: typeof TracedRuntimeBindings.getTemporaryCommunicationExcerptByEventId;
   listCommunicationEventsByProviderThreadId: typeof TracedRuntimeBindings.listCommunicationEventsByProviderThreadId;
+  listCommunicationEventsByProviderThreadIds: typeof TracedRuntimeBindings.listCommunicationEventsByProviderThreadIds;
+  listCommunicationEventsByIds: typeof TracedRuntimeBindings.listCommunicationEventsByIds;
+  listCommunicationEventsByProviderMessageIds: typeof TracedRuntimeBindings.listCommunicationEventsByProviderMessageIds;
   listTemporaryCommunicationExcerptsByEventIds: typeof TracedRuntimeBindings.listTemporaryCommunicationExcerptsByEventIds;
+  purgeExpiredTemporaryCommunicationExcerpts: typeof TracedRuntimeBindings.purgeExpiredTemporaryCommunicationExcerpts;
   upsertGoogleMessagesReviewEvent: typeof TracedRuntimeBindings.upsertGoogleMessagesReviewEvent;
   upsertTemporaryCommunicationExcerpt: typeof TracedRuntimeBindings.upsertTemporaryCommunicationExcerpt;
   listEligibleGmailIntakeEvents: typeof TracedRuntimeBindings.listEligibleGmailIntakeEvents;
   getEmailAttentionByEventId: typeof TracedRuntimeBindings.getEmailAttentionByEventId;
   listEmailAttentionByOrganization: typeof TracedRuntimeBindings.listEmailAttentionByOrganization;
   listEmailAttentionByThreadId: typeof TracedRuntimeBindings.listEmailAttentionByThreadId;
+  listEmailAttentionByEventIds: typeof TracedRuntimeBindings.listEmailAttentionByEventIds;
   upsertEmailAttentionRecognition: typeof TracedRuntimeBindings.upsertEmailAttentionRecognition;
   recordEmailAttentionDecision: typeof TracedRuntimeBindings.recordEmailAttentionDecision;
   markEmailAttentionShown: typeof TracedRuntimeBindings.markEmailAttentionShown;
+  markEmailAttentionShownMany: typeof TracedRuntimeBindings.markEmailAttentionShownMany;
   correctEmailAttentionClassification: typeof TracedRuntimeBindings.correctEmailAttentionClassification;
   getEmailIntelligenceSendByIdempotencyKey: typeof TracedRuntimeBindings.getEmailIntelligenceSendByIdempotencyKey;
   findUnresolvedEmailIntelligenceSend: typeof TracedRuntimeBindings.findUnresolvedEmailIntelligenceSend;
@@ -277,17 +283,26 @@ export async function loadTracedRuntimeModule(): Promise<TracedRuntimeModule> {
       tracedRuntime.getTemporaryCommunicationExcerptByEventId,
     listCommunicationEventsByProviderThreadId:
       tracedRuntime.listCommunicationEventsByProviderThreadId,
+    listCommunicationEventsByProviderThreadIds:
+      tracedRuntime.listCommunicationEventsByProviderThreadIds,
+    listCommunicationEventsByIds: tracedRuntime.listCommunicationEventsByIds,
+    listCommunicationEventsByProviderMessageIds:
+      tracedRuntime.listCommunicationEventsByProviderMessageIds,
     listTemporaryCommunicationExcerptsByEventIds:
       tracedRuntime.listTemporaryCommunicationExcerptsByEventIds,
+    purgeExpiredTemporaryCommunicationExcerpts:
+      tracedRuntime.purgeExpiredTemporaryCommunicationExcerpts,
     upsertGoogleMessagesReviewEvent: tracedRuntime.upsertGoogleMessagesReviewEvent,
     upsertTemporaryCommunicationExcerpt: tracedRuntime.upsertTemporaryCommunicationExcerpt,
     listEligibleGmailIntakeEvents: tracedRuntime.listEligibleGmailIntakeEvents,
     getEmailAttentionByEventId: tracedRuntime.getEmailAttentionByEventId,
     listEmailAttentionByOrganization: tracedRuntime.listEmailAttentionByOrganization,
     listEmailAttentionByThreadId: tracedRuntime.listEmailAttentionByThreadId,
+    listEmailAttentionByEventIds: tracedRuntime.listEmailAttentionByEventIds,
     upsertEmailAttentionRecognition: tracedRuntime.upsertEmailAttentionRecognition,
     recordEmailAttentionDecision: tracedRuntime.recordEmailAttentionDecision,
     markEmailAttentionShown: tracedRuntime.markEmailAttentionShown,
+    markEmailAttentionShownMany: tracedRuntime.markEmailAttentionShownMany,
     correctEmailAttentionClassification: tracedRuntime.correctEmailAttentionClassification,
     getEmailIntelligenceSendByIdempotencyKey:
       tracedRuntime.getEmailIntelligenceSendByIdempotencyKey,

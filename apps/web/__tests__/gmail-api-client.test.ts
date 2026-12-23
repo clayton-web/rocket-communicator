@@ -5,6 +5,7 @@ import {
   getMessage,
   getProfile,
   listHistory,
+  listMessages,
 } from '@/lib/gmail/gmail-api-client';
 import { GmailSyncError } from '@/lib/gmail/sync-errors';
 
@@ -49,6 +50,33 @@ describe('A5.4 Gmail API client', () => {
     );
   });
 
+  it('listMessages requests Inbox with an after query and does not treat 404 as invalid_history', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        messages: [{ id: 'msg_a', threadId: 'thr_a' }],
+        nextPageToken: 'page_2',
+      }),
+    );
+
+    const page = await listMessages({
+      accessToken: 't',
+      labelIds: ['INBOX'],
+      q: 'after:1700000000',
+      maxResults: 100,
+    });
+    expect(page.messages).toEqual([{ id: 'msg_a', threadId: 'thr_a' }]);
+    expect(page.nextPageToken).toBe('page_2');
+    const url = String(fetchMock.mock.calls[0]?.[0]);
+    expect(url).toContain('/messages?');
+    expect(url).toContain('labelIds=INBOX');
+    expect(url).toContain('q=after%3A1700000000');
+
+    fetchMock.mockResolvedValueOnce(new Response('not found', { status: 404 }));
+    await expect(listMessages({ accessToken: 't', labelIds: ['INBOX'] })).rejects.toMatchObject({
+      code: 'unknown',
+    });
+  });
+
   it('listHistory maps 404 to invalid_history', async () => {
     fetchMock.mockResolvedValue(new Response('not found', { status: 404 }));
 
@@ -62,6 +90,58 @@ describe('A5.4 Gmail API client', () => {
 
     await expect(getProfile('t')).rejects.toMatchObject({ code: 'rate_limited' });
     expect(GmailSyncError).toBeTruthy();
+  });
+
+  it('maps HTTP 403 userRateLimitExceeded on getMessage to rate_limited without leaking the body', async () => {
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User Rate Limit Exceeded for owner@example.com token=ya29.secret',
+        errors: [{ reason: 'userRateLimitExceeded', domain: 'usageLimits' }],
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(bodyText, { status: 403 }));
+
+    let caught: unknown;
+    try {
+      await getMessage({ accessToken: 't', messageId: 'msg_rate' });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(GmailSyncError);
+    expect(caught).toMatchObject({
+      code: 'rate_limited',
+      retryable: true,
+      httpStatus: 403,
+      googleReason: 'userRateLimitExceeded',
+    });
+    expect((caught as GmailSyncError).message).toBe('Gmail rate limit exceeded.');
+    expect((caught as GmailSyncError).message).not.toContain(bodyText);
+    expect((caught as GmailSyncError).message).not.toMatch(/ya29|owner@example.com/i);
+  });
+
+  it('maps HTTP 403 insufficientPermissions on getMessage to needs_reauth', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: 'Insufficient Permission',
+            errors: [{ reason: 'insufficientPermissions' }],
+          },
+        }),
+        { status: 403 },
+      ),
+    );
+
+    await expect(getMessage({ accessToken: 't', messageId: 'msg_denied' })).rejects.toMatchObject({
+      code: 'needs_reauth',
+      retryable: false,
+      httpStatus: 403,
+      googleReason: 'insufficientPermissions',
+    });
   });
 
   it('extractMessageIdsFromHistory dedupes Inbox additions and removals', () => {

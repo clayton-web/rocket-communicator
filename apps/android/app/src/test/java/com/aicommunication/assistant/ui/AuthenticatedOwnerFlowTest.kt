@@ -172,6 +172,7 @@ class AuthenticatedOwnerFlowTest {
     @Test
     fun gmailReviewRoutesZeroAndNSuggestionsOntoExistingProposalSurface() {
         enqueueIntake()
+        enqueueConversation()
         enqueueGmailReviewSuccess()
 
         val executor = executor()
@@ -546,13 +547,6 @@ class AuthenticatedOwnerFlowTest {
     private fun enqueueIntake() {
         server.enqueue(
             MockResponse()
-                .setResponseCode(404)
-                .setBody(
-                    """{"error":{"code":"NOT_FOUND","message":"off","requestId":"r"}}"""
-                )
-        )
-        server.enqueue(
-            MockResponse()
                 .setResponseCode(200)
                 .setBody(
                     """
@@ -566,10 +560,24 @@ class AuthenticatedOwnerFlowTest {
                           "receivedAt": "2026-08-13T18:00:00.000Z"
                         }
                       ],
-                      "nextCursor": null
+                      "nextCursor": null,
+                      "sendingEnabled": true
                     }
                     """.trimIndent()
                 )
+        )
+    }
+
+    private fun enqueueConversation() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"threadId":"thread_1","messages":[]}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"items":[]}""")
         )
     }
 

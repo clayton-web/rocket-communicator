@@ -23,10 +23,11 @@ import {
 } from '@/lib/gmail/token-encryption';
 import {
   MAX_HISTORY_PAGES_PER_RUN,
+  MAX_MESSAGES_PER_RUN,
   runGmailAccountSync,
   runOwnerGmailSync,
 } from '@/lib/gmail/sync-engine';
-import { GmailSyncError } from '@/lib/gmail/sync-errors';
+import { classifyGmailHttpError, GmailSyncError } from '@/lib/gmail/sync-errors';
 import type { GmailApiClient } from '@/lib/gmail/gmail-api-client';
 
 const org = 'org_test_123';
@@ -444,6 +445,115 @@ describe('A5.4 Gmail sync engine', () => {
     ).resolves.toBe(0);
   });
 
+  it('does not mark the account needs_reauth when getMessage hits a Gmail 403 rate limit', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8600', historyState: 'valid', status: 'connected' },
+    });
+
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User Rate Limit Exceeded for owner@example.com token=ya29.secret',
+        errors: [{ reason: 'userRateLimitExceeded', domain: 'usageLimits' }],
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const gmailClient: GmailApiClient = {
+        getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+        sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+        getProfile: vi.fn(),
+        listHistory: vi.fn(async () => ({
+          historyId: '8700',
+          history: [
+            {
+              id: '8650',
+              messagesAdded: [{ message: { id: 'msg_403_rate_limited' } }],
+            },
+          ],
+        })),
+        getMessage: vi.fn(async () => {
+          throw classifyGmailHttpError(403, bodyText);
+        }),
+      };
+
+      const result = await runOwnerGmailSync(ctx('req_403_rate_limited'), {
+        gmailClient,
+        getAccessToken: tokenProvider(),
+      });
+
+      expect(result.run.outcome).toBe('retryable_failure');
+      expect(result.run.retryable).toBe(true);
+      expect(result.run.errorCode).toBe('rate_limited');
+
+      const account = await getCommunicationAccountByOrganization(db.prisma, org);
+      expect(account?.status).toBe('connected');
+      expect(account?.historyId).toBe('8600');
+      expect(account?.historyState).toBe('valid');
+
+      const syncFailureLines = consoleErrorSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('gmail_sync_failure'));
+      expect(syncFailureLines).toHaveLength(1);
+      expect(syncFailureLines[0]).toContain('rate_limited');
+      expect(syncFailureLines[0]).toContain('"httpStatus":403');
+      expect(syncFailureLines[0]).toContain('userRateLimitExceeded');
+      expect(syncFailureLines[0]).not.toContain(bodyText);
+      expect(syncFailureLines[0]).not.toMatch(/ya29|owner@example.com|User Rate Limit Exceeded/i);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('still marks the account needs_reauth when getMessage hits a Gmail 403 permission error', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8600', historyState: 'valid', status: 'connected' },
+    });
+
+    const bodyText = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'Insufficient Permission for owner@example.com token=ya29.secret',
+        errors: [{ reason: 'insufficientPermissions' }],
+        status: 'PERMISSION_DENIED',
+      },
+    });
+
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async () => ({
+        historyId: '8700',
+        history: [
+          {
+            id: '8650',
+            messagesAdded: [{ message: { id: 'msg_403_permission' } }],
+          },
+        ],
+      })),
+      getMessage: vi.fn(async () => {
+        throw classifyGmailHttpError(403, bodyText);
+      }),
+    };
+
+    const result = await runOwnerGmailSync(ctx('req_403_permission'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(result.run.outcome).toBe('needs_reauth');
+    expect(result.run.retryable).toBe(false);
+    expect(result.run.errorCode).toBe('needs_reauth');
+
+    const account = await getCommunicationAccountByOrganization(db.prisma, org);
+    expect(account?.status).toBe('needs_reauth');
+  });
+
   it('processes multiple history pages and commits the final cursor', async () => {
     await db.prisma.communicationAccount.update({
       where: { id: accountId },
@@ -703,6 +813,136 @@ describe('A5.4 Gmail sync engine', () => {
     expect(account?.historyId).toBe('6050');
   });
 
+  it('advances a history page with more than 50 messages across records without duplicates', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '7000', historyState: 'valid' },
+    });
+
+    const records = [
+      {
+        id: '7050',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_a_${index}` },
+        })),
+      },
+      {
+        id: '7060',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_b_${index}` },
+        })),
+      },
+      {
+        id: '7070',
+        messagesAdded: Array.from({ length: 20 }, (_, index) => ({
+          message: { id: `msg_prefix_c_${index}` },
+        })),
+      },
+    ];
+    const allMessageIds = records.flatMap((record) =>
+      record.messagesAdded.map((added) => added.message.id),
+    );
+
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async ({ startHistoryId }) => ({
+        historyId: '7100',
+        history: records.filter((record) => BigInt(record.id) > BigInt(startHistoryId)),
+      })),
+      getMessage: vi.fn(async ({ messageId }) => inboxMessage(messageId)),
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_history_prefix_1'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(first.run.outcome).toBe('partial');
+    expect(first.run.messagesExamined).toBe(40);
+    expect(first.run.eventsCreated).toBe(40);
+    expect(first.run.historyIdAfter).toBe('7060');
+    expect((await getCommunicationAccountByOrganization(db.prisma, org))?.historyId).toBe('7060');
+
+    const second = await runOwnerGmailSync(ctx('req_history_prefix_2'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.messagesExamined).toBe(20);
+    expect(second.run.eventsCreated).toBe(20);
+    expect(second.run.historyIdAfter).toBe('7100');
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: allMessageIds } },
+      }),
+    ).toBe(60);
+    for (const messageId of allMessageIds) {
+      expect(
+        await getCommunicationEventByProviderMessageId(db.prisma, org, messageId),
+      ).not.toBeNull();
+    }
+  });
+
+  it('does not livelock when a single history record contains more than 50 messages', async () => {
+    await db.prisma.communicationAccount.update({
+      where: { id: accountId },
+      data: { historyId: '8000', historyState: 'valid' },
+    });
+
+    const messageIds = Array.from(
+      { length: MAX_MESSAGES_PER_RUN + 1 },
+      (_, index) => `msg_bulk_${index}`,
+    );
+    const gmailClient: GmailApiClient = {
+      getAttachment: vi.fn() as GmailApiClient['getAttachment'],
+      sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
+      getProfile: vi.fn(),
+      listHistory: vi.fn(async ({ startHistoryId }) => ({
+        historyId: '8100',
+        history:
+          BigInt(startHistoryId) >= 8050n
+            ? []
+            : [
+                {
+                  id: '8050',
+                  messagesAdded: messageIds.map((id) => ({ message: { id } })),
+                },
+              ],
+      })),
+      getMessage: vi.fn(async ({ messageId }) => inboxMessage(messageId)),
+    };
+
+    const first = await runOwnerGmailSync(ctx('req_history_bulk_1'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+
+    expect(first.run.messagesExamined).toBe(MAX_MESSAGES_PER_RUN + 1);
+    expect(first.run.eventsCreated).toBe(MAX_MESSAGES_PER_RUN + 1);
+    expect(first.run.outcome).toBe('succeeded');
+    expect(first.run.historyIdAfter).toBe('8100');
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: messageIds } },
+      }),
+    ).toBe(MAX_MESSAGES_PER_RUN + 1);
+
+    const second = await runOwnerGmailSync(ctx('req_history_bulk_2'), {
+      gmailClient,
+      getAccessToken: tokenProvider(),
+    });
+    expect(second.run.outcome).toBe('succeeded');
+    expect(second.run.eventsCreated).toBe(0);
+    expect(
+      await db.prisma.communicationEvent.count({
+        where: { organizationId: org, providerMessageId: { in: messageIds } },
+      }),
+    ).toBe(MAX_MESSAGES_PER_RUN + 1);
+  });
+
   it('replays the same message without creating a duplicate event', async () => {
     await db.prisma.communicationAccount.update({
       where: { id: accountId },
@@ -874,20 +1114,21 @@ describe('A5.4 Gmail sync engine', () => {
     ).resolves.toBe(1);
   });
 
-  it('maps invalid history to resync_required', async () => {
+  it('recovers an expired history cursor by listing Inbox instead of stopping at resync_required', async () => {
     await db.prisma.communicationAccount.update({
       where: { id: accountId },
-      data: { historyId: '2000', historyState: 'valid' },
+      data: { historyId: '2000', historyState: 'valid', lastSuccessAt: new Date(now) },
     });
 
     const gmailClient: GmailApiClient = {
       getAttachment: vi.fn() as GmailApiClient['getAttachment'],
       sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
-      getProfile: vi.fn(),
+      getProfile: vi.fn(async () => ({ historyId: '4500' })),
       listHistory: vi.fn(async () => {
         throw new GmailSyncError('invalid_history');
       }),
-      getMessage: vi.fn(),
+      listMessages: vi.fn(async () => ({ messages: [{ id: 'msg_gap' }] })),
+      getMessage: vi.fn(async () => inboxMessage('msg_gap')),
     };
 
     const result = await runOwnerGmailSync(ctx('req_invalid_hist'), {
@@ -895,52 +1136,58 @@ describe('A5.4 Gmail sync engine', () => {
       getAccessToken: tokenProvider(),
     });
 
-    expect(result.run.outcome).toBe('resync_required');
-    expect(result.run.errorCode).toBe('invalid_history');
+    expect(result.run.outcome).toBe('succeeded');
+    expect(result.run.eventsCreated).toBe(1);
+    expect(gmailClient.getProfile).toHaveBeenCalled();
+    expect(gmailClient.listMessages).toHaveBeenCalled();
     const account = await getCommunicationAccountByOrganization(db.prisma, org);
-    expect(account?.status).toBe('resync_required');
-    expect(account?.historyState).toBe('resync_required');
-    expect(account?.historyId).toBe('2000');
+    expect(account?.status).toBe('connected');
+    expect(account?.historyState).toBe('valid');
+    expect(account?.historyId).toBe('4500');
   });
 
-  it('leaves resync_required blocked without explicit reseed confirmation', async () => {
+  it('recovers resync_required without explicit reseed confirmation', async () => {
     await db.prisma.communicationAccount.update({
       where: { id: accountId },
-      data: { historyId: '8800', historyState: 'resync_required', status: 'resync_required' },
+      data: {
+        historyId: '8800',
+        historyState: 'resync_required',
+        status: 'resync_required',
+        lastSuccessAt: new Date(now),
+      },
     });
 
     const gmailClient: GmailApiClient = {
       getAttachment: vi.fn() as GmailApiClient['getAttachment'],
       sendRawMessage: vi.fn() as GmailApiClient['sendRawMessage'],
-      getProfile: vi.fn(),
+      getProfile: vi.fn(async () => ({ historyId: '9900' })),
       listHistory: vi.fn(),
+      listMessages: vi.fn(async () => ({ messages: [] })),
       getMessage: vi.fn(),
     };
 
-    const result = await runOwnerGmailSync(ctx('req_resync_blocked'), {
+    const result = await runOwnerGmailSync(ctx('req_resync_recover'), {
       gmailClient,
       getAccessToken: tokenProvider(),
     });
 
-    expect(result.run.outcome).toBe('resync_required');
-    expect(result.run.errorCode).toBe('resync_required');
+    expect(result.run.outcome).toBe('succeeded');
     expect(result.run.historyIdBefore).toBe('8800');
-    expect(result.run.historyIdAfter).toBe('8800');
-    expect(gmailClient.getProfile).not.toHaveBeenCalled();
+    expect(result.run.historyIdAfter).toBe('9900');
+    expect(gmailClient.getProfile).toHaveBeenCalled();
     expect(gmailClient.listHistory).not.toHaveBeenCalled();
     expect(gmailClient.getMessage).not.toHaveBeenCalled();
 
     const account = await getCommunicationAccountByOrganization(db.prisma, org);
-    expect(account?.status).toBe('resync_required');
-    expect(account?.historyState).toBe('resync_required');
-    expect(account?.historyId).toBe('8800');
-    expect(result.run.eventsCreated).toBe(0);
+    expect(account?.status).toBe('connected');
+    expect(account?.historyState).toBe('valid');
+    expect(account?.historyId).toBe('9900');
     await expect(
       db.prisma.auditEvent.count({
         where: {
           organizationId: org,
           action: 'gmail_history_cursor_reseeded',
-          requestId: 'req_resync_blocked',
+          requestId: 'req_resync_recover',
         },
       }),
     ).resolves.toBe(0);
@@ -1489,6 +1736,15 @@ describe('A5.4 Gmail sync engine', () => {
         expect(result.run.outcome).toBe('retryable_failure');
         expect(result.run.retryable).toBe(true);
         expect(emittedDiagnosticLines()).toEqual([]);
+        const syncFailureLines = consoleErrorSpy.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes('gmail_sync_failure'));
+        expect(syncFailureLines).toHaveLength(1);
+        expect(syncFailureLines[0]).toContain('persist_history_page');
+        expect(syncFailureLines[0]).toContain('P2028');
+        expect(syncFailureLines[0]).not.toMatch(
+          /postgres:\/\/|postgresql:\/\/|SELECT |ya29|Hello from Gmail|super_secret_value|rt_secret|PASSWORD/i,
+        );
       });
 
       it('emits a redacted Prisma P-code when diagnostics are ON without changing retryability', async () => {

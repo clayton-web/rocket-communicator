@@ -1,9 +1,6 @@
 import {
   INBOX_ONLY_GMAIL_PERSIST_POLICY,
-  buildEmailAttentionAuditNote,
   isGmailPersistEligible,
-  normalizeEmailIntelligenceSender,
-  recognizeProfessionalEmail,
   type CommunicationAccount,
   type CommunicationEvent,
   type GmailPersistPolicy,
@@ -26,12 +23,7 @@ import {
 } from '../repositories/communication-event-repository.js';
 import { buildGmailHistoryPageExcerptIntents } from './gmail-history-page-excerpt-intent.js';
 import { persistEncryptedGmailCredential } from '../repositories/gmail-credential-repository.js';
-import { listActiveRecipients } from '../repositories/recipient-repository.js';
-import { listGmailExcludedSenderAddresses } from '../repositories/gmail-sender-exclusion-repository.js';
-import {
-  getEmailAttentionByEventId,
-  upsertEmailAttentionRecognition,
-} from '../repositories/email-attention-repository.js';
+import { persistGmailHistoryPageEmailAttention } from './gmail-history-page-email-attention.js';
 import { disconnectCommunicationAccount } from '../repositories/communication-account-repository.js';
 import { createAuditEvent, type CreateAuditEventInput } from '../repositories/audit-repository.js';
 import {
@@ -50,6 +42,14 @@ export type PersistGmailHistoryPageResult = {
 };
 
 /**
+ * Interactive-transaction budget for one bounded Gmail history page.
+ * Prisma's default 5s timeout is too small for a 50-message page over the
+ * production transaction pooler; 15s stays inside the 60s poll duration.
+ */
+export const GMAIL_HISTORY_PAGE_TRANSACTION_TIMEOUT_MS = 15_000;
+export const GMAIL_HISTORY_PAGE_TRANSACTION_MAX_WAIT_MS = 5_000;
+
+/**
  * Durable history-page unit of work (D075):
  * event upserts (+ optional excerpts) and history cursor advancement commit together.
  * Failure before commit leaves the prior historyId intact (no silent gap / silent reset).
@@ -66,82 +66,126 @@ export async function persistGmailHistoryPageTransaction(input: {
   defaultExcerptPurgeAt?: string;
   persistPolicy?: GmailPersistPolicy;
   recordEmailAttention?: boolean;
+  /**
+   * Inbox gap recovery persists messages without advancing the history cursor.
+   * The account stays `resync_required` until a later commit supplies the captured
+   * profile historyId and leaves this unset.
+   */
+  holdCursor?: boolean;
 }): Promise<PersistGmailHistoryPageResult> {
   const transactionStartedAt = performance.now();
   try {
-    return await input.db.$transaction(async (tx) => {
-      const account = await tx.communicationAccount.findFirst({
-        where: { id: input.accountId, organizationId: input.organizationId },
-      });
-      if (!account) {
-        throw persistenceValidation('CommunicationAccount not found for history page commit.');
-      }
-      if (account.historyId !== input.historyIdBefore) {
-        throw persistenceValidation(
-          'historyIdBefore does not match persisted cursor; refusing silent advance (D075/D076).',
+    return await input.db.$transaction(
+      async (tx) => {
+        const account = await tx.communicationAccount.findFirst({
+          where: { id: input.accountId, organizationId: input.organizationId },
+        });
+        if (!account) {
+          throw persistenceValidation('CommunicationAccount not found for history page commit.');
+        }
+        if (account.historyId !== input.historyIdBefore) {
+          throw persistenceValidation(
+            'historyIdBefore does not match persisted cursor; refusing silent advance (D075/D076).',
+          );
+        }
+        if (input.holdCursor) {
+          if (input.historyIdBefore == null || input.historyIdAfter !== input.historyIdBefore) {
+            throw persistenceValidation(
+              'Gap recovery must not advance the history cursor until the Inbox window is fully persisted.',
+            );
+          }
+        }
+
+        let eventsCreated = 0;
+        let eventsUpdated = 0;
+        let messagesSkipped = 0;
+        const events: CommunicationEvent[] = [];
+
+        const persistPolicy = input.persistPolicy ?? INBOX_ONLY_GMAIL_PERSIST_POLICY;
+        const existingEvents = await listCommunicationEventsByProviderMessageIds(
+          tx,
+          input.organizationId,
+          input.messages.map((message) => message.providerMessageId),
         );
-      }
+        const eventsByProviderMessageId = new Map(
+          existingEvents.map((event) => [event.providerMessageId, event]),
+        );
 
-      let eventsCreated = 0;
-      let eventsUpdated = 0;
-      let messagesSkipped = 0;
-      const events: CommunicationEvent[] = [];
+        const ineligibleExistingEventIds = [
+          ...new Set(
+            input.messages.flatMap((message) => {
+              if (isGmailPersistEligible(message.labelIds, persistPolicy)) {
+                return [];
+              }
+              const existing = eventsByProviderMessageId.get(message.providerMessageId);
+              return existing ? [existing.id] : [];
+            }),
+          ),
+        ];
+        const excerptIntents = buildGmailHistoryPageExcerptIntents({
+          messages: input.messages,
+          existingEventIdByProviderMessageId: new Map(
+            existingEvents.map((event) => [event.providerMessageId, event.id]),
+          ),
+          defaultExcerptPurgeAt: input.defaultExcerptPurgeAt,
+          persistPolicy,
+        });
+        const existingExcerpts = await listTemporaryCommunicationExcerptsForGmailHistoryPage(
+          tx,
+          input.organizationId,
+          {
+            communicationEventIds: [
+              ...new Set([
+                ...excerptIntents.map((intent) => intent.communicationEventId),
+                ...ineligibleExistingEventIds,
+              ]),
+            ],
+            excerptIds: excerptIntents.map((intent) => intent.excerptId),
+          },
+        );
+        const excerptsByEventId = new Map(
+          existingExcerpts.map((excerpt) => [excerpt.communicationEventId, excerpt]),
+        );
 
-      const persistPolicy = input.persistPolicy ?? INBOX_ONLY_GMAIL_PERSIST_POLICY;
-      const existingEvents = await listCommunicationEventsByProviderMessageIds(
-        tx,
-        input.organizationId,
-        input.messages.map((message) => message.providerMessageId),
-      );
-      const eventsByProviderMessageId = new Map(
-        existingEvents.map((event) => [event.providerMessageId, event]),
-      );
-
-      const ineligibleExistingEventIds = [
-        ...new Set(
-          input.messages.flatMap((message) => {
-            if (isGmailPersistEligible(message.labelIds, persistPolicy)) {
-              return [];
+        for (const message of input.messages) {
+          const persistEligible = isGmailPersistEligible(message.labelIds, persistPolicy);
+          const existing = eventsByProviderMessageId.get(message.providerMessageId) ?? null;
+          if (!persistEligible) {
+            // Do not create a durable event for an ineligible message. If Gmail truth says a
+            // previously-ingested message left Inbox, retain its durable identity, update its
+            // current labels/metadata, and promptly purge any TemporaryCommunicationExcerpt.
+            if (!existing) {
+              messagesSkipped += 1;
+              continue;
             }
-            const existing = eventsByProviderMessageId.get(message.providerMessageId);
-            return existing ? [existing.id] : [];
-          }),
-        ),
-      ];
-      const excerptIntents = buildGmailHistoryPageExcerptIntents({
-        messages: input.messages,
-        existingEventIdByProviderMessageId: new Map(
-          existingEvents.map((event) => [event.providerMessageId, event.id]),
-        ),
-        defaultExcerptPurgeAt: input.defaultExcerptPurgeAt,
-        persistPolicy,
-      });
-      const existingExcerpts = await listTemporaryCommunicationExcerptsForGmailHistoryPage(
-        tx,
-        input.organizationId,
-        {
-          communicationEventIds: [
-            ...new Set([
-              ...excerptIntents.map((intent) => intent.communicationEventId),
-              ...ineligibleExistingEventIds,
-            ]),
-          ],
-          excerptIds: excerptIntents.map((intent) => intent.excerptId),
-        },
-      );
-      const excerptsByEventId = new Map(
-        existingExcerpts.map((excerpt) => [excerpt.communicationEventId, excerpt]),
-      );
 
-      for (const message of input.messages) {
-        const persistEligible = isGmailPersistEligible(message.labelIds, persistPolicy);
-        const existing = eventsByProviderMessageId.get(message.providerMessageId) ?? null;
-        if (!persistEligible) {
-          // Do not create a durable event for an ineligible message. If Gmail truth says a
-          // previously-ingested message left Inbox, retain its durable identity, update its
-          // current labels/metadata, and promptly purge any TemporaryCommunicationExcerpt.
-          if (!existing) {
-            messagesSkipped += 1;
+            const { event, created } = await upsertCommunicationEvent(tx, {
+              organizationId: input.organizationId,
+              accountId: input.accountId,
+              ingestRunId: input.ingestRunId,
+              message: { ...message, eventId: existing.id },
+              existingEvent: existing,
+              persistPolicy,
+              syncedAt: input.syncedAt,
+            });
+            if (created) {
+              eventsCreated += 1;
+            } else {
+              eventsUpdated += 1;
+            }
+            events.push(event);
+            eventsByProviderMessageId.set(event.providerMessageId, event);
+
+            const excerpt = excerptsByEventId.get(event.id);
+            if (excerpt && excerpt.purgedAt == null) {
+              const purged = await purgeTemporaryCommunicationExcerpt(
+                tx,
+                input.organizationId,
+                event.id,
+                input.syncedAt,
+              );
+              excerptsByEventId.set(event.id, purged);
+            }
             continue;
           }
 
@@ -149,7 +193,7 @@ export async function persistGmailHistoryPageTransaction(input: {
             organizationId: input.organizationId,
             accountId: input.accountId,
             ingestRunId: input.ingestRunId,
-            message: { ...message, eventId: existing.id },
+            message,
             existingEvent: existing,
             persistPolicy,
             syncedAt: input.syncedAt,
@@ -161,136 +205,59 @@ export async function persistGmailHistoryPageTransaction(input: {
           }
           events.push(event);
           eventsByProviderMessageId.set(event.providerMessageId, event);
-
-          const excerpt = excerptsByEventId.get(event.id);
-          if (excerpt && excerpt.purgedAt == null) {
-            const purged = await purgeTemporaryCommunicationExcerpt(
-              tx,
-              input.organizationId,
-              event.id,
-              input.syncedAt,
-            );
-            excerptsByEventId.set(event.id, purged);
-          }
-          continue;
         }
 
-        const { event, created } = await upsertCommunicationEvent(tx, {
-          organizationId: input.organizationId,
-          accountId: input.accountId,
-          ingestRunId: input.ingestRunId,
-          message,
-          existingEvent: existing,
-          persistPolicy,
-          syncedAt: input.syncedAt,
-        });
-        if (created) {
-          eventsCreated += 1;
-        } else {
-          eventsUpdated += 1;
-        }
-        events.push(event);
-        eventsByProviderMessageId.set(event.providerMessageId, event);
-      }
-
-      await persistGmailHistoryPageTemporaryExcerpts(
-        tx,
-        input.organizationId,
-        excerptIntents,
-        existingExcerpts,
-      );
-
-      if (input.recordEmailAttention) {
-        const contacts = (await listActiveRecipients(tx, input.organizationId)).flatMap(
-          (recipient) => {
-            const emailNormalized = normalizeEmailIntelligenceSender(recipient.email);
-            return emailNormalized
-              ? [{ emailNormalized, relationshipLabel: recipient.relationshipLabel ?? null }]
-              : [];
-          },
+        await persistGmailHistoryPageTemporaryExcerpts(
+          tx,
+          input.organizationId,
+          excerptIntents,
+          existingExcerpts,
         );
-        const excludedSenders = await listGmailExcludedSenderAddresses(tx, input.organizationId);
-        const recognizedEventIds = new Set<string>();
-        let recognitionIndex = 0;
-        for (const event of events) {
-          if (!isGmailPersistEligible(event.labelIds, persistPolicy)) {
-            continue;
-          }
-          if (recognizedEventIds.has(event.id)) {
-            continue;
-          }
-          recognizedEventIds.add(event.id);
-          const recognition = recognizeProfessionalEmail({
-            fromAddress: event.fromAddress,
-            subject: event.subject,
-            snippet: event.snippet,
-            labelIds: event.labelIds,
-            contacts,
-            excludedSenders,
-          });
-          const priorAttention = await getEmailAttentionByEventId(
-            tx,
-            input.organizationId,
-            event.id,
-          );
-          const attention = await upsertEmailAttentionRecognition(tx, {
+
+        if (input.recordEmailAttention) {
+          await persistGmailHistoryPageEmailAttention(tx, {
             organizationId: input.organizationId,
-            communicationEventId: event.id,
-            communicationAccountId: event.accountId,
-            providerThreadId: event.providerThreadId,
-            category: recognition.category,
-            attentionLevel: recognition.attentionLevel,
-            recognizedAt: input.syncedAt,
-          });
-          recognitionIndex += 1;
-          if (priorAttention) {
-            continue;
-          }
-          await createAuditEvent(tx, {
-            id: `aei_${input.ingestRunId}_${recognitionIndex}`.slice(0, 64),
-            organizationId: input.organizationId,
-            actorKind: 'system',
-            systemId: 'email_intelligence',
-            communicationAccountId: input.accountId,
-            communicationEventId: event.id,
-            gmailSyncRunId: input.ingestRunId,
-            action: 'email_intelligence.attention_recognized',
-            outcome: 'succeeded',
-            note: buildEmailAttentionAuditNote({
-              decision: 'recognized',
-              communicationEventId: event.id,
-              providerThreadId: event.providerThreadId,
-              category: attention.category,
-              attentionLevel: attention.attentionLevel,
-              state: attention.state,
-              reasonCodes: recognition.reasonCodes,
-            }),
-            recordedAt: input.syncedAt,
+            accountId: input.accountId,
+            ingestRunId: input.ingestRunId,
+            syncedAt: input.syncedAt,
+            persistPolicy,
+            events,
           });
         }
-      }
 
-      const updated = await tx.communicationAccount.update({
-        where: { id: input.accountId },
-        data: {
-          historyId: input.historyIdAfter,
-          historyState: 'valid',
-          lastSyncAt: fromIso(input.syncedAt)!,
-          lastSuccessAt: fromIso(input.syncedAt)!,
-          lastErrorCode: null,
-          lastErrorAt: null,
-          status: account.status === 'resync_required' ? 'connected' : account.status,
-        },
-      });
+        const updated = await tx.communicationAccount.update({
+          where: { id: input.accountId },
+          data: input.holdCursor
+            ? {
+                historyId: input.historyIdBefore,
+                historyState: 'resync_required',
+                lastSyncAt: fromIso(input.syncedAt)!,
+                status: account.status === 'needs_reauth' ? account.status : 'resync_required',
+              }
+            : {
+                historyId: input.historyIdAfter,
+                historyState: 'valid',
+                lastSyncAt: fromIso(input.syncedAt)!,
+                lastSuccessAt: fromIso(input.syncedAt)!,
+                lastErrorCode: null,
+                lastErrorAt: null,
+                status: account.status === 'resync_required' ? 'connected' : account.status,
+              },
+        });
 
-      return {
-        account: mapCommunicationAccount(updated),
-        eventsCreated,
-        eventsUpdated,
-        messagesSkipped,
-        events,
-      };
-    });
+        return {
+          account: mapCommunicationAccount(updated),
+          eventsCreated,
+          eventsUpdated,
+          messagesSkipped,
+          events,
+        };
+      },
+      {
+        timeout: GMAIL_HISTORY_PAGE_TRANSACTION_TIMEOUT_MS,
+        maxWait: GMAIL_HISTORY_PAGE_TRANSACTION_MAX_WAIT_MS,
+      },
+    );
   } catch (error) {
     attachPrismaTransactionDurationMs(error, performance.now() - transactionStartedAt);
     throw error;
@@ -474,7 +441,14 @@ export async function persistGmailChannelUnavailableTransaction(input: {
 }): Promise<PersistGmailChannelUnavailableResult> {
   return input.db.$transaction(async (tx) => {
     const changed = await tx.communicationAccount.updateMany({
-      where: { id: input.accountId, organizationId: input.organizationId, status: 'connected' },
+      where: {
+        id: input.accountId,
+        organizationId: input.organizationId,
+        status:
+          input.transition === 'needs_reauth'
+            ? { in: ['connected', 'resync_required'] }
+            : 'connected',
+      },
       data: {
         status: input.transition,
         ...(input.transition === 'resync_required' ? { historyState: 'resync_required' } : {}),

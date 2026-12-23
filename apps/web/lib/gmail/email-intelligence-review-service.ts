@@ -20,6 +20,7 @@ import {
 } from '@aicaa/domain';
 import type { DbClient } from '@aicaa/db';
 import { loadDbRuntime } from '@/lib/db/runtime-db';
+import { enforceExcerptRetention } from '@/lib/retention/excerpt-purge';
 import { GmailRequestError } from './errors';
 import { resolveGmailPersistPolicy } from './email-intelligence-config';
 import {
@@ -131,6 +132,7 @@ export async function listOwnerEmailIntelligenceReview(
   query: { cursor?: string | null; limit?: number },
 ): Promise<{ items: EmailIntelligenceReviewItemDto[]; nextCursor: string | null }> {
   const runtime = await loadDbRuntime();
+  await enforceExcerptRetention(ctx.db, ctx.now);
   const limit = Math.min(Math.max(query.limit ?? 25, 1), 100);
   const offset = decodeOffsetCursor(query.cursor);
   const excludedAddresses = await runtime.listGmailExcludedSenderAddresses(
@@ -151,6 +153,47 @@ export async function listOwnerEmailIntelligenceReview(
     ctx.owner.organizationId,
   );
 
+  const candidateEventIds = attentionRows
+    .filter((attention) => attention.state !== 'dismiss')
+    .map((attention) => attention.communicationEventId);
+  const candidateThreadIds = [
+    ...new Set(
+      attentionRows
+        .filter((attention) => attention.state !== 'dismiss')
+        .map((attention) => attention.providerThreadId),
+    ),
+  ];
+  const candidateEvents = await runtime.listCommunicationEventsByIds(
+    ctx.db,
+    ctx.owner.organizationId,
+    candidateEventIds,
+  );
+  const eventsById = new Map<string, CommunicationEvent>(
+    candidateEvents.map((event) => [event.id, event]),
+  );
+  const threadEvents = await runtime.listCommunicationEventsByProviderThreadIds(
+    ctx.db,
+    ctx.owner.organizationId,
+    candidateThreadIds,
+  );
+  const threadEventsByThread = new Map<string, CommunicationEvent[]>();
+  for (const threadEvent of threadEvents) {
+    const existing = threadEventsByThread.get(threadEvent.providerThreadId);
+    if (existing) {
+      existing.push(threadEvent);
+    } else {
+      threadEventsByThread.set(threadEvent.providerThreadId, [threadEvent]);
+    }
+  }
+  const threadAttentionRows = await runtime.listEmailAttentionByEventIds(
+    ctx.db,
+    ctx.owner.organizationId,
+    threadEvents.map((threadEvent) => threadEvent.id),
+  );
+  const attentionByEventId = new Map<string, EmailAttentionRecord>(
+    threadAttentionRows.map((attention) => [attention.communicationEventId, attention]),
+  );
+
   const surfaced: Array<{
     event: CommunicationEvent;
     attention: EmailAttentionRecord;
@@ -165,18 +208,9 @@ export async function listOwnerEmailIntelligenceReview(
     if (seenThreads.has(attention.providerThreadId)) {
       continue;
     }
-    let event: CommunicationEvent;
-    try {
-      event = await runtime.getCommunicationEventById(
-        ctx.db,
-        ctx.owner.organizationId,
-        attention.communicationEventId,
-      );
-    } catch (error) {
-      if (runtime.isPersistenceError(error) && error.code === 'NOT_FOUND') {
-        continue;
-      }
-      throw error;
+    const event = eventsById.get(attention.communicationEventId);
+    if (!event) {
+      continue;
     }
     if (!eventIsReviewEligible(event, excluded)) {
       continue;
@@ -184,28 +218,22 @@ export async function listOwnerEmailIntelligenceReview(
     if (!eventIsProfessionalReview(event, contacts, excludedAddresses)) {
       continue;
     }
-    const threadEvents = (
-      await runtime.listCommunicationEventsByProviderThreadId(
-        ctx.db,
-        ctx.owner.organizationId,
-        attention.providerThreadId,
-      )
+    const eligibleThreadEvents = (
+      threadEventsByThread.get(attention.providerThreadId) ?? []
     ).filter((threadEvent) => eventIsReviewEligible(threadEvent, excluded));
-    if (threadEvents.length === 0) {
+    if (eligibleThreadEvents.length === 0) {
       continue;
     }
-    const head = threadEvents[threadEvents.length - 1]!;
+    const head = eligibleThreadEvents[eligibleThreadEvents.length - 1]!;
     if (!eventIsProfessionalReview(head, contacts, excludedAddresses)) {
       seenThreads.add(attention.providerThreadId);
       continue;
     }
-    const headAttention =
-      (await runtime.getEmailAttentionByEventId(ctx.db, ctx.owner.organizationId, head.id)) ??
-      attention;
-    const updatedAt = threadEvents.reduce(
+    const headAttention = attentionByEventId.get(head.id) ?? attention;
+    const updatedAt = eligibleThreadEvents.reduce(
       (latest, threadEvent) =>
         Date.parse(threadEvent.receivedAt) > Date.parse(latest) ? threadEvent.receivedAt : latest,
-      threadEvents[0]!.receivedAt,
+      eligibleThreadEvents[0]!.receivedAt,
     );
     if (
       !shouldSurfaceEmailAttention({
@@ -224,7 +252,7 @@ export async function listOwnerEmailIntelligenceReview(
     surfaced.push({
       event: head,
       attention: headAttention,
-      threadMessageCount: threadEvents.length,
+      threadMessageCount: eligibleThreadEvents.length,
     });
   }
 
@@ -234,13 +262,11 @@ export async function listOwnerEmailIntelligenceReview(
   });
 
   const page = surfaced.slice(offset, offset + limit);
-  for (const item of page) {
-    await runtime.markEmailAttentionShown(ctx.db, {
-      organizationId: ctx.owner.organizationId,
-      communicationEventId: item.event.id,
-      shownAt: ctx.now,
-    });
-  }
+  await runtime.markEmailAttentionShownMany(ctx.db, {
+    organizationId: ctx.owner.organizationId,
+    communicationEventIds: page.map((item) => item.event.id),
+    shownAt: ctx.now,
+  });
 
   const nextOffset = offset + page.length;
   return {

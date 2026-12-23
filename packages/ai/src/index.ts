@@ -52,6 +52,12 @@ export {
   type SuggestionAiEnvConfig,
 } from './config.js';
 export {
+  ENABLE_EMAIL_INTELLIGENCE_DRAFT_AI_ENV,
+  readEmailIntelligenceDraftAiEnvConfig,
+  assertEmailIntelligenceDraftAiConfigured,
+  type EmailIntelligenceDraftAiEnvConfig,
+} from './email-intelligence-draft-config.js';
+export {
   readInterpretationAiEnvConfig,
   assertInterpretationAiConfigured,
   createInterpretationProvider,

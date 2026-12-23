@@ -11,6 +11,7 @@ import com.aicommunication.assistant.network.ownerApiMoshi
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,7 +53,7 @@ class GmailOwnerRepositoryTest {
     )
 
     @Test
-    fun listIntake_usesDefaultLimitAndMapsNarrowDisplayFields() = runTest {
+    fun listEmailIntelligenceReview_usesDefaultLimitAndMapsDisplayFields() = runTest {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -70,17 +71,18 @@ class GmailOwnerRepositoryTest {
                           "providerMessageId": "msg-should-be-ignored"
                         }
                       ],
-                      "nextCursor": "opaque-cursor"
+                      "nextCursor": "opaque-cursor",
+                      "sendingEnabled": true
                     }
                     """.trimIndent()
                 )
         )
 
-        val result = repository.listIntake() as OwnerApiResult.Success
+        val result = repository.listEmailIntelligenceReview() as OwnerApiResult.Success
         val sent = server.takeRequest()
 
         assertEquals("GET", sent.method)
-        assertEquals("/api/v1/gmail/intake?limit=25", sent.path)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", sent.path)
         assertEquals("Bearer access-token", sent.getHeader("Authorization"))
         val item = result.value.items.single()
         assertEquals("evt_intake_mine", item.id)
@@ -89,33 +91,97 @@ class GmailOwnerRepositoryTest {
         assertEquals("Can you look at this", item.snippet)
         assertEquals("2026-08-13T18:00:00.000Z", item.receivedAt)
         assertEquals("opaque-cursor", result.value.nextCursor)
+        assertEquals(true, result.value.sendingEnabled)
     }
 
     @Test
-    fun listIntake_sendsCursorOnSubsequentPages() = runTest {
+    fun listEmailIntelligenceReview_sendsCursorOnSubsequentPages() = runTest {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody("""{"items":[],"nextCursor":null}""")
         )
 
-        repository.listIntake(cursor = "page-2")
+        repository.listEmailIntelligenceReview(cursor = "page-2")
 
-        assertEquals("/api/v1/gmail/intake?limit=25&cursor=page-2", server.takeRequest().path)
+        assertEquals(
+            "/api/v1/gmail/intelligence/review?limit=25&cursor=page-2",
+            server.takeRequest().path
+        )
+        assertEquals(1, server.requestCount)
     }
 
     @Test
-    fun listIntake_emptyPageIsSuccess() = runTest {
+    fun listEmailIntelligenceReview_emptyPageIsSuccess() = runTest {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody("""{"items":[],"nextCursor":null}""")
         )
 
-        val result = repository.listIntake() as OwnerApiResult.Success
+        val result = repository.listEmailIntelligenceReview() as OwnerApiResult.Success
 
         assertTrue(result.value.items.isEmpty())
         assertNull(result.value.nextCursor)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun listEmailIntelligenceReview_unauthorizedDoesNotCallLegacyIntake() = runTest {
+        enqueueError(401, "UNAUTHORIZED")
+
+        val result = repository.listEmailIntelligenceReview()
+
+        assertEquals(OwnerApiResult.Unauthorized, result)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun listEmailIntelligenceReview_serverErrorSurfacesWithoutLegacyIntake() = runTest {
+        enqueueError(500, "INTERNAL_ERROR")
+
+        val result = repository.listEmailIntelligenceReview() as OwnerApiResult.HttpError
+
+        assertEquals(500, result.httpStatus)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun listEmailIntelligenceReview_clientErrorSurfacesWithoutLegacyIntake() = runTest {
+        enqueueError(404, "NOT_FOUND")
+
+        val result = repository.listEmailIntelligenceReview() as OwnerApiResult.HttpError
+
+        assertEquals(404, result.httpStatus)
+        assertEquals("nope", result.message)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun listEmailIntelligenceReview_parseFailureSurfacesWithoutLegacyIntake() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{"))
+
+        val result = repository.listEmailIntelligenceReview()
+
+        assertTrue(result !is OwnerApiResult.Success)
+        assertTrue(result !is OwnerApiResult.Unauthorized)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun listEmailIntelligenceReview_timeoutOrConnectivitySurfacesWithoutLegacyIntake() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+
+        val result = repository.listEmailIntelligenceReview()
+
+        assertEquals(OwnerApiResult.Connectivity, result)
+        assertEquals("/api/v1/gmail/intelligence/review?limit=25", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
     }
 
     @Test

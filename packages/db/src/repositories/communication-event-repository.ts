@@ -81,6 +81,45 @@ export async function listCommunicationEventsByProviderThreadId(
   return rows.map(mapCommunicationEvent);
 }
 
+export async function listCommunicationEventsByIds(
+  db: Client,
+  organizationId: string,
+  eventIds: string[],
+): Promise<CommunicationEvent[]> {
+  const uniqueIds = [...new Set(eventIds)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      id: { in: uniqueIds },
+    },
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
+export async function listCommunicationEventsByProviderThreadIds(
+  db: Client,
+  organizationId: string,
+  providerThreadIds: string[],
+): Promise<CommunicationEvent[]> {
+  const uniqueIds = [...new Set(providerThreadIds)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+  const rows = await db.communicationEvent.findMany({
+    where: {
+      organizationId,
+      sourceType: 'gmail',
+      providerThreadId: { in: uniqueIds },
+      status: 'active',
+    },
+    orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map(mapCommunicationEvent);
+}
+
 export async function listCommunicationEventsByProviderMessageIds(
   db: Client,
   organizationId: string,
@@ -395,6 +434,51 @@ export async function upsertTemporaryCommunicationExcerpt(
   }
 
   return mapTemporaryCommunicationExcerpt(row);
+}
+
+export const EXCERPT_PURGE_BATCH_LIMIT = 200;
+
+/**
+ * Bounded A13 excerpt purge. Selects rows whose concrete `purgeAt` has passed and
+ * whose content is not already purged, then clears content irreversibly (D024, D082).
+ */
+export async function purgeExpiredTemporaryCommunicationExcerpts(
+  db: Client,
+  input: { now: string; limit?: number },
+): Promise<{ purged: number }> {
+  const now = fromIso(input.now);
+  if (!now) {
+    throw persistenceValidation('Excerpt purge requires a valid timestamp.');
+  }
+  const limit = Math.min(
+    EXCERPT_PURGE_BATCH_LIMIT,
+    Math.max(1, Math.trunc(input.limit ?? EXCERPT_PURGE_BATCH_LIMIT)),
+  );
+  const due = await db.temporaryCommunicationExcerpt.findMany({
+    where: {
+      purgedAt: null,
+      purgeAt: { lte: now },
+    },
+    select: { id: true },
+    orderBy: { purgeAt: 'asc' },
+    take: limit,
+  });
+  if (due.length === 0) {
+    return { purged: 0 };
+  }
+  const result = await db.temporaryCommunicationExcerpt.updateMany({
+    where: {
+      id: { in: due.map((row) => row.id) },
+      purgedAt: null,
+      purgeAt: { lte: now },
+    },
+    data: {
+      content: '',
+      byteLength: 0,
+      purgedAt: now,
+    },
+  });
+  return { purged: result.count };
 }
 
 export async function purgeTemporaryCommunicationExcerpt(
