@@ -10,8 +10,9 @@ import java.util.UUID
 /**
  * Gmail Owner APIs via the shared A9.1 networking stack.
  *
- * Connection status remains the A9.3 handoff gate. Intake list and Review with Rocket are S7
- * (D179): they create no Task, assignment, capability, or email side effect.
+ * Connection status remains the A9.3 handoff gate. Email Intelligence review is the Gmail
+ * list surface. Review with Rocket is S7 (D179): it creates no Task, assignment, capability,
+ * or email side effect.
  */
 class GmailOwnerRepository(
     executor: OwnerApiExecutor
@@ -34,22 +35,6 @@ class GmailOwnerRepository(
 
     suspend fun getConnection(): OwnerApiResult<GmailConnectionWire> =
         get("/api/v1/gmail/connection", GmailConnectionWire::class.java)
-
-    suspend fun listIntake(
-        cursor: String? = null,
-        limit: Int = DEFAULT_INTAKE_LIMIT
-    ): OwnerApiResult<GmailIntakePageWire> {
-        val path =
-            buildString {
-                append("/api/v1/gmail/intake?limit=")
-                append(limit)
-                if (!cursor.isNullOrBlank()) {
-                    append("&cursor=")
-                    append(cursor)
-                }
-            }
-        return get(path, GmailIntakePageWire::class.java)
-    }
 
     suspend fun createReview(
         idempotencyKey: String,

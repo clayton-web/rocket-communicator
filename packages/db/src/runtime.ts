@@ -152,6 +152,8 @@ export {
   getCommunicationEventById,
   getTemporaryCommunicationExcerptByEventId,
   listCommunicationEventsByProviderThreadId,
+  listCommunicationEventsByProviderThreadIds,
+  listCommunicationEventsByIds,
   listCommunicationEventsByProviderMessageIds,
   listTemporaryCommunicationExcerptsByEventIds,
   purgeExpiredTemporaryCommunicationExcerpts,
@@ -175,9 +177,11 @@ export {
   getEmailAttentionByEventId,
   listEmailAttentionByOrganization,
   listEmailAttentionByThreadId,
+  listEmailAttentionByEventIds,
   upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,
+  markEmailAttentionShownMany,
   correctEmailAttentionClassification,
 } from './repositories/email-attention-repository.js';
 export {

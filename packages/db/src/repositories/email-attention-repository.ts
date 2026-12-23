@@ -313,6 +313,54 @@ export async function markEmailAttentionShown(
   return mapEmailAttention(row);
 }
 
+/**
+ * Bulk shown-marker update for a review page. Preserves an existing firstShownAt and always
+ * refreshes lastShownAt, matching markEmailAttentionShown.
+ */
+export async function markEmailAttentionShownMany(
+  db: Client,
+  input: {
+    organizationId: string;
+    communicationEventIds: string[];
+    shownAt: string;
+  },
+): Promise<void> {
+  const uniqueIds = [...new Set(input.communicationEventIds)];
+  if (uniqueIds.length === 0) {
+    return;
+  }
+  const shownAt = fromIso(input.shownAt);
+  if (!shownAt) {
+    throw persistenceValidation('EmailAttention shownAt is invalid.');
+  }
+  // Refresh already-shown rows first. The reverse order would match those rows again after
+  // firstShownAt is set, double-counting the page and failing the existence check.
+  const alreadyShown = await db.emailAttention.updateMany({
+    where: {
+      organizationId: input.organizationId,
+      communicationEventId: { in: uniqueIds },
+      firstShownAt: { not: null },
+    },
+    data: {
+      lastShownAt: shownAt,
+    },
+  });
+  const firstShown = await db.emailAttention.updateMany({
+    where: {
+      organizationId: input.organizationId,
+      communicationEventId: { in: uniqueIds },
+      firstShownAt: null,
+    },
+    data: {
+      firstShownAt: shownAt,
+      lastShownAt: shownAt,
+    },
+  });
+  if (firstShown.count + alreadyShown.count !== uniqueIds.length) {
+    throw persistenceValidation('EmailAttention record not found to mark shown.');
+  }
+}
+
 /** Owner category/level correction. Does not change Keep/Later/Dismiss state. */
 export async function correctEmailAttentionClassification(
   db: Client,
