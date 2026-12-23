@@ -18,6 +18,7 @@ class AndroidLocalTtsSpeaker(
     private var ready = false
     private var localVoice: Voice? = null
     private var done: (() -> Unit)? = null
+    private var started: (() -> Unit)? = null
     var onReady: (() -> Unit)? = null
     override var speaking: Boolean = false
         private set
@@ -33,7 +34,7 @@ class AndroidLocalTtsSpeaker(
 
     fun localVoiceAvailable(): Boolean = ready && localVoice != null
 
-    override fun speak(utteranceId: String, text: String, onDone: () -> Unit) {
+    override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onStart: () -> Unit) {
         val voice = localVoice
         if (!ready || voice == null || voice.isNetworkConnectionRequired) {
             onDone()
@@ -41,12 +42,14 @@ class AndroidLocalTtsSpeaker(
         }
         tts.voice = voice
         done = onDone
+        started = onStart
         speaking = true
         tts.setOnUtteranceProgressListener(progress)
         val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (result != TextToSpeech.SUCCESS) {
             speaking = false
             done = null
+            started = null
             onDone()
         }
     }
@@ -56,6 +59,7 @@ class AndroidLocalTtsSpeaker(
         tts.stop()
         val callback = done
         done = null
+        started = null
         callback?.invoke()
     }
 
@@ -69,6 +73,9 @@ class AndroidLocalTtsSpeaker(
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
             speaking = true
+            val callback = started
+            started = null
+            callback?.invoke()
         }
 
         override fun onDone(utteranceId: String?) {

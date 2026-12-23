@@ -45,7 +45,9 @@ class VoiceContainmentTest {
         ).readText()
         assertTrue(source.contains("createOnDeviceSpeechRecognizer"))
         assertTrue(source.contains("isOnDeviceRecognitionAvailable"))
+        assertTrue(source.contains("onRmsChanged"))
         assertFalse(source.contains("createSpeechRecognizer("))
+        assertFalse(source.contains("AudioRecord"))
     }
 
     @Test
