@@ -252,6 +252,7 @@
     <string name="messages_intake_back">Back</string>
     <string name="messages_intake_debug_title">Notification diagnostics (dev)</string>
     <string name="messages_intake_debug_body">Delivery, structure, candidate counts, and reason codes only. Message text, phone numbers, sender names, notification keys, and tags are not shown.</string>
+    <string name="messages_intake_debug_copy">Copy diagnostics</string>
     <string name="messages_review_action">Review with Rocket</string>
     <string name="messages_reviewing">Reviewing…</string>
     <string name="messages_review_result_body">Proposals only. Rocket created no Task from this message.</string>

@@ -85,6 +85,7 @@ class MessagesNotificationShapeProbeTest {
         assertFalse(shape.debugLine().contains(SYNTH_SENDER))
         assertFalse(shape.toString().contains(SYNTH_SENDER))
         assertTrue(shape.debugLine().contains("keyTagEqualsSenderDisplayValue=true"))
+        assertTrue(shape.debugLine().indexOf("title=") < shape.debugLine().indexOf("keys="))
     }
 
     @Test

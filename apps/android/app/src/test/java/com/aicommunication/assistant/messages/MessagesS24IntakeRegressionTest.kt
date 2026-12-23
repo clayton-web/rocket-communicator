@@ -146,7 +146,7 @@ class MessagesS24IntakeRegressionTest {
                 observedAt = "2026-12-22T12:00:00Z",
                 senderLabel = "Pat Tenant",
                 senderPhone = "555-555-0100",
-                createdAt = "2026-12-22T12:00:00Z"
+                createdAt = java.time.Instant.now().toString()
             )
         )
         enqueueRecipientPage()

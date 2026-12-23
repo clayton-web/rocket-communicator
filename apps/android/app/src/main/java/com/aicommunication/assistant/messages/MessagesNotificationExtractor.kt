@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.Person
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 
@@ -84,7 +85,17 @@ object MessagesNotificationExtractor {
                 !mime.isNullOrBlank() && !mime.startsWith("text/")
             },
             extraKeys = extraKeys,
-            messages = extractedMessages
+            messages = extractedMessages,
+            rawMessagesExtraCount = parcelableArrayCount(extras, Notification.EXTRA_MESSAGES),
+            historicMessagesExtraCount =
+            parcelableArrayCount(extras, Notification.EXTRA_HISTORIC_MESSAGES),
+            peopleWithNameCount = people.orEmpty().count { person -> personHasName(person) },
+            peopleWithUriOrKeyCount =
+            people.orEmpty().count { person -> personHasUriOrKey(person) },
+            messageSenderNameCount =
+            messages.count { message -> compatPersonHasName(message.person) },
+            messageSenderUriOrKeyCount =
+            messages.count { message -> compatPersonHasUriOrKey(message.person) }
         )
     }
 
@@ -103,4 +114,28 @@ object MessagesNotificationExtractor {
             extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST)
         }
     }
+
+    private fun parcelableArrayCount(extras: Bundle, key: String): Int {
+        if (!extras.containsKey(key)) return 0
+        val values =
+            if (Build.VERSION.SDK_INT >= 33) {
+                extras.getParcelableArray(key, Parcelable::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelableArray(key)
+            }
+        return values?.size ?: 0
+    }
+
+    private fun personHasName(person: Person?): Boolean =
+        !person?.name?.toString()?.trim().isNullOrBlank()
+
+    private fun personHasUriOrKey(person: Person?): Boolean =
+        !person?.uri.isNullOrBlank() || !person?.key.isNullOrBlank()
+
+    private fun compatPersonHasName(person: androidx.core.app.Person?): Boolean =
+        !person?.name?.toString()?.trim().isNullOrBlank()
+
+    private fun compatPersonHasUriOrKey(person: androidx.core.app.Person?): Boolean =
+        !person?.uri.isNullOrBlank() || !person?.key.isNullOrBlank()
 }

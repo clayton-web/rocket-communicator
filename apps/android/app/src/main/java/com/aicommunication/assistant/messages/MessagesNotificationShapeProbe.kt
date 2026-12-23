@@ -34,7 +34,13 @@ data class MessagesNotificationShape(
     val keyTagLengthBucket: MessagesNotificationKeyTagLengthBucket,
     val keyTagEqualsSenderDisplayValue: Boolean,
     val keyTagEqualsTitleOrConversationTitle: Boolean,
-    val keyTagEqualsPlainTextBody: Boolean
+    val keyTagEqualsPlainTextBody: Boolean,
+    val rawMessagesExtraCount: Int,
+    val historicMessagesExtraCount: Int,
+    val peopleWithNameCount: Int,
+    val peopleWithUriOrKeyCount: Int,
+    val messageSenderNameCount: Int,
+    val messageSenderUriOrKeyCount: Int
 ) {
     fun debugLine(): String {
         val group =
@@ -49,8 +55,19 @@ data class MessagesNotificationShape(
                 false -> "false"
                 null -> "absent"
             }
-        return "keys=${extraKeys.joinToString(",")} " +
+        return "hasConversationTitle=$hasConversationTitle " +
             "title=$hasTitle text=$hasText bigText=$hasBigText " +
+            "peopleCount=$peopleCount " +
+            "isGroupConversation=$group isGroupSummary=$isGroupSummary " +
+            "messagingStylePresent=$messagingStylePresent " +
+            "messagingStyleIsGroup=$styleGroup " +
+            "messagingStyleMessageCount=$messagingStyleMessageCount " +
+            "rawMessagesExtraCount=$rawMessagesExtraCount " +
+            "historicMessagesExtraCount=$historicMessagesExtraCount " +
+            "peopleWithNameCount=$peopleWithNameCount " +
+            "peopleWithUriOrKeyCount=$peopleWithUriOrKeyCount " +
+            "messageSenderNameCount=$messageSenderNameCount " +
+            "messageSenderUriOrKeyCount=$messageSenderUriOrKeyCount " +
             "people=$hasPeople/$peopleCount " +
             "groupExtra=$group groupSummary=$isGroupSummary " +
             "messaging=$messagingStylePresent messagingGroup=$styleGroup " +
@@ -67,7 +84,8 @@ data class MessagesNotificationShape(
             "keyTagLengthBucket=${keyTagLengthBucket.debugLabel} " +
             "keyTagEqualsSenderDisplayValue=$keyTagEqualsSenderDisplayValue " +
             "keyTagEqualsTitleOrConversationTitle=$keyTagEqualsTitleOrConversationTitle " +
-            "keyTagEqualsPlainTextBody=$keyTagEqualsPlainTextBody"
+            "keyTagEqualsPlainTextBody=$keyTagEqualsPlainTextBody " +
+            "keys=${extraKeys.joinToString(",")}"
     }
 
     companion object {
@@ -102,7 +120,13 @@ data class MessagesNotificationShape(
                 keyTagEqualsSenderDisplayValue = key.keyTagEqualsSenderDisplayValue,
                 keyTagEqualsTitleOrConversationTitle =
                 key.keyTagEqualsTitleOrConversationTitle,
-                keyTagEqualsPlainTextBody = key.keyTagEqualsPlainTextBody
+                keyTagEqualsPlainTextBody = key.keyTagEqualsPlainTextBody,
+                rawMessagesExtraCount = observation.rawMessagesExtraCount,
+                historicMessagesExtraCount = observation.historicMessagesExtraCount,
+                peopleWithNameCount = observation.peopleWithNameCount,
+                peopleWithUriOrKeyCount = observation.peopleWithUriOrKeyCount,
+                messageSenderNameCount = observation.messageSenderNameCount,
+                messageSenderUriOrKeyCount = observation.messageSenderUriOrKeyCount
             )
         }
     }

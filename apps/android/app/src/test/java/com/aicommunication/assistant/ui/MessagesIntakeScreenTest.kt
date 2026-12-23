@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.aicommunication.assistant.messages.MessagesFilteredItem
 import com.aicommunication.assistant.messages.MessagesIneligibilityReason
 import com.aicommunication.assistant.messages.MessagesIntakeUiState
@@ -282,6 +283,7 @@ class MessagesIntakeScreenTest {
                 )
             }
         }
+        composeRule.onNodeWithTag("messages_intake_debug_shapes").performScrollTo()
         composeRule.onNodeWithTag("messages_intake_debug_shapes").assertIsDisplayed()
         composeRule.onNodeWithTag("messages_intake_debug_shape_0").assertIsDisplayed()
         composeRule.onNodeWithText(key, substring = true).assertDoesNotExist()
@@ -320,7 +322,10 @@ class MessagesIntakeScreenTest {
                 )
             }
         }
+        composeRule.onNodeWithTag("messages_intake_debug_shapes").performScrollTo()
         composeRule.onNodeWithTag("messages_intake_debug_shapes").assertIsDisplayed()
+        composeRule.onNodeWithTag("messages_intake_debug_copy").assertIsDisplayed()
+        composeRule.onNodeWithTag("messages_intake_debug_scroll").assertIsDisplayed()
         composeRule.onNodeWithText("top=GROUP_OR_AMBIGUOUS", substring = true)
             .assertIsDisplayed()
         composeRule.onNodeWithText("SECRET-BODY", substring = true).assertDoesNotExist()
