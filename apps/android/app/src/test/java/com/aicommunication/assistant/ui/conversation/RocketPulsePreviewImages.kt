@@ -97,7 +97,7 @@ class RocketPulsePreviewImages {
                                 state = current.first,
                                 intensity = current.second,
                                 contentDescription = current.first.name,
-                                size = 160.dp
+                                size = 180.dp
                             )
                             Text(
                                 text = current.first.name,

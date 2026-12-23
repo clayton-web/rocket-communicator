@@ -1,5 +1,6 @@
 package com.aicommunication.assistant.core.voice
 
+import com.aicommunication.assistant.ui.conversation.RocketPulseMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -133,6 +134,42 @@ class RocketPulseAndLatencyTest {
         assertTrue(summary.contains("retrieveMs=60"))
         assertTrue(summary.contains("ttsInitMs=160"))
         assertTrue(summary.contains("playbackMs=740"))
+    }
+
+    @Test
+    fun pulseAnimationStopsWhenInactiveHiddenOrReducedMotion() {
+        assertFalse(
+            RocketPulseMotion.shouldAnimate(
+                state = RocketPulseState.Standby,
+                reduceMotion = false,
+                visible = true,
+                allowAnimate = true
+            )
+        )
+        assertFalse(
+            RocketPulseMotion.shouldAnimate(
+                state = RocketPulseState.Listening,
+                reduceMotion = true,
+                visible = true,
+                allowAnimate = true
+            )
+        )
+        assertFalse(
+            RocketPulseMotion.shouldAnimate(
+                state = RocketPulseState.Listening,
+                reduceMotion = false,
+                visible = false,
+                allowAnimate = true
+            )
+        )
+        assertTrue(
+            RocketPulseMotion.shouldAnimate(
+                state = RocketPulseState.Listening,
+                reduceMotion = false,
+                visible = true,
+                allowAnimate = true
+            )
+        )
     }
 
     @Test
