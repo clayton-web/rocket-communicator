@@ -126,6 +126,13 @@ jobs:
       - name: Rocket Core build
         run: pnpm --filter @aicaa/rocket-core build
 
+      - name: Photo enhance lint, test, build
+        run: |
+          pnpm --filter @aicaa/photo-enhance lint
+          pnpm --filter @aicaa/photo-enhance typecheck
+          pnpm --filter @aicaa/photo-enhance test
+          pnpm --filter @aicaa/photo-enhance build
+
       - name: Execution host worker
         run: |
           pnpm --filter @aicaa/db generate
@@ -327,6 +334,9 @@ jobs:
 
       - name: Build AI package for web suggestion-process imports
         run: pnpm build:ai
+
+      - name: Build photo enhance package for the flagged Core path
+        run: pnpm --filter @aicaa/photo-enhance build
 
       - name: Build db package for Prisma serverless artifacts
         run: pnpm build:db
@@ -694,6 +704,7 @@ jobs:
         run: |
           pnpm build:domain
           pnpm build:ai
+          pnpm --filter @aicaa/photo-enhance build
           pnpm --filter @aicaa/rocket-core build
           pnpm build:db
 

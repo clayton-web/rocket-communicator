@@ -26,6 +26,9 @@ importers:
       '@aicaa/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@aicaa/photo-enhance':
+        specifier: workspace:*
+        version: link:../../packages/photo-enhance
       '@aicaa/rocket-core':
         specifier: workspace:*
         version: link:../../packages/rocket-core
@@ -270,6 +273,31 @@ importers:
       '@aicaa/s2-action':
         specifier: workspace:*
         version: link:../s2-action
+    devDependencies:
+      '@aicaa/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@aicaa/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.20.1
+      eslint:
+        specifier: ^9.22.0
+        version: 9.39.5(jiti@2.7.0)
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.9
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@26.1.0)(yaml@2.9.0)
+
+  packages/photo-enhance:
+    dependencies:
+      sharp:
+        specifier: 0.34.5
+        version: 0.34.5
     devDependencies:
       '@aicaa/eslint-config':
         specifier: workspace:*
@@ -4617,8 +4645,7 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@img/colour@1.1.0':
-    optional: true
+  '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.34.5':
     optionalDependencies:
@@ -6058,8 +6085,7 @@ snapshots:
 
   destr@2.0.5: {}
 
-  detect-libc@2.1.2:
-    optional: true
+  detect-libc@2.1.2: {}
 
   diff-sequences@29.6.3: {}
 
@@ -7917,7 +7943,6 @@ snapshots:
       '@img/sharp-win32-arm64': 0.34.5
       '@img/sharp-win32-ia32': 0.34.5
       '@img/sharp-win32-x64': 0.34.5
-    optional: true
 
   shebang-command@2.0.0:
     dependencies:

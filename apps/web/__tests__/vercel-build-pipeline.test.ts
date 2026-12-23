@@ -24,7 +24,7 @@ describe('Vercel / Production web build pipeline', () => {
     ) as { scripts: Record<string, string>; dependencies: Record<string, string> };
     expect(webPkg.dependencies['@aicaa/ai']).toBe('workspace:*');
     expect(webPkg.scripts.build).toBe(
-      'pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/ai build && next build',
+      'pnpm --filter @aicaa/rocket-core build && pnpm --filter @aicaa/ai build && pnpm --filter @aicaa/photo-enhance build && next build',
     );
   });
 

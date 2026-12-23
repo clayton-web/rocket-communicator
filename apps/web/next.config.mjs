@@ -81,7 +81,11 @@ const nextConfig = {
   },
   transpilePackages: ['@aicaa/domain', '@aicaa/ai'],
   // @aicaa/db and google-auth-library are Node-only; keep them out of client/edge bundles.
-  serverExternalPackages: ['@aicaa/db', 'google-auth-library'].concat('playwright-core'),
+  serverExternalPackages: ['@aicaa/db', 'google-auth-library'].concat(
+    'playwright-core',
+    'sharp',
+    '@aicaa/photo-enhance',
+  ),
   outputFileTracingRoot: monorepoRoot,
   outputFileTracingIncludes: {
     '/api/v1/core': coreIndexRouteTraceFiles,
