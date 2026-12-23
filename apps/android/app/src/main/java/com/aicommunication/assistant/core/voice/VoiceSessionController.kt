@@ -35,6 +35,7 @@ class VoiceSessionController(
     private var pendingVoiceRequestId: String? = null
     private var listenStartedAt = 0L
     private var released = false
+    private var committedSubmitted = false
 
     fun snapshot(): VoiceUiState = state
 
@@ -99,6 +100,7 @@ class VoiceSessionController(
     }
 
     fun cancelListening() {
+        if (committedSubmitted) return
         if (state.phase != VoicePhase.Listening &&
             state.phase != VoicePhase.Processing &&
             state.phase != VoicePhase.Initializing
@@ -125,6 +127,7 @@ class VoiceSessionController(
         playback.stop()
         pendingVoiceKey = null
         pendingVoiceRequestId = null
+        committedSubmitted = false
         if (enabled && !released) publish(idle())
     }
 
@@ -223,7 +226,11 @@ class VoiceSessionController(
             )
         )
         val submitted = submitCommitted(committed)
-        if (submitted) latency.submitted()
+        if (submitted) {
+            committedSubmitted = true
+            latency.submitted()
+            publish(state.copy(submitted = true))
+        }
         if (!submitted) {
             publish(
                 idle(
@@ -332,6 +339,7 @@ class VoiceSessionController(
             )
             return
         }
+        committedSubmitted = false
         generation += 1
         val current = generation
         listenStartedAt = clock()
@@ -480,16 +488,19 @@ class VoiceSessionController(
         )
     }
 
-    private fun idle(alert: Boolean = false, statusMessage: String? = null) = VoiceUiState(
-        enabled = enabled,
-        phase = VoicePhase.Idle,
-        statusMessage = statusMessage,
-        alert = alert
-    )
+    private fun idle(alert: Boolean = false, statusMessage: String? = null): VoiceUiState {
+        committedSubmitted = false
+        return VoiceUiState(
+            enabled = enabled,
+            phase = VoicePhase.Idle,
+            statusMessage = statusMessage,
+            alert = alert
+        )
+    }
 
     private fun publish(next: VoiceUiState) {
-        state = next
-        onState(next)
+        state = next.copy(submitted = committedSubmitted)
+        onState(state)
     }
 
     companion object {
