@@ -20,6 +20,7 @@ data class MessagesNotificationShape(
     val messagingStylePresent: Boolean,
     val messagingStyleIsGroup: Boolean?,
     val messagingStyleSenderCount: Int?,
+    val messagingStyleMessageCount: Int,
     val hasPicture: Boolean,
     val hasMediaSession: Boolean,
     val hasNonTextMessageMime: Boolean,
@@ -54,6 +55,7 @@ data class MessagesNotificationShape(
             "groupExtra=$group groupSummary=$isGroupSummary " +
             "messaging=$messagingStylePresent messagingGroup=$styleGroup " +
             "senders=$messagingStyleSenderCount " +
+            "messages=$messagingStyleMessageCount " +
             "picture=$hasPicture media=$hasMediaSession " +
             "nonTextMime=$hasNonTextMessageMime " +
             "template=${template ?: "absent"} category=${category ?: "absent"} " +
@@ -84,6 +86,7 @@ data class MessagesNotificationShape(
                 messagingStylePresent = observation.messagingStylePresent,
                 messagingStyleIsGroup = observation.messagingStyleIsGroup,
                 messagingStyleSenderCount = observation.messagingStyleSenderCount,
+                messagingStyleMessageCount = observation.messages.size,
                 hasPicture = observation.hasPicture,
                 hasMediaSession = observation.hasMediaSession,
                 hasNonTextMessageMime = observation.hasNonTextMessageMime,

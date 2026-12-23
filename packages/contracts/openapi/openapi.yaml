@@ -208,6 +208,12 @@ paths:
     $ref: './paths/gmail.yaml#/paths/~1api~1v1~1gmail~1sender-exclusions~1{exclusionId}'
   /api/v1/messages/reviews:
     $ref: './paths/messages.yaml#/paths/~1api~1v1~1messages~1reviews'
+  /api/v1/messages/intake:
+    $ref: './paths/messages.yaml#/paths/~1api~1v1~1messages~1intake'
+  /api/v1/attention/communications:
+    $ref: './paths/messages.yaml#/paths/~1api~1v1~1attention~1communications'
+  /api/v1/attention/communications/decisions:
+    $ref: './paths/messages.yaml#/paths/~1api~1v1~1attention~1communications~1decisions'
   /api/v1/internal/gmail/poll:
     $ref: './paths/gmail.yaml#/paths/~1api~1v1~1internal~1gmail~1poll'
 components:
@@ -430,6 +436,16 @@ components:
       $ref: './components/schemas/messages.yaml#/components/schemas/CreateMessagesReviewRequest'
     MessagesReviewResponse:
       $ref: './components/schemas/messages.yaml#/components/schemas/MessagesReviewResponse'
+    CreateMessagesIntakeRequest:
+      $ref: './components/schemas/messages.yaml#/components/schemas/CreateMessagesIntakeRequest'
+    MessagesIntakeResponse:
+      $ref: './components/schemas/messages.yaml#/components/schemas/MessagesIntakeResponse'
+    CommunicationsAttentionItem:
+      $ref: './components/schemas/messages.yaml#/components/schemas/CommunicationsAttentionItem'
+    CommunicationsAttentionListResponse:
+      $ref: './components/schemas/messages.yaml#/components/schemas/CommunicationsAttentionListResponse'
+    CreateCommunicationsAttentionDecisionRequest:
+      $ref: './components/schemas/messages.yaml#/components/schemas/CreateCommunicationsAttentionDecisionRequest'
   securitySchemes:
     bearerAuth:
       $ref: './components/security.yaml#/components/securitySchemes/bearerAuth'

@@ -20,6 +20,10 @@ model Recipient {
   email                String   @db.VarChar(320)
   /// Lowercased trimmed email for uniqueness/lookup (D087).
   emailNormalized      String   @map("email_normalized") @db.VarChar(320)
+  /// Optional Owner-managed phone as entered. Matching uses phoneNormalized.
+  phone                String?  @db.VarChar(32)
+  /// Canonical E.164 phone for Messages Intelligence matching. Null when unset.
+  phoneNormalized      String?  @map("phone_normalized") @db.VarChar(16)
   relationshipLabel    String?  @map("relationship_label") @db.VarChar(64)
   active               Boolean  @default(true)
   reminderPreferences  Json?    @map("reminder_preferences")
@@ -36,6 +40,7 @@ model Recipient {
 
   @@index([organizationId])
   @@index([organizationId, emailNormalized])
+  @@index([organizationId, phoneNormalized])
   @@map("recipients")
 }
 
@@ -1600,6 +1605,37 @@ model CoreRetentionHold {
 
   @@id([organizationId, requestId], map: "core_retention_hold_pkey")
   @@map("core_retention_hold")
+}
+
+/// OL-002 authorized professional knowledge. Additive. Derived instruction text only:
+/// no raw conversation bodies, client names, credentials or financial records.
+/// Retrieval is always by organization_id + owner_id. No foreign keys.
+model CoreKnowledgeEntry {
+  id              String    @id @db.VarChar(64)
+  organizationId  String    @map("organization_id") @db.VarChar(64)
+  ownerId         String    @map("owner_id") @db.VarChar(64)
+  collection      String    @db.VarChar(32)
+  userScope       String    @map("user_scope") @db.VarChar(16)
+  kind            String    @db.VarChar(32)
+  status          String    @db.VarChar(16)
+  authorization   String    @db.VarChar(32)
+  body            String    @db.VarChar(400)
+  keywords        String    @db.VarChar(200)
+  topic           String    @db.VarChar(64)
+  fingerprint     String    @db.VarChar(64)
+  sourceRequestId String    @map("source_request_id") @db.VarChar(64)
+  proposalId      String?   @map("proposal_id") @db.VarChar(64)
+  supersedesId    String?   @map("supersedes_id") @db.VarChar(64)
+  revision        Int
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  retractedAt     DateTime? @map("retracted_at") @db.Timestamptz(3)
+
+  @@index([organizationId, ownerId, status], map: "core_knowledge_entry_org_owner_status_idx")
+  @@index([organizationId, ownerId, fingerprint], map: "core_knowledge_entry_org_owner_fp_idx")
+  @@index([organizationId, ownerId, proposalId], map: "core_knowledge_entry_org_owner_proposal_idx")
+  @@index([organizationId, sourceRequestId], map: "core_knowledge_entry_org_source_idx")
+  @@map("core_knowledge_entry")
 }
 
 /// One privately stored photo or document in a Core conversation. Metadata only; bytes

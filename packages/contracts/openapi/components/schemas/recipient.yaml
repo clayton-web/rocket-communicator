@@ -33,6 +33,13 @@ components:
           description: |
             Email from the Owner-managed Recipient record. Not hard-coded and not an
             environment-variable default Recipient (D087).
+        phone:
+          type: string
+          minLength: 7
+          maxLength: 32
+          description: |
+            Optional Owner-managed phone number used for Messages Intelligence matching.
+            Stored as entered; matching uses a canonical E.164 form.
         relationshipLabel:
           $ref: '#/components/schemas/RecipientRelationshipLabel'
         active:
@@ -80,6 +87,10 @@ components:
           type: string
           format: email
           maxLength: 254
+        phone:
+          type: string
+          minLength: 7
+          maxLength: 32
         relationshipLabel:
           $ref: '#/components/schemas/RecipientRelationshipLabel'
       description: |
@@ -98,6 +109,12 @@ components:
           type: string
           format: email
           maxLength: 254
+        phone:
+          oneOf:
+            - type: string
+              minLength: 7
+              maxLength: 32
+            - type: 'null'
         relationshipLabel:
           oneOf:
             - $ref: '#/components/schemas/RecipientRelationshipLabel'

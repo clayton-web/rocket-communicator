@@ -72,7 +72,7 @@ object MessagesEligibility {
             )
         }
         val senderLabel =
-            firstNonBlank(observation.singlePersonName, observation.title)
+            senderLabel(observation)
                 ?: return MessagesEligibilityDecision.NotReviewable(
                     MessagesIneligibilityReason.MISSING_SENDER
                 )
@@ -82,7 +82,8 @@ object MessagesEligibility {
                 observation.text,
                 observation.bigText,
                 observation.latestMessageText,
-                observation.singlePersonName
+                observation.singlePersonName,
+                senderLabel
             )
         ) {
             return MessagesEligibilityDecision.NotReviewable(
@@ -117,6 +118,26 @@ object MessagesEligibility {
         observation.hasPicture ||
             observation.hasMediaSession ||
             observation.hasNonTextMessageMime
+
+    private fun senderLabel(observation: MessagesNotificationObservation): String? {
+        val message = observation.messages.singleOrNull()
+        val destinationFallback =
+            if (
+                !observation.isGroupSummary &&
+                !isPositiveGroup(observation) &&
+                isPositiveOneToOne(observation)
+            ) {
+                MessagesParticipantDestination.validated(observation.participantDestination)
+            } else {
+                null
+            }
+        return firstNonBlank(
+            observation.singlePersonName,
+            message?.senderName,
+            observation.title,
+            destinationFallback
+        )
+    }
 
     private fun firstNonBlank(vararg values: String?): String? =
         values.firstOrNull { !it.isNullOrBlank() }

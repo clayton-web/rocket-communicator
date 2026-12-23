@@ -118,6 +118,7 @@ const REQUIRED_EXPORTS = [
   'listEmailAttentionByOrganization',
   'listEmailAttentionByThreadId',
   'listEmailAttentionByEventIds',
+  'upsertEmailAttentionRecognition',
   'recordEmailAttentionDecision',
   'markEmailAttentionShown',
   'markEmailAttentionShownMany',

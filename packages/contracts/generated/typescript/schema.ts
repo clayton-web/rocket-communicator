@@ -1654,6 +1654,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/messages/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Automatically intake one eligible Google Messages occurrence
+         * @description Owner-authenticated automatic Messages Intelligence intake. Unavailable unless
+         *     `ENABLE_MESSAGES_INTELLIGENCE` is exactly `"true"`. Filters OTP, financial, known
+         *     personal, and non-professional content before persistence. Reuses CommunicationEvent,
+         *     TemporaryCommunicationExcerpt, and EmailAttention. Does not interpret or send.
+         *
+         */
+        post: operations["createMessagesIntake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attention/communications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List shared Email and Messages attention items
+         * @description Shared attention list for Email Intelligence and Messages Intelligence items.
+         *     Available when either intelligence flag is exactly `"true"`.
+         *
+         */
+        get: operations["listCommunicationsAttention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attention/communications/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Keep, Later, or Dismiss for a shared attention item */
+        post: operations["createCommunicationsAttentionDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/internal/gmail/poll": {
         parameters: {
             query?: never;
@@ -1880,6 +1943,10 @@ export interface components {
              *
              */
             email: string;
+            /** @description Optional Owner-managed phone number used for Messages Intelligence matching.
+             *     Stored as entered; matching uses a canonical E.164 form.
+             *      */
+            phone?: string;
             relationshipLabel?: components["schemas"]["RecipientRelationshipLabel"];
             /** @description Whether the Owner may select this Recipient for **new** handoffs (D087).
              *     Inactive Recipients cannot be selected for new handoffs. Deactivation must not
@@ -1909,6 +1976,7 @@ export interface components {
             displayName: string;
             /** Format: email */
             email: string;
+            phone?: string;
             relationshipLabel?: components["schemas"]["RecipientRelationshipLabel"];
         };
         /** @description Partial update of an existing Recipient. Does not activate/deactivate —
@@ -1919,6 +1987,7 @@ export interface components {
             displayName?: string;
             /** Format: email */
             email?: string;
+            phone?: string | null;
             relationshipLabel?: components["schemas"]["RecipientRelationshipLabel"] | null;
         };
         /** @description Active Recipients only by default (smallest A7 list surface). Inactive Recipients are
@@ -3182,6 +3251,51 @@ export interface components {
              *     success, not a failure.
              *      */
             taskSuggestions: components["schemas"]["TaskSuggestion"][];
+        };
+        /** @description Automatic Messages Intelligence intake of one eligible Google Messages occurrence.
+         *     Does not interpret, create Tasks, or send messages.
+         *      */
+        CreateMessagesIntakeRequest: {
+            sourceOccurrenceId: string;
+            selectedText: string;
+            /** Format: date-time */
+            observedAt: string;
+            senderLabel: string;
+            senderPhone?: string | null;
+        };
+        MessagesIntakeResponse: {
+            accepted: boolean;
+            duplicate: boolean;
+            communicationEventId: string | null;
+            /** @enum {string|null} */
+            exclusionReason: "otp_or_financial" | "known_personal" | "not_professional" | null;
+        };
+        CommunicationsAttentionItem: {
+            id: string;
+            /** @enum {string} */
+            source: "gmail" | "google_messages";
+            sender: string;
+            preview?: string | null;
+            /** Format: date-time */
+            receivedAt: string;
+            /** @enum {string} */
+            category: "clients" | "tenants" | "vendors" | "office_industry";
+            /** @enum {string} */
+            attentionLevel: "urgent" | "relevant" | "other";
+            /** @enum {string} */
+            state: "open" | "keep" | "later" | "dismiss";
+            /** Format: date-time */
+            laterUntil?: string | null;
+        };
+        CommunicationsAttentionListResponse: {
+            items: components["schemas"]["CommunicationsAttentionItem"][];
+        };
+        CreateCommunicationsAttentionDecisionRequest: {
+            communicationEventId: string;
+            /** @enum {string} */
+            decision: "keep" | "later" | "dismiss";
+            /** Format: date-time */
+            laterUntil?: string | null;
         };
         /** @enum {string} */
         CoreTurnKind: "run" | "report" | "cancel" | "ask";
@@ -6431,6 +6545,121 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    createMessagesIntake: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Client-generated idempotency key for safe retries of side-effecting Owner mutations (D094).
+                 *     Introduced for A7 handoff; reuse the same key only with an identical request payload for the
+                 *     same operation and resource. Replay of a completed success returns the original success body
+                 *     with `idempotentReplay: true`. Reuse with a conflicting payload returns 409 IDEMPOTENCY_KEY_CONFLICT.
+                 *     Missing header → 428 PRECONDITION_REQUIRED.
+                 *
+                 * @example handoff-01JXYZ-attempt-1
+                 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMessagesIntakeRequest"];
+            };
+        };
+        responses: {
+            /** @description Intake accepted, treated as duplicate, or excluded without persistence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesIntakeResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Messages Intelligence surface unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listCommunicationsAttention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Surfaced attention items */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommunicationsAttentionListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Attention communications surface unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    createCommunicationsAttentionDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommunicationsAttentionDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Decision recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailIntelligenceDecisionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Item not found or surface unavailable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["InternalError"];
         };
     };
     pollGmailInternalGet: {

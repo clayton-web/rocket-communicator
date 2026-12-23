@@ -1,4 +1,5 @@
 import java.io.File
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -67,6 +68,29 @@ if (releaseSigningRequested && !releaseSigningConfigured) {
 }
 
 val apiBaseUrl = configProperty("aicaa.apiBaseUrl", "http://10.0.2.2:3000", "AICAA_API_BASE_URL")
+
+fun apiBaseUrlHost(escapedUrl: String): String? {
+    val raw = escapedUrl.replace("\\\"", "\"").replace("\\\\", "\\").trim()
+    return try {
+        URI(raw).host?.lowercase()?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun isProductionApiHost(host: String?): Boolean {
+    if (host.isNullOrBlank()) return false
+    if (host == "rocket-communicator-web.vercel.app") return true
+    return host == "rocketlogic.ca" ||
+        host == "www.rocketlogic.ca" ||
+        host.endsWith(".rocketlogic.ca")
+}
+
+// Production APKs keep 0.9.7. Any non-production API host, including the isolated
+// rocket-communicator-dev deployment, is labeled 0.9.7-dev on the device.
+val resolvedVersionName =
+    if (isProductionApiHost(apiBaseUrlHost(apiBaseUrl))) "0.9.7" else "0.9.7-dev"
+
 val supabaseUrl = configProperty("aicaa.supabaseUrl", "", "AICAA_SUPABASE_URL")
 val supabasePublishableKey =
     configProperty("aicaa.supabasePublishableKey", "", "AICAA_SUPABASE_PUBLISHABLE_KEY")
@@ -97,7 +121,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = 12
-        versionName = "0.9.7"
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Sideload / local defaults. Override via apps/android/local.properties (see README).
@@ -117,6 +141,20 @@ android {
                 "aicaa.conversationAttachments",
                 "false",
                 "AICAA_CONVERSATION_ATTACHMENTS"
+            )
+                .trim()
+                .equals("true", ignoreCase = true)
+                .toString()
+        )
+        // Rocket Voice. Default off. Owner test builds may set the env flag; production
+        // release signing does not enable it.
+        buildConfigField(
+            "boolean",
+            "VOICE_ENABLED",
+            configProperty(
+                "aicaa.voiceEnabled",
+                "false",
+                "AICAA_VOICE_ENABLED"
             )
                 .trim()
                 .equals("true", ignoreCase = true)

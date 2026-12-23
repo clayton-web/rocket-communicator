@@ -50,8 +50,16 @@ import {
   g1AuditNote,
   isG1UnifiedEnabled,
 } from './g1/assemble';
+import { isG1LearningEnabled } from './g1/learning';
+import {
+  applyLearningTurn,
+  knowledgeRefsPresentInQueued,
+  learningPromptSuffix,
+  v2InstructionsFromKnowledge,
+} from './g1/knowledge';
 import {
   STEP6_CONVERSATION_CAPABILITY,
+  STEP6_OBJECTIVE_CAP,
   insertStep6Cancel,
   insertStep6Prompt,
   insertStep6Task,
@@ -1017,7 +1025,15 @@ async function performAsk(
     // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
     // webhook; anything not fully configured, allowed and within limits stays with Core.
     // The relay branch is unchanged and runs before any Core prompt is assembled.
-    const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
+    const learningOn = isG1LearningEnabled();
+    const learned = learningOn
+      ? await applyLearningTurn(db, owner, record.id, message, record.parentId ?? null)
+      : null;
+    const learnedBlock = learned?.block ?? '';
+    const learnedNotice = learningPromptSuffix(learned?.notice ?? null);
+    const g1 = g1On
+      ? assembleG1AskPrompt(message, recent, undefined, learnedBlock, learnedNotice)
+      : null;
     if (isRelayEnabled()) {
       const plan = await planRelay(db, runtime, {
         organizationId: command.organizationId,
@@ -1058,8 +1074,41 @@ async function performAsk(
     }
     // The legacy prompt is always queued: it is the worker's fallback when v2 is off there.
     // With G1 unified on, that fallback is the G1 prompt, as on the relay branch.
-    const assembled = g1 ?? assembleAskPrompt(message, recent);
-    const conversation = v2 ? assembleConversationV2(message, recent) : null;
+    const assembledBase = g1 ?? assembleAskPrompt(message, recent);
+    const promptCap = g1?.cap ?? STEP6_OBJECTIVE_CAP;
+    let assembledPrompt = assembledBase.prompt;
+    if (!g1) {
+      const withKnowledge =
+        learnedBlock && assembledPrompt.length + learnedBlock.length <= promptCap
+          ? assembledPrompt + learnedBlock
+          : assembledPrompt;
+      assembledPrompt =
+        learnedNotice && withKnowledge.length + learnedNotice.length <= promptCap
+          ? withKnowledge + learnedNotice
+          : withKnowledge;
+      if (
+        learnedNotice &&
+        !assembledPrompt.includes(learnedNotice.trim()) &&
+        assembledBase.prompt.length + learnedNotice.length <= promptCap
+      ) {
+        assembledPrompt = assembledBase.prompt + learnedNotice;
+      }
+    }
+    const assembled = { ...assembledBase, prompt: assembledPrompt };
+    const conversation = v2
+      ? assembleConversationV2(
+          message,
+          recent,
+          learned ? v2InstructionsFromKnowledge(learned.retrieved, learned.notice) : [],
+        )
+      : null;
+    const queuedKnowledgeRefs = learned
+      ? knowledgeRefsPresentInQueued(
+          learned.retrieved,
+          assembled.prompt,
+          conversation?.json ?? null,
+        )
+      : [];
     const contextDigest = sha256Hex(
       conversation
         ? `${assembled.prompt}
@@ -1102,14 +1151,40 @@ ${conversation.json}`
                 ...(g1
                   ? { instructionExcerpts: [...g1.sections], g1Route: g1.decision.route }
                   : {}),
+                ...(queuedKnowledgeRefs.length > 0
+                  ? {
+                      knowledgeEntries: queuedKnowledgeRefs.map((r) => ({
+                        id: r.id,
+                        revision: r.revision,
+                      })),
+                    }
+                  : {}),
               }
             : g1
               ? {
                   conversationRequestIds: assembled.included,
                   instructionExcerpts: [...g1.sections],
                   g1Route: g1.decision.route,
+                  ...(queuedKnowledgeRefs.length > 0
+                    ? {
+                        knowledgeEntries: queuedKnowledgeRefs.map((r) => ({
+                          id: r.id,
+                          revision: r.revision,
+                        })),
+                      }
+                    : {}),
                 }
-              : { conversationRequestIds: assembled.included },
+              : {
+                  conversationRequestIds: assembled.included,
+                  ...(queuedKnowledgeRefs.length > 0
+                    ? {
+                        knowledgeEntries: queuedKnowledgeRefs.map((r) => ({
+                          id: r.id,
+                          revision: r.revision,
+                        })),
+                      }
+                    : {}),
+                },
         });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,

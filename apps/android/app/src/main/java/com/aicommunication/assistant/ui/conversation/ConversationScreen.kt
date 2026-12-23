@@ -96,6 +96,7 @@ import com.aicommunication.assistant.core.conversation.TurnAttachment
 import com.aicommunication.assistant.core.conversation.TurnKind
 import com.aicommunication.assistant.core.conversation.TurnNotice
 import com.aicommunication.assistant.core.conversation.TurnPhase
+import com.aicommunication.assistant.core.voice.VoiceUiState
 import com.aicommunication.assistant.owner.BoundActionFields
 import com.aicommunication.assistant.owner.OwnerApprovalScreen
 import com.aicommunication.assistant.owner.OwnerPayloadSigner
@@ -141,7 +142,9 @@ fun ConversationScreen(
     state: ConversationUiState,
     actions: ConversationActions,
     modifier: Modifier = Modifier,
-    signer: OwnerPayloadSigner? = null
+    signer: OwnerPayloadSigner? = null,
+    voice: VoiceUiState = VoiceUiState(),
+    voiceActions: VoiceActions = VoiceActions()
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("conversation_screen"),
@@ -222,9 +225,10 @@ fun ConversationScreen(
                     TurnList(state, actions, signer)
                 }
             }
-            Composer(state, actions)
+            Composer(state, actions, voice, voiceActions)
         }
     }
+    VoiceConsentDialog(voice, voiceActions)
 }
 
 @Composable
@@ -1069,7 +1073,12 @@ private fun AttachmentCard(label: String, name: String, tag: String, onOpen: () 
 }
 
 @Composable
-private fun Composer(state: ConversationUiState, actions: ConversationActions) {
+private fun Composer(
+    state: ConversationUiState,
+    actions: ConversationActions,
+    voice: VoiceUiState,
+    voiceActions: VoiceActions
+) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     fun describe(uris: List<Uri>, image: Boolean): List<PendingAttachment> = uris.map { uri ->
@@ -1169,7 +1178,17 @@ private fun Composer(state: ConversationUiState, actions: ConversationActions) {
                     modifier = Modifier.padding(bottom = 4.dp).testTag("composer_one_at_a_time")
                 )
             }
+            VoiceStatusBar(
+                voice = voice,
+                actions = voiceActions,
+                speakEnabled = state.activeTurn == null && !state.busy
+            )
             Row(verticalAlignment = Alignment.Bottom) {
+                VoiceSpeakButton(
+                    voice = voice,
+                    enabled = state.activeTurn == null && !state.busy,
+                    actions = voiceActions
+                )
                 if (state.attachmentsEnabled) {
                     Box {
                         IconButton(

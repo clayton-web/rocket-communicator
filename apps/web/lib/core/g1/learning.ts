@@ -10,6 +10,10 @@ import type { InstructionFolder } from './policy';
  * observed, and builds one read-only review prompt with the existing ask assembly. The review
  * answer is an ordinary ask answer in the owner's conversation. Nothing is learned or changed
  * automatically; the owner decides on every recommendation.
+ *
+ * OL-002 conversational retention lives in ./knowledge.ts and is separately flagged.
+ * The every-10-task review trigger in this file stays unwired: turn-service never calls
+ * reviewTrigger, and CORE_G1_LEARNING does not start a background review.
  */
 
 /** Flag. Off unless the server sets CORE_G1_LEARNING=true. */

@@ -30,6 +30,21 @@ of the latest message cancels a running request before the correction is sent.
   conversation, sign-in, history, and passcode signing available.
 - Local preview images: set `RC4_SCREENSHOTS_DIR` and run the
   `ConversationPreviewImages` unit test. It is skipped when the variable is unset (CI).
+- Rocket Voice (RV-002) is behind `aicaa.voiceEnabled` / `AICAA_VOICE_ENABLED` (default
+  `false`). The signed release workflow does not enable it. When on, the conversation
+  screen offers push-to-talk. Capture uses
+  `SpeechRecognizer.createOnDeviceSpeechRecognizer` only; cloud recognition is never
+  opened as a fallback. Playback uses an installed TTS voice with
+  `isNetworkConnectionRequired == false`. Spoken turns reuse `POST /api/v1/core/turns`
+  (`kind: "ask"`). `RECORD_AUDIO` is requested the first time Speak is used. There is no
+  background or foreground microphone service.
+- Rocket Pulse (RV-003) shows the same voice session as six visual states: Standby,
+  Initializing, Listening, Processing, Speaking, and Error/interruption. Listening is
+  shown only while the on-device recognizer is actually active. Rings follow
+  `RecognitionListener.onRmsChanged` when the platform supplies it. Partial transcripts
+  stay on screen and are never submitted. Pulse animation stops in Standby, when the
+  host is not visible, and when Android animator duration scale is 0. Pulse preview
+  images: set `RV003_SCREENSHOTS_DIR` and run the `RocketPulsePreviewImages` unit test.
 
 ## A9.3 Owner workflow & assignment
 
