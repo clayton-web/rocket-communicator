@@ -37,8 +37,10 @@ import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
 import com.aicommunication.assistant.tasks.TaskListViewModel
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -171,9 +173,9 @@ class AuthenticatedOwnerFlowTest {
 
     @Test
     fun gmailReviewRoutesZeroAndNSuggestionsOntoExistingProposalSurface() {
-        enqueueIntake()
-        enqueueConversation()
-        enqueueGmailReviewSuccess()
+        // Selecting an item loads history and attachments while Review can POST immediately.
+        // Serve by path so MockWebServer FIFO order cannot hand Review the attachments body.
+        server.dispatcher = gmailReviewDispatcher()
 
         val executor = executor()
         val captureViewModel =
@@ -544,75 +546,69 @@ class AuthenticatedOwnerFlowTest {
         )
     }
 
-    private fun enqueueIntake() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody(
-                    """
-                    {
-                      "items": [
-                        {
-                          "id": "evt_review_ok",
-                          "fromAddress": "sender@example.com",
-                          "subject": "Quote revision",
-                          "snippet": "Please send the revised quote",
-                          "receivedAt": "2026-08-13T18:00:00.000Z"
-                        }
-                      ],
-                      "nextCursor": null,
-                      "sendingEnabled": true
-                    }
-                    """.trimIndent()
-                )
-        )
+    private fun gmailReviewDispatcher(): Dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path.orEmpty()
+            return when {
+                path.startsWith("/api/v1/gmail/intelligence/review?") ->
+                    jsonResponse(gmailIntakeBody)
+                path.endsWith("/history") ->
+                    jsonResponse("""{"threadId":"thread_1","messages":[]}""")
+                path.endsWith("/attachments") ->
+                    jsonResponse("""{"items":[]}""")
+                path == "/api/v1/gmail/reviews" ->
+                    jsonResponse(gmailReviewSuccessBody)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
     }
 
-    private fun enqueueConversation() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"threadId":"thread_1","messages":[]}""")
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"items":[]}""")
-        )
-    }
+    private fun jsonResponse(body: String): MockResponse = MockResponse()
+        .setResponseCode(200)
+        .setBody(body)
 
-    private fun enqueueGmailReviewSuccess() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody(
-                    """
-                    {
-                      "idempotentReplay": false,
-                      "interpretedAt": "2026-08-13T18:00:00.000Z",
-                      "taskSuggestions": [
-                        {
-                          "id": "s1",
-                          "status": "pending",
-                          "version": 1,
-                          "etag": "etag-s1",
-                          "createdAt": "2026-08-13T18:00:00.000Z",
-                          "summaryPoints": [
-                            {
-                              "id": "sp-s1",
-                              "kind": "request",
-                              "label": "Request",
-                              "order": 0,
-                              "value": "Send the revised quote"
-                            }
-                          ]
-                        }
-                      ]
-                    }
-                    """.trimIndent()
-                )
-        )
-    }
+    private val gmailIntakeBody =
+        """
+        {
+          "items": [
+            {
+              "id": "evt_review_ok",
+              "fromAddress": "sender@example.com",
+              "subject": "Quote revision",
+              "snippet": "Please send the revised quote",
+              "receivedAt": "2026-08-13T18:00:00.000Z"
+            }
+          ],
+          "nextCursor": null,
+          "sendingEnabled": true
+        }
+        """.trimIndent()
+
+    private val gmailReviewSuccessBody =
+        """
+        {
+          "idempotentReplay": false,
+          "interpretedAt": "2026-08-13T18:00:00.000Z",
+          "taskSuggestions": [
+            {
+              "id": "s1",
+              "status": "pending",
+              "version": 1,
+              "etag": "etag-s1",
+              "createdAt": "2026-08-13T18:00:00.000Z",
+              "summaryPoints": [
+                {
+                  "id": "sp-s1",
+                  "kind": "request",
+                  "label": "Request",
+                  "order": 0,
+                  "value": "Send the revised quote"
+                }
+              ]
+            }
+          ]
+        }
+        """.trimIndent()
 
     private fun enqueueMessagesReviewSuccess() {
         server.enqueue(
