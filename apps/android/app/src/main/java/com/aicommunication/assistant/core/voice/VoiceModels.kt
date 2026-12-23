@@ -22,7 +22,8 @@ data class VoiceUiState(
     val speaking: Boolean = false,
     val micActive: Boolean = false,
     val voiceIntensity: Float = 0f,
-    val alert: Boolean = false
+    val alert: Boolean = false,
+    val submitted: Boolean = false
 ) {
     val showControls: Boolean
         get() = enabled && phase != VoicePhase.Hidden

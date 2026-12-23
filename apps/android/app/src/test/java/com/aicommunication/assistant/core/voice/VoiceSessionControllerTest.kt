@@ -352,6 +352,21 @@ class VoiceSessionControllerTest {
     }
 
     @Test
+    fun cancelAfterSubmittedTurnDoesNotClaimNothingWasSent() {
+        controller.onSpeakTapped()
+        capture.emitFinal("Compare the three synthetic units.")
+        assertEquals(listOf("Compare the three synthetic units."), submitted)
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+        assertTrue(controller.state.submitted)
+        controller.cancelListening()
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+        assertTrue(controller.state.submitted)
+        assertFalse(controller.state.alert)
+        assertEquals(VoiceSessionController.PROCESSING, controller.state.statusMessage)
+        assertEquals(listOf("Compare the three synthetic units."), submitted)
+    }
+
+    @Test
     fun captureErrorsAndCancellationsRaiseTheAmberAlert() {
         controller.onSpeakTapped()
         controller.cancelListening()

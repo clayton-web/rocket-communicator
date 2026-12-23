@@ -386,7 +386,7 @@
     <string name="conversation_open_named">Open %1$s</string>
     <string name="voice_speak">Speak</string>
     <string name="voice_stop_listening">Stop listening</string>
-    <string name="voice_cancel_listening">Cancel</string>
+    <string name="voice_cancel_listening">Cancel listening</string>
     <string name="voice_stop_speaking">Stop speaking</string>
     <string name="voice_end">End voice</string>
     <string name="voice_consent_title">Use the microphone?</string>

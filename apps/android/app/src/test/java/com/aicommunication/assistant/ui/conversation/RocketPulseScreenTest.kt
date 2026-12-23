@@ -111,4 +111,49 @@ class RocketPulseScreenTest {
         composeRule.onNodeWithTag("rocket_pulse_listening").assertDoesNotExist()
         composeRule.onNodeWithTag("rocket_pulse_processing").assertIsDisplayed()
     }
+
+    @Test
+    fun cancelListeningHidesAfterTheSpokenTurnIsSubmitted() {
+        val voice = mutableStateOf(
+            VoiceUiState(
+                enabled = true,
+                phase = VoicePhase.Listening,
+                capturing = true,
+                micActive = true,
+                statusMessage = VoiceSessionController.LISTENING
+            )
+        )
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                CompositionLocalProvider(LocalRocketPulseAnimate provides false) {
+                    ConversationScreen(
+                        state = ConversationUiState(),
+                        actions = ConversationActions(),
+                        voice = voice.value
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("voice_cancel_listening").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel listening").assertIsDisplayed()
+
+        voice.value = VoiceUiState(
+            enabled = true,
+            phase = VoicePhase.Processing,
+            submitted = false,
+            statusMessage = VoiceSessionController.PROCESSING
+        )
+        composeRule.onNodeWithTag("voice_cancel_listening").assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_end").assertIsDisplayed()
+
+        voice.value = VoiceUiState(
+            enabled = true,
+            phase = VoicePhase.Processing,
+            submitted = true,
+            statusMessage = VoiceSessionController.PROCESSING
+        )
+        composeRule.onNodeWithTag("voice_cancel_listening").assertDoesNotExist()
+        composeRule.onNodeWithTag("voice_end").assertIsDisplayed()
+        composeRule.onNodeWithText("End voice").assertIsDisplayed()
+    }
 }

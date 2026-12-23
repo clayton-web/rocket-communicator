@@ -94,8 +94,8 @@ fun VoiceStatusBar(voice: VoiceUiState, actions: VoiceActions) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (voice.phase == VoicePhase.Listening ||
-                voice.phase == VoicePhase.Processing ||
-                voice.phase == VoicePhase.Initializing
+                voice.phase == VoicePhase.Initializing ||
+                (voice.phase == VoicePhase.Processing && !voice.submitted)
             ) {
                 AicaaTextButton(
                     onClick = actions.onCancelListening,
