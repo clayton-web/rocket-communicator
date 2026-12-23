@@ -1,6 +1,7 @@
 package com.aicommunication.assistant.ui.conversation
 
 import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -25,17 +26,30 @@ class ConversationVoiceScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    @Test
-    fun defaultConversationHidesVoiceControls() {
+    private fun setConversation(
+        state: ConversationUiState = ConversationUiState(),
+        voice: VoiceUiState = VoiceUiState(),
+        voiceActions: VoiceActions = VoiceActions()
+    ) {
         composeRule.setContent {
             AicaaFoundationTheme {
-                ConversationScreen(
-                    state = ConversationUiState(),
-                    actions = ConversationActions()
-                )
+                CompositionLocalProvider(LocalRocketPulseAnimate provides false) {
+                    ConversationScreen(
+                        state = state,
+                        actions = ConversationActions(),
+                        voice = voice,
+                        voiceActions = voiceActions
+                    )
+                }
             }
         }
+    }
+
+    @Test
+    fun defaultConversationHidesVoiceControls() {
+        setConversation()
         composeRule.onNodeWithTag("voice_speak").assertDoesNotExist()
+        composeRule.onNodeWithTag("rocket_pulse").assertDoesNotExist()
         composeRule.onNodeWithTag("composer_send").assertIsDisplayed()
     }
 
@@ -44,17 +58,20 @@ class ConversationVoiceScreenTest {
         var spoken = 0
         composeRule.setContent {
             AicaaFoundationTheme {
-                ConversationScreen(
-                    state = ConversationUiState(draft = "Typed follow-up"),
-                    actions = ConversationActions(),
-                    voice = VoiceUiState(enabled = true, phase = VoicePhase.Idle),
-                    voiceActions = VoiceActions(onSpeak = { spoken++ })
-                )
+                CompositionLocalProvider(LocalRocketPulseAnimate provides false) {
+                    ConversationScreen(
+                        state = ConversationUiState(draft = "Typed follow-up"),
+                        actions = ConversationActions(),
+                        voice = VoiceUiState(enabled = true, phase = VoicePhase.Idle),
+                        voiceActions = VoiceActions(onSpeak = { spoken++ })
+                    )
+                }
             }
         }
         composeRule.onNodeWithTag("voice_speak").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("composer_input").assertIsDisplayed()
         composeRule.onNodeWithTag("composer_send").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_standby").assertIsDisplayed()
         assertEquals(1, spoken)
     }
 
@@ -63,31 +80,34 @@ class ConversationVoiceScreenTest {
         var stoppedPlayback = 0
         composeRule.setContent {
             AicaaFoundationTheme {
-                ConversationScreen(
-                    state = ConversationUiState(
-                        turns = listOf(
-                            ConversationTurn(
-                                key = "r1",
-                                requestId = "r1",
-                                parentRequestId = null,
-                                kind = TurnKind.Ask,
-                                message = "Hello",
-                                answer = "Written answer stays.",
-                                phase = TurnPhase.Answered
+                CompositionLocalProvider(LocalRocketPulseAnimate provides false) {
+                    ConversationScreen(
+                        state = ConversationUiState(
+                            turns = listOf(
+                                ConversationTurn(
+                                    key = "r1",
+                                    requestId = "r1",
+                                    parentRequestId = null,
+                                    kind = TurnKind.Ask,
+                                    message = "Hello",
+                                    answer = "Written answer stays.",
+                                    phase = TurnPhase.Answered
+                                )
                             )
-                        )
-                    ),
-                    actions = ConversationActions(),
-                    voice = VoiceUiState(
-                        enabled = true,
-                        phase = VoicePhase.Speaking,
-                        speaking = true
-                    ),
-                    voiceActions = VoiceActions(onStopPlayback = { stoppedPlayback++ })
-                )
+                        ),
+                        actions = ConversationActions(),
+                        voice = VoiceUiState(
+                            enabled = true,
+                            phase = VoicePhase.Speaking,
+                            speaking = true
+                        ),
+                        voiceActions = VoiceActions(onStopPlayback = { stoppedPlayback++ })
+                    )
+                }
             }
         }
         composeRule.onNodeWithTag("voice_status").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_speaking").assertIsDisplayed()
         composeRule.onNodeWithTag("voice_stop_speaking").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("turn_correct").assertIsDisplayed()
         assertEquals(1, stoppedPlayback)
@@ -95,20 +115,17 @@ class ConversationVoiceScreenTest {
 
     @Test
     fun permissionDenialMessageDoesNotHideTextSend() {
-        composeRule.setContent {
-            AicaaFoundationTheme {
-                ConversationScreen(
-                    state = ConversationUiState(draft = "Still typed"),
-                    actions = ConversationActions(),
-                    voice = VoiceUiState(
-                        enabled = true,
-                        phase = VoicePhase.PermissionDenied,
-                        statusMessage = "Microphone access is off."
-                    )
-                )
-            }
-        }
+        setConversation(
+            state = ConversationUiState(draft = "Still typed"),
+            voice = VoiceUiState(
+                enabled = true,
+                phase = VoicePhase.PermissionDenied,
+                statusMessage = "Microphone access is off.",
+                alert = true
+            )
+        )
         composeRule.onNodeWithTag("voice_status").assertIsDisplayed()
+        composeRule.onNodeWithTag("rocket_pulse_error").assertIsDisplayed()
         composeRule.onNodeWithTag("composer_send").assertIsDisplayed()
     }
 }

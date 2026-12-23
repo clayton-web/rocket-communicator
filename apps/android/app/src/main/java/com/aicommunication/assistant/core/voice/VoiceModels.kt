@@ -5,6 +5,7 @@ enum class VoicePhase {
     Hidden,
     Idle,
     NeedsConsent,
+    Initializing,
     Listening,
     Processing,
     Speaking,
@@ -18,7 +19,10 @@ data class VoiceUiState(
     val partialTranscript: String = "",
     val statusMessage: String? = null,
     val capturing: Boolean = false,
-    val speaking: Boolean = false
+    val speaking: Boolean = false,
+    val micActive: Boolean = false,
+    val voiceIntensity: Float = 0f,
+    val alert: Boolean = false
 ) {
     val showControls: Boolean
         get() = enabled && phase != VoicePhase.Hidden
@@ -59,6 +63,9 @@ interface VoiceCapture {
         fun onFinal(generation: Int, text: String)
         fun onError(generation: Int, message: String)
         fun onEnded(generation: Int)
+        fun onReady(generation: Int) {}
+        fun onEndOfSpeech(generation: Int) {}
+        fun onRms(generation: Int, rmsdB: Float) {}
     }
 
     val capturing: Boolean
@@ -75,7 +82,7 @@ interface VoiceCapture {
 interface VoicePlayback {
     val speaking: Boolean
 
-    fun speak(utteranceId: String, text: String, onDone: () -> Unit)
+    fun speak(utteranceId: String, text: String, onDone: () -> Unit, onStart: () -> Unit = {})
 
     fun stop()
 

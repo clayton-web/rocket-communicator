@@ -315,6 +315,56 @@ class VoiceSessionControllerTest {
     }
 
     @Test
+    fun initializingDoesNotClaimTheMicrophoneIsListening() {
+        capture.autoReady = false
+        controller.onSpeakTapped()
+        assertEquals(VoicePhase.Initializing, controller.state.phase)
+        assertTrue(controller.state.capturing)
+        assertFalse(controller.state.micActive)
+        assertEquals(0f, controller.state.voiceIntensity)
+        capture.emitRms(8f)
+        assertEquals(VoicePhase.Listening, controller.state.phase)
+        assertTrue(controller.state.micActive)
+    }
+
+    @Test
+    fun rmsUpdatesIntensityOnlyWhileListening() {
+        controller.onSpeakTapped()
+        capture.emitRms(10f)
+        val listeningLevel = controller.state.voiceIntensity
+        assertTrue(listeningLevel > 0f)
+        capture.emitEndOfSpeech()
+        assertEquals(VoicePhase.Processing, controller.state.phase)
+        assertFalse(controller.state.micActive)
+        assertEquals(0f, controller.state.voiceIntensity)
+        capture.emitRms(10f)
+        assertEquals(0f, controller.state.voiceIntensity)
+    }
+
+    @Test
+    fun partialTranscriptionIsKeptWhileListeningAndNeverSubmitted() {
+        controller.onSpeakTapped()
+        capture.emitPartial("Compare the three")
+        assertEquals("Compare the three", controller.state.partialTranscript)
+        assertEquals(emptyList<String>(), submitted)
+        assertEquals(VoicePhase.Listening, controller.state.phase)
+        assertTrue(controller.state.micActive)
+    }
+
+    @Test
+    fun captureErrorsAndCancellationsRaiseTheAmberAlert() {
+        controller.onSpeakTapped()
+        controller.cancelListening()
+        assertTrue(controller.state.alert)
+        assertEquals(VoicePhase.Idle, controller.state.phase)
+        controller.onSpeakTapped()
+        capture.emitError("Speech recognition stopped. Nothing was sent. You can keep typing.")
+        assertTrue(controller.state.alert)
+        assertFalse(controller.state.micActive)
+        assertFalse(capture.capturing)
+    }
+
+    @Test
     fun defaultOffControllerStaysHidden() {
         val off = VoiceSessionController(
             enabled = false,

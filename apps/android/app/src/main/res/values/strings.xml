@@ -395,4 +395,7 @@
     <string name="voice_listening">Listening…</string>
     <string name="voice_processing">Working on the spoken instruction…</string>
     <string name="voice_speaking">Speaking… tap to stop.</string>
+    <string name="voice_standby">Ready. Tap Speak to talk.</string>
+    <string name="voice_initializing">Preparing speech recognition…</string>
+    <string name="voice_error">Voice was interrupted.</string>
 </resources>
