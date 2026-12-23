@@ -294,6 +294,39 @@ class MessagesIntakeScreenTest {
         composeRule.onNodeWithText("keySegments=5", substring = true).assertIsDisplayed()
     }
 
+    @Test
+    fun diagnosticLines_showReasonCodesWithoutPrivateContent() {
+        composeRule.setContent {
+            AicaaFoundationTheme {
+                MessagesIntakeScreen(
+                    state =
+                    MessagesIntakeUiState.Ready(
+                        eligible = emptyList(),
+                        filtered = emptyList(),
+                        listenerError = false,
+                        shapes = emptyList(),
+                        diagnosticLines =
+                        listOf(
+                            "t=2026-12-23T05:30:00Z src=posted auto=true " +
+                                "cand=0 top=GROUP_OR_AMBIGUOUS outcomes=GROUP_OR_AMBIGUOUS " +
+                                "messages=3 title=true text=true"
+                        )
+                    ),
+                    onBack = {},
+                    onOpenNotificationAccess = {},
+                    onRefreshAccess = {},
+                    onSelect = {},
+                    onReview = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("messages_intake_debug_shapes").assertIsDisplayed()
+        composeRule.onNodeWithText("top=GROUP_OR_AMBIGUOUS", substring = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("SECRET-BODY", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("+16043732370", substring = true).assertDoesNotExist()
+    }
+
     private fun eligibleItem() = MessagesReviewItem(
         id = "key-1",
         senderLabel = "Ada",

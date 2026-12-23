@@ -216,8 +216,11 @@ private fun ColumnScope.ReadyMessagesContent(
             modifier = Modifier.testTag("messages_intake_filtered")
         )
     }
-    if (state.shapes.isNotEmpty()) {
-        DebugShapeSection(shapes = state.shapes)
+    if (state.diagnosticLines.isNotEmpty() || state.shapes.isNotEmpty()) {
+        DebugShapeSection(
+            shapes = state.shapes,
+            diagnosticLines = state.diagnosticLines
+        )
     }
 }
 
@@ -264,7 +267,10 @@ private fun MessagesIntakeRow(
 }
 
 @Composable
-private fun DebugShapeSection(shapes: List<MessagesNotificationShape>) {
+private fun DebugShapeSection(
+    shapes: List<MessagesNotificationShape>,
+    diagnosticLines: List<String>
+) {
     Column(
         modifier = Modifier.testTag("messages_intake_debug_shapes"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -279,9 +285,13 @@ private fun DebugShapeSection(shapes: List<MessagesNotificationShape>) {
             style = AicaaTextStyles.body,
             color = AicaaColors.muted
         )
-        shapes.forEachIndexed { index, shape ->
+        val lines =
+            diagnosticLines.ifEmpty {
+                shapes.map { it.debugLine() }
+            }
+        lines.forEachIndexed { index, line ->
             Text(
-                text = shape.debugLine(),
+                text = line,
                 fontSize = 13.sp,
                 color = AicaaColors.muted,
                 modifier = Modifier.testTag("messages_intake_debug_shape_$index")
