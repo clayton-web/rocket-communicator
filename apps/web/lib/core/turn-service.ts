@@ -26,11 +26,9 @@ async function coreRuntime() {
 
 import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import {
-  ASK_ANCESTOR_WALK,
   ASK_MODEL,
   OWNER_PREFIX,
   askDescription,
-  assembleAskPrompt,
   isAskDescription,
   readConversation,
   recentConversationTurns,
@@ -43,39 +41,20 @@ import {
   CONVERSATION_V2_ANCESTOR_WALK,
   CONVERSATION_V2_CONTEXT_TURNS,
   assembleConversationV2,
-  conversationV2Enabled,
 } from './conversation-v2';
-import {
-  assembleG1AskPrompt,
-  G1_CONTEXT_CANDIDATES,
-  g1AuditNote,
-  isG1UnifiedEnabled,
-} from './g1/assemble';
 import {
   STEP6_ASK_OBJECTIVE_MAX,
   STEP6_CONVERSATION_CAPABILITY,
-  STEP6_OBJECTIVE_CAP,
   insertStep6Cancel,
   insertStep6Prompt,
-  insertStep6Task,
   latestStep6Answer,
 } from './step6-queue';
 import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
-import { isRelayChatEnabled } from './relay/access';
 import { readExecutionAvailability, type ExecutionAvailability } from './execution-availability';
-import {
-  handleRelayCallback,
-  planRelay,
-  RELAY_ENGINE,
-  startRelayTurn,
-  sweepOrganization,
-  type CallbackResult,
-} from './relay/service';
 import { conversationFolderInstructions } from './g1/conversation-knowledge';
-import { routeTurn } from './g1/policy';
 import {
   AI_BROWSER_BUDGET,
   buildCoreReport,
@@ -107,7 +86,7 @@ export interface TurnCommand {
   to?: string;
   /** Owner's free-form message. Required for kind ask. */
   message?: string;
-  /** Attachments named by this ask; associated before a relay job is sent so it can list them. */
+  /** Attachments named by this ask. */
   attachmentIds?: readonly string[];
 }
 
@@ -213,15 +192,8 @@ async function present(
   result: TurnPresentation['result'],
 ): Promise<TurnPresentation> {
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
-  let request = await getCoreRequest(db, organizationId, requestId);
-  let execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-  if (execution?.engine === RELAY_ENGINE && execution.status === 'running') {
-    // Relay jobs without a callback in time are closed when the owner next looks.
-    if ((await sweepOrganization(db, await coreRuntime(), organizationId)) > 0) {
-      request = await getCoreRequest(db, organizationId, requestId);
-      execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-    }
-  }
+  const request = await getCoreRequest(db, organizationId, requestId);
+  const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
   const approval =
     request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
       ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
@@ -587,60 +559,6 @@ export async function performTurn(
   if (command.kind === 'ask') {
     return performAsk(db, runtime, chainPorts, command, correlationId);
   }
-  if (command.kind === 'run' && command.capabilityId === STEP6_CONVERSATION_CAPABILITY) {
-    const objective = command.objective?.trim() ?? '';
-    if (objective.length === 0) {
-      throw new CoreCoordinationError('objective is required');
-    }
-    let prior: string | null = null;
-    if (command.parentRequestId) {
-      const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-      // Another user's request in the same organization is not found (review F5).
-      if (parent.actorId !== command.actorId) throw new CoreRequestNotFoundError();
-      if (
-        parent.workflowId === STEP6_CONVERSATION_CAPABILITY &&
-        (await requestTextRetained(db, command.organizationId, parent))
-      ) {
-        prior = await latestStep6Answer(db, command.organizationId, parent.id);
-      }
-    }
-    const created = await createCoreRequest(db, {
-      organizationId: command.organizationId,
-      actorId: command.actorId,
-      source: 'owner',
-      derivedDescription: `${STEP6_CONVERSATION_CAPABILITY} v1; objective ${sha256Hex(objective)}`,
-      workflowId: STEP6_CONVERSATION_CAPABILITY,
-      workflowVersion: '1',
-      idempotencyKey: command.idempotencyKey,
-      parentId: command.parentRequestId ?? null,
-      correlationId,
-    });
-    if (!created.created) {
-      return present(db, command.organizationId, created.record.id, false, null);
-    }
-    await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
-    const startedAt = new Date();
-    await createCoreExecution(db, {
-      requestId: created.record.id,
-      organizationId: command.organizationId,
-      method: 'browser-ai',
-      engine: 'execution-host',
-      status: 'running',
-      attempt: 1,
-      isRetry: false,
-      startedAt,
-      modelProvider: 'openai',
-      modelId: 'gpt-6.2-sol',
-    });
-    await insertStep6Task(db, {
-      organizationId: command.organizationId,
-      requestId: created.record.id,
-      objective,
-      priorAnswer: prior,
-      now: startedAt,
-    });
-    return present(db, command.organizationId, created.record.id, true, null);
-  }
   if (
     command.capabilityId === 'synthetic-ai-browse' ||
     (command.objective !== undefined && command.capabilityId === undefined) ||
@@ -971,14 +889,6 @@ async function refuseCancelOfFinishedRequest(
  * A request left pending by a crash before that transaction is finished by the
  * replay of the same idempotency key.
  */
-/** G1 relay callback (routine -> Rocket); see relay/service.ts. */
-export async function receiveRelayCallback(
-  db: DbClient,
-  input: { raw: string; secretHeader: string | null },
-): Promise<CallbackResult> {
-  return handleRelayCallback(db, await coreRuntime(), input);
-}
-
 async function performAsk(
   db: DbClient,
   runtime: Awaited<ReturnType<typeof coreRuntime>>,
@@ -1004,84 +914,14 @@ async function performAsk(
   const record = created.record;
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
-    const v2 = conversationV2Enabled();
-    // G1 unified core (default off): relevant folder excerpts and relevant earlier turns.
-    const g1On = isG1UnifiedEnabled();
-    const recent = await recentConversationTurns(
-      db,
-      chainPorts,
-      owner,
-      record.parentId ?? null,
-      v2
-        ? { turns: CONVERSATION_V2_CONTEXT_TURNS, walk: CONVERSATION_V2_ANCESTOR_WALK }
-        : g1On
-          ? { turns: G1_CONTEXT_CANDIDATES, walk: ASK_ANCESTOR_WALK }
-          : undefined,
-    );
-    // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
-    // webhook. Conversation v2 keeps ordinary chat on the native worker path unless
-    // CORE_G1_RELAY_CHAT=true restores keyword interception.
-    const g1 = !v2 && g1On ? assembleG1AskPrompt(message, recent) : null;
-    if (isRelayChatEnabled()) {
-      const plan = await planRelay(db, runtime, {
-        organizationId: command.organizationId,
-        message,
-        decision: g1?.decision ?? routeTurn(message),
-        // performAsk is reached only through requireCoreOwner routes.
-        ownerAuthenticated: true,
-      });
-      if (plan.kind === 'relay') {
-        if (command.attachmentIds && command.attachmentIds.length > 0) {
-          const { associateAttachments } = await import('./attachments/service');
-          await associateAttachments(
-            db,
-            { organizationId: command.organizationId, actorId: command.actorId },
-            record.id,
-            command.attachmentIds,
-          );
-        }
-        try {
-          await startRelayTurn(db, runtime, {
-            organizationId: command.organizationId,
-            actorId: command.actorId,
-            requestId: record.id,
-            correlationId,
-            message,
-            recent,
-            plan,
-            capabilities: (() => {
-              const d = g1?.decision ?? routeTurn(message);
-              return d.route === 'assistant' ? d.capabilities : [];
-            })(),
-          });
-        } catch (error) {
-          if (!isUniqueViolation(error)) throw error;
-        }
-        return present(db, command.organizationId, record.id, created.created, null);
-      }
-    }
-    // Conversation v2 stores the owner message for history recovery and the native payload.
-    // The legacy/G1 prompt remains the worker fallback when v2 is off.
-    let assembled = v2
-      ? { prompt: `${OWNER_PREFIX}${message}`, included: [] as string[] }
-      : (g1 ?? assembleAskPrompt(message, recent));
-    const assembledCap = g1?.cap ?? STEP6_OBJECTIVE_CAP;
-    if (!v2 && assembled.prompt.length > assembledCap) {
-      assembled = { prompt: `${OWNER_PREFIX}${message}`, included: [] };
-    }
-    const conversation = v2
-      ? assembleConversationV2(message, recent, conversationFolderInstructions())
-      : null;
-    const contextDigest = sha256Hex(
-      conversation
-        ? `${assembled.prompt}
-${conversation.json}`
-        : assembled.prompt,
-    );
-    // Every request whose text is copied into this row, for retention (F4) and holds.
-    const copied = conversation
-      ? [...new Set([...conversation.included, ...assembled.included])]
-      : assembled.included;
+    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null, {
+      turns: CONVERSATION_V2_CONTEXT_TURNS,
+      walk: CONVERSATION_V2_ANCESTOR_WALK,
+    });
+    const prompt = `${OWNER_PREFIX}${message}`;
+    const conversation = assembleConversationV2(message, recent, conversationFolderInstructions());
+    const contextDigest = sha256Hex(`${prompt}\n${conversation.json}`);
+    const copied = conversation.included;
     try {
       await db.$transaction(async (tx) => {
         const running = await runtime.markCoreRequestStatus(
@@ -1105,36 +945,21 @@ ${conversation.json}`
           modelProvider: ASK_MODEL.provider,
           modelId: ASK_MODEL.model,
           contextDigest,
-          contextRefs: conversation
-            ? {
-                conversationRequestIds: copied,
-                conversationVersion: 2,
-                historyTurns: conversation.included.length,
-                contextTokensEstimate: conversation.contextTokens,
-                instructionLabels: conversation.payload.instructions.map((item) => item.label),
-                ...(g1
-                  ? { instructionExcerpts: [...g1.sections], g1Route: g1.decision.route }
-                  : {}),
-              }
-            : g1
-              ? {
-                  conversationRequestIds: assembled.included,
-                  instructionExcerpts: [...g1.sections],
-                  g1Route: g1.decision.route,
-                }
-              : { conversationRequestIds: assembled.included },
+          contextRefs: {
+            conversationRequestIds: copied,
+            conversationVersion: 2,
+            historyTurns: conversation.included.length,
+            contextTokensEstimate: conversation.contextTokens,
+            instructionLabels: conversation.payload.instructions.map((item) => item.label),
+          },
         });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
           requestId: record.id,
-          prompt: assembled.prompt,
+          prompt,
           now: startedAt,
-          conversation: conversation?.json ?? null,
-          ...(assembled.prompt.length > STEP6_OBJECTIVE_CAP
-            ? { cap: Math.min(assembled.prompt.length, STEP6_ASK_OBJECTIVE_MAX) }
-            : g1
-              ? { cap: g1.cap }
-              : {}),
+          conversation: conversation.json,
+          cap: Math.min(prompt.length, STEP6_ASK_OBJECTIVE_MAX),
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,
@@ -1145,11 +970,7 @@ ${conversation.json}`
           requestId: record.id,
           executionId: execution.id,
           correlationId,
-          note:
-            (conversation
-              ? `Ask queued for one read-only worker answer (conversation v2). Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; ${conversation.payload.instructions.length} instruction note(s); digest ${contextDigest}.`
-              : `Ask queued for one read-only worker answer. Context: ${assembled.included.length} earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`) +
-            (g1 ? ` ${g1AuditNote(g1)}` : ''),
+          note: `Ask queued for one read-only worker answer. Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; ${conversation.payload.instructions.length} instruction note(s); digest ${contextDigest}.`,
         });
       });
     } catch (error) {

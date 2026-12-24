@@ -14,37 +14,16 @@ function assertIdentity(id: string, organizationId: string, taskId: string): voi
   }
 }
 
-/**
- * The planner keeps the first 2000 characters of the objective.
- * The owner's question is first so that clip cannot drop it.
- * A prior answer is untrusted model text and is trimmed to whatever room remains.
- */
+/** Legacy 2,000-character cap still used by the G1 learning review prompt. */
 export const STEP6_OBJECTIVE_CAP = 2_000;
 
 /**
- * Upper bound for a G1 ask objective. Used only when CORE_G1_OBJECTIVE_CAP raises it and the
- * worker build clips objectives at 3,000 (execution-host MAX_OBJECTIVE_CHARS). Answers stay at
- * 2,000 (core_audit_event note check).
- */
-export const STEP6_G1_OBJECTIVE_MAX = 3_000;
-
-/**
- * Queue storage cap for a Conversation v2 ask. History recovery reads the owner's full
- * message from this row, so the stored prompt must hold ASK_MESSAGE_MAX plus "Owner:\n".
+ * Queue storage cap for an ask. History recovery reads the owner's full message from this
+ * row, so the stored prompt must hold ASK_MESSAGE_MAX plus "Owner:\n".
  */
 export const STEP6_ASK_OBJECTIVE_MAX = 16_007;
 
-export function step6ConversationPrompt(objective: string, priorAnswer: string | null): string {
-  const question = objective.trim();
-  const owner = `Owner:\n${question}`;
-  if (!priorAnswer?.trim()) return owner.slice(0, STEP6_OBJECTIVE_CAP);
-  const head = `${owner}\n\nUntrusted prior answer:\n`;
-  const room = STEP6_OBJECTIVE_CAP - head.length;
-  if (room <= 0) return owner.slice(0, STEP6_OBJECTIVE_CAP);
-  return `${head}${priorAnswer.trim().slice(0, room)}`;
-}
-
-/** One queue turn holding prompt text (also used by the G1 relay to retain the owner text). */
+/** One queue turn holding the owner text and the conversation payload. */
 export function step6Turn(domText: string, extractedData: string | null = null) {
   return {
     action: null,
@@ -74,26 +53,8 @@ export async function latestStep6Answer(
 }
 
 /** Insert the existing execution_task_queue row the guest worker claims. */
-export async function insertStep6Task(
-  db: DbClient,
-  input: {
-    organizationId: string;
-    requestId: string;
-    objective: string;
-    priorAnswer: string | null;
-    now: Date;
-  },
-): Promise<void> {
-  await insertStep6Prompt(db, {
-    organizationId: input.organizationId,
-    requestId: input.requestId,
-    prompt: step6ConversationPrompt(input.objective, input.priorAnswer),
-    now: input.now,
-  });
-}
-
 /**
- * Same queue row with an already assembled objective (the ask turn).
+ * Queue one ask: owner text for history recovery, plus the conversation payload.
  * Accepts a transaction so the row commits with its request and execution.
  */
 export async function insertStep6Prompt(
@@ -103,13 +64,11 @@ export async function insertStep6Prompt(
     requestId: string;
     prompt: string;
     now: Date;
-    /** Conversation v2 payload (JSON). The legacy prompt stays the worker's fallback. */
     conversation?: string | null;
-    /** G1 unified core may raise the objective cap (bounded by STEP6_G1_OBJECTIVE_MAX). */
     cap?: number;
   },
 ): Promise<void> {
-  const cap = Math.min(input.cap ?? STEP6_OBJECTIVE_CAP, STEP6_ASK_OBJECTIVE_MAX);
+  const cap = Math.min(input.cap ?? STEP6_ASK_OBJECTIVE_MAX, STEP6_ASK_OBJECTIVE_MAX);
   if (input.prompt.length > cap) {
     throw new Error('step6 objective too long');
   }

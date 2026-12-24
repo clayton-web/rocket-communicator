@@ -23,7 +23,6 @@ import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.
 import type { GuestFirewallState } from './guest-firewall.js';
 import {
   STEP6_READONLY_CAPABILITY,
-  step6ReservedInputTokens,
   type LivePlanner,
   type Step6Outcome,
   type Step6TokenUsage,
@@ -34,6 +33,8 @@ import {
   conversationReservedOutputTokens,
   conversationSynthesisReservedInputTokens,
   parseConversationPayload,
+  payloadFromObjective,
+  readConversationConfig,
   type ConversationConfig,
   type ConversationPayload,
 } from './conversation.js';
@@ -166,10 +167,7 @@ export interface ExecutionHostOptions {
   readonly livePlanner?: LivePlanner;
   /** Spend ceiling for Step 6. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
-  /**
-   * Conversation v2 for ask turns (CORE_CONVERSATION_V2). Omitted or disabled keeps the
-   * Step 6 JSON path for every row, including rows that carry a v2 payload.
-   */
+  /** Conversation model settings. Omitted uses medium reasoning and the default output cap. */
   readonly conversation?: ConversationConfig;
   /** Durable totals. A null result refuses the call. Omitted uses the in-memory ledger. */
   readonly readStep6Spend?: (
@@ -597,10 +595,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     remember(row.taskId, reason);
   }
 
-  /** A valid v2 payload on the row's first turn, only while v2 is enabled on this worker. */
+  /** Native conversation payload, or a single-turn payload built from the queued owner text. */
   function conversationPayloadOf(row: QueuedTask): ConversationPayload | null {
-    if (!options.conversation?.enabled) return null;
-    return parseConversationPayload(row.turns[0]?.signals.extractedData ?? null);
+    return (
+      parseConversationPayload(row.turns[0]?.signals.extractedData ?? null) ??
+      payloadFromObjective(step6Objective(row))
+    );
   }
 
   async function answerStep6(row: QueuedTask): Promise<void> {
@@ -630,42 +630,36 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     const objective = step6Objective(row);
     const model = options.livePlanner.model ?? 'gpt-6.2-sol';
     const conversation = conversationPayloadOf(row);
-    const conversationConfig = options.conversation;
+    if (!conversation) {
+      refuseStep6(row, 'missing-objective');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const conversationConfig = options.conversation ?? readConversationConfig({});
     const conversationNowMs = options.now();
     let reservationNano = 0;
     try {
-      if (conversation && conversationConfig) {
-        // Worst case for v2: the first call plus one page-synthesis call, each at the v2
-        // output cap. Settlement uses the provider-reported usage of the calls made.
-        const reservedOutput = conversationReservedOutputTokens(conversationConfig.maxOutputTokens);
-        const first = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: reservedOutput,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-        const second = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: reservedOutput,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-        reservationNano = first + second;
-        if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
-      } else {
-        reservationNano = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: step6ReservedInputTokens(objective),
-          maxOutputTokens: spend.maxOutputTokens,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-      }
+      // Worst case: the first call plus one page-synthesis call. Settlement uses
+      // the provider-reported usage of the calls made.
+      const reservedOutput = conversationReservedOutputTokens(conversationConfig.maxOutputTokens);
+      const first = maxReservationNano({
+        provider: 'openai',
+        model,
+        inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
+        maxOutputTokens: reservedOutput,
+        concurrency: spend.concurrency,
+        retries: spend.attempts,
+      }).nano;
+      const second = maxReservationNano({
+        provider: 'openai',
+        model,
+        inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
+        maxOutputTokens: reservedOutput,
+        concurrency: spend.concurrency,
+        retries: spend.attempts,
+      }).nano;
+      reservationNano = first + second;
+      if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
     } catch {
       refuseStep6(row, 'unpriced');
       await queue.finish(row.id, options.workerId, 'refused');
@@ -747,16 +741,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       outcome = await options.livePlanner.answer({
         objective,
         signal: stop.signal,
-        ...(conversation && conversationConfig
-          ? {
-              conversation: {
-                payload: conversation,
-                reasoning: conversationConfig.reasoning,
-                maxOutputTokens: conversationConfig.maxOutputTokens,
-                nowMs: conversationNowMs,
-              },
-            }
-          : {}),
+        conversation: {
+          payload: conversation,
+          reasoning: conversationConfig.reasoning,
+          maxOutputTokens: conversationConfig.maxOutputTokens,
+          nowMs: conversationNowMs,
+        },
       });
     } finally {
       clearInterval(watch);

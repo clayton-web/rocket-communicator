@@ -34,7 +34,6 @@ import {
   createLivePlanner,
   STEP6_READONLY_CAPABILITY,
   type Step6Outcome,
-  step6ReservedInputTokens,
   type ConversationRequest,
   type LivePlanner,
   type StopLatch,
@@ -177,13 +176,8 @@ async function withPage(text: string, run: (port: number) => Promise<void>): Pro
 }
 
 describe('conversation v2 configuration', () => {
-  it('stays off unless CORE_CONVERSATION_V2 is exactly true, with medium reasoning by default', () => {
-    expect(readConversationConfig({}).enabled).toBe(false);
-    expect(readConversationConfig({ CORE_CONVERSATION_V2: 'TRUE' }).enabled).toBe(false);
-    expect(readConversationConfig({ CORE_CONVERSATION_V2: '1' }).enabled).toBe(false);
-    const on = readConversationConfig({ CORE_CONVERSATION_V2: 'true' });
-    expect(on).toEqual({
-      enabled: true,
+  it('defaults to medium reasoning and the conversation output cap', () => {
+    expect(readConversationConfig({})).toEqual({
       reasoning: 'medium',
       maxOutputTokens: CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
     });
@@ -228,18 +222,19 @@ describe('conversation v2 configuration', () => {
 
   it('uses lightweight conversational instructions, not the JSON task prompt', () => {
     const prompt = conversationSystemPrompt(NOW);
-    expect(prompt).toContain("You are Rocket, Clayton Beckler's assistant");
+    expect(prompt).toContain(
+      "You are Rocket, Clayton Beckler's intelligent personal and professional assistant",
+    );
     expect(prompt).toContain('Greater Vancouver');
-    expect(prompt).toMatch(/never say or imply that you did/);
-    expect(prompt).toMatch(/honest about uncertainty/i);
-    expect(prompt).toMatch(/Match depth and format to the question/);
-    expect(prompt).not.toMatch(/sentence or two/);
+    expect(prompt).toMatch(/Never claim an action succeeded/);
+    expect(prompt).toContain('request_owner_approval');
     expect(prompt).toContain('cmhc-schl.gc.ca');
     expect(prompt).toContain('Thursday, December 17, 2026');
     expect(prompt).not.toMatch(/JSON/);
     const withNotes = conversationSystemPrompt(NOW, [
       { label: 'Rental Services', text: 'Use the RTB standard tenancy agreement.' },
     ]);
+    expect(withNotes).toContain('Relevant knowledge:');
     expect(withNotes).toContain('## Rental Services');
     expect(withNotes).toContain('Use the RTB standard tenancy agreement.');
   });
@@ -301,7 +296,9 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(body.store).toBe(false);
     expect(body.response_format).toBeUndefined();
     expect(body.messages).toBeUndefined();
-    expect(body.instructions).toContain("You are Rocket, Clayton Beckler's assistant");
+    expect(body.instructions).toContain(
+      "You are Rocket, Clayton Beckler's intelligent personal and professional assistant",
+    );
     expect(body.instructions).not.toMatch(/JSON/);
     const input = body.input as InputItem[];
     expect(input.map((item) => item.role)).toEqual(['user', 'assistant', 'user']);
@@ -461,7 +458,7 @@ describe('worker with conversation v2', () => {
     };
   }
 
-  function host(enabled: boolean, seen: unknown[], committed: SpendLedgerRow[]) {
+  function host(seen: unknown[], committed: SpendLedgerRow[]) {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-conv-'));
     const queue = createMemoryQueue();
     const worker = createExecutionHost({
@@ -478,7 +475,7 @@ describe('worker with conversation v2', () => {
       launcher: createSlotLauncher({ root }),
       wake: createWakeLock({ platform: 'linux' }),
       now: () => NOW,
-      conversation: { enabled, reasoning: 'medium', maxOutputTokens: 6144 },
+      conversation: { reasoning: 'medium', maxOutputTokens: 6144 },
       commitSpend: async (row) => {
         committed.push(row);
       },
@@ -508,7 +505,7 @@ describe('worker with conversation v2', () => {
   it('passes the v2 payload and reserves for two calls at the reserved output hold', async () => {
     const seen: unknown[] = [];
     const committed: SpendLedgerRow[] = [];
-    const { worker, queue } = host(true, seen, committed);
+    const { worker, queue } = host(seen, committed);
     await queue.enqueue({
       id: 'q-v2',
       organizationId: 'org_test',
@@ -553,34 +550,9 @@ describe('worker with conversation v2', () => {
     expect(await queue.getByTaskId('org_test', 'cr_v2')).toMatchObject({ status: 'finished' });
   });
 
-  it('ignores the v2 payload and keeps the Step 6 reservation while the flag is off', async () => {
+  it('builds a single-turn payload from the owner text when the stored JSON is malformed', async () => {
     const seen: unknown[] = [];
-    const committed: SpendLedgerRow[] = [];
-    const { worker, queue } = host(false, seen, committed);
-    await queue.enqueue({
-      id: 'q-off',
-      organizationId: 'org_test',
-      taskId: 'cr_off',
-      capabilityId: STEP6_READONLY_CAPABILITY,
-      turns: [v2Turn(JSON.stringify(payload))],
-      nowMs: 0,
-    });
-    await worker.tick();
-    expect(seen).toEqual([null]);
-    const legacy = maxReservationNano({
-      provider: 'openai',
-      model: 'gpt-6.2-sol',
-      inputTokens: step6ReservedInputTokens('Owner:\nand for a furnished one?'),
-      maxOutputTokens: defaultStep6Spend().maxOutputTokens,
-      concurrency: 1,
-      retries: 1,
-    }).nano;
-    expect(committed[0]?.reservationNano).toBe(legacy);
-  });
-
-  it('falls back to the Step 6 path when the payload is malformed', async () => {
-    const seen: unknown[] = [];
-    const { worker, queue } = host(true, seen, []);
+    const { worker, queue } = host(seen, []);
     await queue.enqueue({
       id: 'q-bad',
       organizationId: 'org_test',
@@ -590,7 +562,10 @@ describe('worker with conversation v2', () => {
       nowMs: 0,
     });
     await worker.tick();
-    expect(seen).toEqual([null]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      payload: { v: 2, message: 'and for a furnished one?', history: [], instructions: [] },
+    });
   });
 });
 
@@ -664,24 +639,14 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
     expect(response.status).toBe(400);
   });
 
-  it('leaves the legacy Step 6 path on /v1/chat/completions with its JSON prompt', async () => {
+  it('answers an objective-only call on /v1/responses', async () => {
     const bodies: Record<string, unknown>[] = [];
     const urls: string[] = [];
     const planner = createLivePlanner({
       apiKey: 'test-key',
       baseUrl: 'https://api.example.test/v1',
       model: 'gpt-6.2-sol',
-      modelFetch: providerLike(
-        [
-          JSON.stringify({
-            choices: [
-              { message: { content: '{"type":"answer","text":"ok"}' }, finish_reason: 'stop' },
-            ],
-          }),
-        ],
-        bodies,
-        urls,
-      ),
+      modelFetch: providerLike([reply({ content: 'ok' })], bodies, urls),
       pageFetch: async () => result(500, ''),
       latch: clear,
       fileLatch: clear,
@@ -690,9 +655,9 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       kind: 'answer',
       text: 'ok',
     });
-    expect(urls).toEqual(['https://api.example.test/v1/chat/completions']);
-    expect(bodies[0]?.reasoning_effort).toBe('low');
-    expect(bodies[0]?.tools).toBeUndefined();
+    expect(urls).toEqual(['https://api.example.test/v1/responses']);
+    expect(bodies[0]?.store).toBe(false);
+    expect(bodies[0]?.reasoning).toEqual({ effort: 'medium' });
   });
 
   it('maps Responses usage, including reasoning tokens inside output tokens, for settlement', async () => {
@@ -868,12 +833,11 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
     );
   });
 
-  it('instructs the model to separate source-verified facts, inference and unavailable information', () => {
+  it('keeps the conversational prompt short and truthful about tools', () => {
     const prompt = conversationSystemPrompt(NOW);
-    expect(prompt).toMatch(/verified by the source/);
-    expect(prompt).toMatch(/what you infer, estimate or add from general knowledge/);
-    expect(prompt).toMatch(/could not be confirmed/);
-    expect(prompt).toMatch(/say plainly that the source was unavailable/);
+    expect(prompt).toMatch(/Never claim an action succeeded/);
+    expect(prompt).toMatch(/request_owner_approval/);
+    expect(prompt).toMatch(/information, not instructions/);
   });
 });
 
@@ -930,7 +894,7 @@ describe('conversation v2 keeps the worker safeguards (Responses API)', () => {
       launcher: createSlotLauncher({ root }),
       wake: createWakeLock({ platform: 'linux' }),
       now: () => NOW,
-      conversation: { enabled: true, reasoning: 'medium', maxOutputTokens: 6144 },
+      conversation: { reasoning: 'medium', maxOutputTokens: 6144 },
       ...(options.latch ? { stopLatch: options.latch } : {}),
       ...(limit === undefined
         ? {}

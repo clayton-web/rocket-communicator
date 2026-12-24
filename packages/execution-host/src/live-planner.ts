@@ -4,17 +4,18 @@ import {
   assessStep6Browse,
   inspectResponse,
   isPrivateAddress,
-  STEP6_BROWSE_TARGETS,
   step6FallbackTarget,
   type Step6BrowseTarget,
 } from '@aicaa/s2-action';
 
 import {
   CONVERSATION_ANSWER_CHARS,
+  CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_TIMEOUT_MS,
   CONVERSATION_RESPONSE_TOOLS,
   conversationInput,
   conversationSystemPrompt,
+  payloadFromObjective,
   type ResponseInputMessage,
   type ConversationPayload,
   type ConversationReasoning,
@@ -25,7 +26,6 @@ import {
   pageReadableText,
   selectRelevantText,
 } from './page-text.js';
-import { STEP6_DEFAULT_MAX_OUTPUT_TOKENS } from './step6-spend.js';
 
 /** Exact enable flag. Any other value, including "TRUE" or "1", stays off. */
 export const STEP6_LIVE_PLANNER_FLAG = 'ROCKET_STEP6_LIVE_PLANNER';
@@ -40,12 +40,6 @@ export const ORG_STOP_LATCH_PATH = '/var/lib/rocket/org-stop';
 const DEFAULT_MODEL = 'gpt-6.2-sol';
 const DEFAULT_BASE = 'https://api.openai.com/v1';
 const MAX_PAGE_CHARS = 4_000;
-const MAX_ANSWER_CHARS = 2_000;
-/**
- * Objective clip. 3,000 so G1 asks may carry relevant instructions and context when the web
- * sets CORE_G1_OBJECTIVE_CAP; the web never queues more than 2,000 otherwise. Answers stay 2,000.
- */
-export const MAX_OBJECTIVE_CHARS = 3_000;
 const MAX_MODEL_CHARS = 32_000;
 /**
  * Whole-answer deadline: the model call plus at most one page read. Reasoning
@@ -54,12 +48,6 @@ const MAX_MODEL_CHARS = 32_000;
  * it waits, and a stale host would have its running task interrupted.
  */
 const FETCH_TIMEOUT_MS = 60_000;
-/**
- * Chat Completions reasoning effort. GPT-6.2 Sol rejects `none`; `low` keeps
- * reasoning tokens well inside the output cap for a short JSON reply.
- * https://developers.openai.com/api/docs/guides/reasoning
- */
-export const STEP6_REASONING_EFFORT = 'low';
 /** Provider error bodies are read only this far, to pull the type and code. */
 const MAX_ERROR_CHARS = 4_000;
 const MAX_REDIRECTS = 3;
@@ -168,28 +156,8 @@ export interface LivePlanner {
   answer(input: {
     readonly objective: string;
     readonly signal?: AbortSignal;
-    /** Conversation v2 (CORE_CONVERSATION_V2). Absent keeps the Step 6 JSON path. */
     readonly conversation?: ConversationRequest;
   }): Promise<Step6Outcome>;
-}
-
-/** Characters sent to the model: the system prompt plus the clipped objective. */
-export function step6ModelPromptChars(objective: string): number {
-  return systemPrompt().length + clip(objective.trim(), MAX_OBJECTIVE_CHARS).length;
-}
-
-/**
- * Ceiling for billed input tokens. One token per UTF-8 byte, plus framing for
- * each chat message and the reply primer. This is larger than a chars/4 estimate.
- */
-export const STEP6_MESSAGE_OVERHEAD_TOKENS = 4;
-export const STEP6_REPLY_PRIMING_TOKENS = 3;
-
-export function step6ReservedInputTokens(objective: string): number {
-  const system = systemPrompt();
-  const user = clip(objective.trim(), MAX_OBJECTIVE_CHARS);
-  const bytes = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(user, 'utf8');
-  return bytes + 2 * STEP6_MESSAGE_OVERHEAD_TOKENS + STEP6_REPLY_PRIMING_TOKENS;
 }
 
 /** systemd loads `/etc/rocket/worker.env`. The rocket user cannot open that root-only file. */
@@ -272,30 +240,6 @@ export interface LivePlannerOptions {
 
 function clip(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
-}
-
-function targetLines(): string {
-  return STEP6_BROWSE_TARGETS.filter((target) => target.id !== 'weather-fallback')
-    .map((target) => `- ${target.id}: ${target.hosts.join(', ')} (${target.role})`)
-    .join('\n');
-}
-
-/** The Step 6 system prompt (exported for the conversation comparison harness). */
-export function step6SystemPrompt(): string {
-  return systemPrompt();
-}
-
-function systemPrompt(): string {
-  return [
-    'You are Rocket Core on a read-only Step 6 task.',
-    'Reply with one JSON object and no other text.',
-    'Use {"type":"answer","text":"..."} for an informational answer.',
-    'Use {"type":"browse","url":"https://..."} to read one page on a permitted host.',
-    'Permitted hosts:',
-    targetLines(),
-    'If the task would send, book, pay, sign, post, or change a record, reply {"type":"consequential","summary":"..."}.',
-    'Do not invent another host.',
-  ].join('\n');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -936,106 +880,22 @@ async function answerConversation(
 }
 
 export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
-  const maxOutputTokens = options.maxOutputTokens ?? STEP6_DEFAULT_MAX_OUTPUT_TOKENS;
   return {
     model: options.model,
     async answer(input) {
       if (input.conversation) return answerConversation(options, input.conversation, input.signal);
-      if (await stopped(options)) return { kind: 'stopped', sent: false };
-      const objective = input.objective.trim();
-      if (objective.length === 0) return { kind: 'refused', reason: 'missing-objective' };
-      const bound = bindSignal(options, input.signal);
-      try {
-        let raw = '';
-        let httpStatus = 0;
-        try {
-          if (bound.signal.aborted || input.signal?.aborted || options.signal?.aborted) {
-            return { kind: 'stopped', sent: false };
-          }
-          const response = await options.modelFetch(`${options.baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              authorization: `Bearer ${options.apiKey}`,
-              'content-type': 'application/json',
-            },
-            body: JSON.stringify({
-              model: options.model,
-              max_completion_tokens: maxOutputTokens,
-              reasoning_effort: STEP6_REASONING_EFFORT,
-              messages: [
-                { role: 'system', content: systemPrompt() },
-                { role: 'user', content: clip(objective, MAX_OBJECTIVE_CHARS) },
-              ],
-            }),
-            redirect: 'error',
-            signal: bound.signal,
-          });
-          httpStatus = response.status;
-          const ok = httpStatus >= 200 && httpStatus < 300;
-          raw = await readCapped(
-            response.body,
-            ok ? MAX_MODEL_CHARS : MAX_ERROR_CHARS,
-            bound.signal,
-          );
-        } catch {
-          if ((await stopped(options)) || input.signal?.aborted || options.signal?.aborted) {
-            return { kind: 'stopped' };
-          }
-          return { kind: 'refused', reason: 'model-unreachable' };
-        }
-        if (await stopped(options)) return { kind: 'stopped' };
-        if (httpStatus < 200 || httpStatus >= 300) {
-          return { kind: 'refused', reason: step6ProviderErrorReason(httpStatus, raw) };
-        }
-        let parsed: unknown;
-        let usage: Step6TokenUsage | null = null;
-        try {
-          const envelope = JSON.parse(raw) as {
-            choices?: { message?: { content?: string | null }; finish_reason?: unknown }[];
-            usage?: unknown;
-          };
-          usage = providerUsage(envelope.usage);
-          const choice = envelope.choices?.[0];
-          const content = choice?.message?.content ?? '';
-          const finish = providerToken(choice?.finish_reason);
-          if (content.trim().length === 0 && finish && finish !== 'stop') {
-            // e.g. the cap was spent on reasoning (`length`) or a content filter.
-            return withUsage({ kind: 'refused', reason: `model-incomplete:${finish}` }, usage);
-          }
-          parsed = JSON.parse(content);
-        } catch {
-          return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
-        }
-        if (!isRecord(parsed) || typeof parsed.type !== 'string') {
-          return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
-        }
-        if (parsed.type === 'answer' && typeof parsed.text === 'string' && parsed.text.trim()) {
-          return withUsage(
-            { kind: 'answer', text: clip(parsed.text.trim(), MAX_ANSWER_CHARS) },
-            usage,
-          );
-        }
-        if (parsed.type === 'browse' && typeof parsed.url === 'string') {
-          return withUsage(await browse(options, parsed.url, bound.signal), usage);
-        }
-        if (parsed.type === 'consequential') {
-          const summary = typeof parsed.summary === 'string' ? clip(parsed.summary, 500) : '';
-          return withUsage({ kind: 'needs_gate', summary }, usage);
-        }
-        return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage);
-      } catch {
-        if (
-          (await stopped(options)) ||
-          input.signal?.aborted ||
-          options.signal?.aborted ||
-          bound.signal.aborted
-        ) {
-          return { kind: 'stopped' };
-        }
-        return { kind: 'refused', reason: 'read-failed' };
-      } finally {
-        bound.close();
-      }
+      const payload = payloadFromObjective(input.objective);
+      if (!payload) return { kind: 'refused', reason: 'missing-objective' };
+      return answerConversation(
+        options,
+        {
+          payload,
+          reasoning: 'medium',
+          maxOutputTokens: options.maxOutputTokens ?? CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+          nowMs: Date.now(),
+        },
+        input.signal,
+      );
     },
   };
 }

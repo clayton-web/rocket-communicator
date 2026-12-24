@@ -15,7 +15,6 @@ import {
   CONVERSATION_V2_CONTEXT_TURNS,
   CONVERSATION_V2_PAYLOAD_CHARS_MAX,
   assembleConversationV2,
-  conversationV2Enabled,
   estimateTokens,
 } from '@/lib/core/conversation-v2';
 import { conversationFolderInstructions } from '@/lib/core/g1/conversation-knowledge';
@@ -41,12 +40,6 @@ function post(body: unknown): Request {
 }
 
 describe('conversation v2 assembly', () => {
-  it('is off unless CORE_CONVERSATION_V2 is exactly true', () => {
-    expect(conversationV2Enabled({})).toBe(false);
-    expect(conversationV2Enabled({ CORE_CONVERSATION_V2: 'TRUE' })).toBe(false);
-    expect(conversationV2Enabled({ CORE_CONVERSATION_V2: 'true' })).toBe(true);
-  });
-
   it('keeps whole turns as chat messages, oldest first, without the 300/600 clipping', () => {
     const longAnswer = 'A'.repeat(3_000);
     const built = assembleConversationV2('And the deposit?', [
@@ -129,10 +122,6 @@ describe('ask turn with conversation v2', () => {
   afterEach(async () => {
     setOperationalLogSinkForTests(null);
     delete process.env.CORE_ENABLED;
-    delete process.env.CORE_CONVERSATION_V2;
-    delete process.env.CORE_G1_RELAY;
-    delete process.env.CORE_G1_RELAY_CHAT;
-    delete process.env.CORE_G1_UNIFIED;
     setCoreIndexForTests(null);
     resetDbRuntimeForTests();
     resetDbClientForTests();
@@ -173,19 +162,7 @@ describe('ask turn with conversation v2', () => {
     return (await response.json()) as { requestId: string };
   }
 
-  it('flag off: queues exactly the legacy row (no v2 payload)', async () => {
-    const first = await ask('v2-off-0001', 'What is a strata form B?');
-    const signals = await queued(first.requestId);
-    expect(signals.domText).toBe('Owner:\nWhat is a strata form B?');
-    expect(signals.extractedData).toBeNull();
-    const execution = await db.prisma.coreExecution.findFirst({
-      where: { requestId: first.requestId },
-    });
-    expect(execution?.contextRefs).toEqual({ conversationRequestIds: [] });
-  });
-
-  it('flag on: queues native history, folder notes, and the owner message for recovery', async () => {
-    process.env.CORE_CONVERSATION_V2 = 'true';
+  it('queues native history, folder notes, and the owner message for recovery', async () => {
     const a = await ask('v2-on-a001', 'Showing at 535 E Keith on Saturday, any prep tips?');
     const longAnswer = 'Prep tip. '.repeat(150);
     await answer(a.requestId, longAnswer, '2026-12-15T20:00:00.000Z');
@@ -219,12 +196,11 @@ describe('ask turn with conversation v2', () => {
     const note = await db.prisma.coreAuditEvent.findFirst({
       where: { requestId: b.requestId, action: 'ask_enqueued' },
     });
-    expect(note?.note).toContain('conversation v2');
+    expect(note?.note).toContain('read-only worker answer');
     expect(note?.note).not.toContain('Sunday');
   });
 
   it('accepts a pasted message up to ASK_MESSAGE_MAX and keeps later-turn continuity', async () => {
-    process.env.CORE_CONVERSATION_V2 = 'true';
     const pasted = `Please review this email:\n${'Clause text. '.repeat(400)}`
       .slice(0, ASK_MESSAGE_MAX)
       .trim();
@@ -242,10 +218,7 @@ describe('ask turn with conversation v2', () => {
     ]);
   });
 
-  it('does not relay ordinary chat while Conversation v2 is on', async () => {
-    process.env.CORE_CONVERSATION_V2 = 'true';
-    process.env.CORE_G1_UNIFIED = 'true';
-    process.env.CORE_G1_RELAY = 'true';
+  it('queues ordinary chat, including rental wording, on the worker path', async () => {
     const asked = await ask('v2-norelays-01', 'Find rental comps for a synthetic Testville condo');
     const signals = await queued(asked.requestId);
     expect(signals.extractedData).toBeTruthy();

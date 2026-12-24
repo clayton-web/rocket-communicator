@@ -19,8 +19,7 @@ import {
   assembleAskPrompt,
   ownerMessageFrom,
 } from '@/lib/core/ask';
-import { STEP6_OBJECTIVE_CAP, step6ConversationPrompt } from '@/lib/core/step6-queue';
-import { performTurn } from '@/lib/core/turn-service';
+import { STEP6_OBJECTIVE_CAP } from '@/lib/core/step6-queue';
 import { resetDbClientForTests, setDbForTests } from '@/lib/db/server';
 import { resetDbRuntimeForTests, setDbRuntimeForTests } from '@/lib/db/runtime-db';
 import { setOperationalLogSinkForTests } from '@/lib/observability/log';
@@ -89,10 +88,9 @@ describe('ask prompt assembly', () => {
       ownerMessageFrom(prompt.replace('strata', 'Strata'), askDescription(message)),
     ).toBeNull();
     expect(ownerMessageFrom(null, askDescription(message))).toBeNull();
-    const legacy = step6ConversationPrompt('What is the vacancy rate?', 'Prior text.');
     expect(
       ownerMessageFrom(
-        legacy,
+        'Owner:\nWhat is the vacancy rate?',
         `step6.readonly v1; objective ${sha256Hex('What is the vacancy rate?')}`,
       ),
     ).toBe('What is the vacancy rate?');
@@ -135,8 +133,29 @@ describe('ask turn and conversation routes', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.capability_id).toBe('step6.readonly');
-    const turns = rows[0]?.turns as Array<{ signals: { domText: string } }>;
+    const turns = rows[0]?.turns as Array<{
+      signals: { domText: string; extractedData: string | null };
+    }>;
     return turns[0]?.signals.domText ?? '';
+  }
+
+  async function queuedExtracted(requestId: string) {
+    const rows = await db.prisma.$queryRawUnsafe<Array<{ turns: unknown }>>(
+      `SELECT turns FROM execution_task_queue WHERE task_id = $1 AND control IS NULL`,
+      requestId,
+    );
+    const turns = rows[0]?.turns as Array<{ signals: { extractedData: string | null } }>;
+    return turns[0]?.signals.extractedData ?? '';
+  }
+
+  async function queuedRaw(requestId: string) {
+    return JSON.parse((await queuedExtracted(requestId)) || '{}') as {
+      history: Array<{ role: string; content: string }>;
+    };
+  }
+
+  async function queuedPayload(requestId: string) {
+    return queuedRaw(requestId);
   }
 
   async function answer(requestId: string, text: string, at: string): Promise<void> {
@@ -246,67 +265,39 @@ describe('ask turn and conversation routes', () => {
     expect(d.body.parentRequestId).toBe(a.body.requestId);
 
     const prompt = await queuedPrompt(c.body.requestId);
-    expect(prompt.startsWith('Owner:\nWhich are vacant?')).toBe(true);
-    expect(prompt).toContain('Owner: How many units are at 535 E Keith?');
-    expect(prompt).toContain('Rocket: There are 12 units.');
-    expect(prompt).not.toContain('Draft a vacancy note');
+    expect(prompt).toBe('Owner:\nWhich are vacant?');
+    const payload = await queuedPayload(c.body.requestId);
+    expect(payload.history).toEqual([
+      { role: 'user', content: 'How many units are at 535 E Keith?' },
+      { role: 'assistant', content: 'There are 12 units.' },
+    ]);
     const execution = await db.prisma.coreExecution.findFirst({
       where: { requestId: c.body.requestId },
     });
-    expect(execution?.contextRefs).toEqual({ conversationRequestIds: [a.body.requestId] });
-    expect(execution?.contextDigest).toBe(sha256Hex(prompt));
+    expect(execution?.contextRefs).toMatchObject({ conversationRequestIds: [a.body.requestId] });
+    expect(execution?.contextDigest).toBe(
+      sha256Hex(`${prompt}\n${await queuedExtracted(c.body.requestId)}`),
+    );
   });
 
-  it('links an existing step6 follow-up past a cancelled run', async () => {
-    const base = { organizationId: owner.organizationId, actorId: owner.ownerId };
-    const first = await performTurn(
-      {
-        ...base,
-        idempotencyKey: 'legacy-run-1',
-        kind: 'run',
-        capabilityId: 'step6.readonly',
-        objective: 'First',
-        targetUrl: 'http://127.0.0.1:9/x',
-      },
-      { db: db.prisma },
-    );
-    await answer(first.requestId, 'First answer.', '2026-12-15T20:00:00.000Z');
-    const second = await performTurn(
-      {
-        ...base,
-        idempotencyKey: 'legacy-run-2',
-        kind: 'run',
-        capabilityId: 'step6.readonly',
-        objective: 'Second',
-        parentRequestId: first.requestId,
-        targetUrl: 'http://127.0.0.1:9/x',
-      },
-      { db: db.prisma },
-    );
-    await performTurn(
-      {
-        ...base,
-        idempotencyKey: 'legacy-cancel-2',
+  it('links an ask follow-up past a cancelled turn', async () => {
+    const first = await ask('ask-follow-1', 'First');
+    await answer(first.body.requestId, 'First answer.', '2026-12-15T20:00:00.000Z');
+    const second = await ask('ask-follow-2', 'Second', first.body.requestId);
+    await turn(
+      post({
+        idempotencyKey: 'ask-follow-cancel',
         kind: 'cancel',
-        parentRequestId: second.requestId,
-      },
-      { db: db.prisma },
+        parentRequestId: second.body.requestId,
+      }),
     );
-    const third = await performTurn(
-      {
-        ...base,
-        idempotencyKey: 'legacy-run-3',
-        kind: 'run',
-        capabilityId: 'step6.readonly',
-        objective: 'Third',
-        parentRequestId: second.requestId,
-        targetUrl: 'http://127.0.0.1:9/x',
-      },
-      { db: db.prisma },
-    );
-    const stored = await db.prisma.coreRequest.findFirst({ where: { id: third.requestId } });
-    expect(stored?.parentId).toBe(first.requestId);
-    expect(await queuedPrompt(third.requestId)).toContain('First answer.');
+    const third = await ask('ask-follow-3', 'Third', second.body.requestId);
+    const stored = await db.prisma.coreRequest.findFirst({ where: { id: third.body.requestId } });
+    expect(stored?.parentId).toBe(first.body.requestId);
+    expect((await queuedPayload(third.body.requestId)).history).toEqual([
+      { role: 'user', content: 'First' },
+      { role: 'assistant', content: 'First answer.' },
+    ]);
   });
 
   it('refuses cancel on a completed request with 409 and keeps the replay of an earlier cancel', async () => {
@@ -440,28 +431,7 @@ describe('ask turn and conversation routes', () => {
     expect(Object.keys(otherBody).sort()).toEqual(Object.keys(missingBody).sort());
     expect(JSON.stringify(otherBody)).not.toContain('Private');
 
-    // A step6 run cannot take another user's request as its parent.
-    const otherActor = { organizationId: owner.organizationId, actorId: 'owner-2' };
-    const run = (key: string, parentRequestId: string) =>
-      performTurn(
-        {
-          ...otherActor,
-          idempotencyKey: key,
-          kind: 'run',
-          capabilityId: 'step6.readonly',
-          objective: 'Continue',
-          parentRequestId,
-          targetUrl: 'http://127.0.0.1:9/synthetic',
-        },
-        { db: db.prisma },
-      );
-    await expect(run('run-actor-borrow', a.body.requestId)).rejects.toThrow(
-      'Core request was not found in this organization.',
-    );
-    await expect(run('run-actor-missing', 'cr_does_not_exist')).rejects.toThrow(
-      'Core request was not found in this organization.',
-    );
-    // An ask cannot either (unchanged).
+    // An ask cannot take another user's request as its parent.
     expect((await ask('ask-actor-borrow', 'Use theirs', a.body.requestId)).response.status).toBe(
       404,
     );
@@ -554,9 +524,11 @@ describe('ask turn and conversation routes', () => {
     });
     const c = await ask('ask-ret-c1', 'New question', h.body.requestId);
     const prompt = await queuedPrompt(c.body.requestId);
-    expect(prompt).toContain('Held question');
-    expect(prompt).not.toContain('Expired question');
-    expect(prompt).not.toContain('Expired answer');
+    expect(prompt).toBe('Owner:\nNew question');
+    const history = (await queuedPayload(c.body.requestId)).history.map((item) => item.content);
+    expect(history).toContain('Held question');
+    expect(history).not.toContain('Expired question');
+    expect(history).not.toContain('Expired answer');
 
     const page = await (
       await conversation(get(`/api/v1/core/conversation?requestId=${c.body.requestId}`))
