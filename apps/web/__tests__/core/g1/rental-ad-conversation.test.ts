@@ -119,7 +119,7 @@ describe('rental-ad conversation on the native ask path', () => {
         content: 'Synthetic comps: 4 units, $2,800 to $3,050, links listed.',
       },
     ]);
-    expect(next.instructions[0]?.text).toContain('OTD-09');
+    expect(next.instructions[0]?.text).toContain('Craigslist');
     expect(next.instructions[0]?.text).toContain('OTD-17');
 
     const page = await conversation(

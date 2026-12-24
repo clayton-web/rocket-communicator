@@ -40,17 +40,21 @@ describe('routing and source policy', () => {
     expect(routeTurn).toHaveLength(1);
     expect(JSON.stringify(routeTurn('research comps'))).not.toMatch(/bot/i);
   });
-  it('never fetches restricted sources', () => {
-    expect(routeTurn('Search craigslist for comps')).toEqual({
-      route: 'core_explains',
-      reason: 'restricted_source',
+  it('lets rental research mention Craigslist and Paragon, and still refuses Facebook Marketplace', () => {
+    expect(routeTurn('Search craigslist for comps')).toMatchObject({
+      route: 'assistant',
+      folders: ['rental-services'],
     });
     expect(
       routeTurn('Look up comps at https://www.rew.ca/x and https://vancouver.craigslist.org/abc'),
-    ).toEqual({ route: 'core_explains', reason: 'restricted_source' });
+    ).toMatchObject({ route: 'assistant' });
     expect(
       deniedSourcesIn('see https://bcres.paragonrels.com/a and https://www.realtor.ca/b'),
-    ).toEqual(['mls', 'paragon']);
+    ).toEqual([]);
+    expect(routeTurn('Search Facebook Marketplace for comps')).toEqual({
+      route: 'core_explains',
+      reason: 'restricted_source',
+    });
   });
   it('sends consequential requests to the approval flow', () => {
     expect(routeTurn('Publish the ad now')).toEqual({
@@ -58,10 +62,14 @@ describe('routing and source policy', () => {
       reason: 'consequential',
     });
   });
-  it('strips restricted links from results', () => {
-    const r = stripDeniedLinks('A https://www.rew.ca/1 B https://vancouver.craigslist.org/2');
-    expect(r.removed).toEqual(['craigslist']);
-    expect(r.text).toContain('https://www.rew.ca/1');
-    expect(r.text).not.toContain('craigslist.org');
+  it('keeps Craigslist links and strips Facebook Marketplace links', () => {
+    const kept = stripDeniedLinks('A https://www.rew.ca/1 B https://vancouver.craigslist.org/2');
+    expect(kept.removed).toEqual([]);
+    expect(kept.text).toContain('craigslist.org');
+    const stripped = stripDeniedLinks(
+      'A https://www.rew.ca/1 B https://www.facebook.com/marketplace',
+    );
+    expect(stripped.removed).toEqual(['facebook']);
+    expect(stripped.text).not.toContain('facebook.com');
   });
 });

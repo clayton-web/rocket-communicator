@@ -1718,9 +1718,11 @@ describe('host loop', () => {
         maxOutputTokens: reservedOutput,
         concurrency: 1,
         retries: 1,
-      }).nano;
+      }).nano *
+        7 +
+      8 * 10_000_000;
     expect(defaultStep6Spend().maxOutputTokens).toBe(4096);
-    expect(expected).toBeLessThan(0.2 * 1_000_000_000);
+    expect(expected).toBeLessThan(2.4 * 1_000_000_000);
     const run = async (limitUsd: number) => {
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-default-'));
       const queue = createMemoryQueue();

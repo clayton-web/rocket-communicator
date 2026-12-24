@@ -5,7 +5,7 @@ import { routeTurn } from '@/lib/core/g1/policy';
 // All data here is synthetic.
 
 describe('instruction folders', () => {
-  it('loads the three folders with OTD-09 and OTD-17 in the text', () => {
+  it('loads the three folders with rental-source and OTD-17 guidance in the text', () => {
     const rental = loadFolder('rental-services');
     expect(rental.map((e) => e.id)).toEqual([
       'sources',
@@ -16,7 +16,8 @@ describe('instruction folders', () => {
       'photos',
       'workflow',
     ]);
-    expect(rental.find((e) => e.id === 'sources')?.text).toContain('OTD-09');
+    expect(rental.find((e) => e.id === 'sources')?.text).toContain('Craigslist');
+    expect(rental.find((e) => e.id === 'sources')?.text).toContain('Paragon');
     expect(rental.find((e) => e.id === 'publishing')?.text).toContain('OTD-17');
     expect(loadFolder('documents').length).toBeGreaterThan(0);
     expect(loadFolder('administration').length).toBeGreaterThan(0);

@@ -180,7 +180,9 @@ describe('conversation v2 configuration', () => {
     expect(readConversationConfig({})).toEqual({
       reasoning: 'medium',
       maxOutputTokens: CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+      webSearch: true,
     });
+    expect(readConversationConfig({ CORE_CONVERSATION_WEB_SEARCH: 'false' }).webSearch).toBe(false);
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'low' }).reasoning).toBe('low');
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'high' }).reasoning).toBe('high');
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'none' }).reasoning).toBe(
@@ -228,7 +230,8 @@ describe('conversation v2 configuration', () => {
     expect(prompt).toContain('Greater Vancouver');
     expect(prompt).toMatch(/Never claim an action succeeded/);
     expect(prompt).toContain('request_owner_approval');
-    expect(prompt).toContain('cmhc-schl.gc.ca');
+    expect(prompt).toContain('read_page');
+    expect(prompt).not.toContain('cmhc-schl.gc.ca');
     expect(prompt).toContain('Thursday, December 17, 2026');
     expect(prompt).not.toMatch(/JSON/);
     const withNotes = conversationSystemPrompt(NOW, [
@@ -302,7 +305,7 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(body.instructions).not.toMatch(/JSON/);
     const input = body.input as InputItem[];
     expect(input.map((item) => item.role)).toEqual(['user', 'assistant', 'user']);
-    expect((body.tools as unknown[]).length).toBe(2);
+    expect((body.tools as unknown[]).length).toBe(3);
   });
 
   it('caps a very long answer at 8,000 characters', async () => {
@@ -361,7 +364,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       expect(outcome.answer).toContain('Source: https://www.cmhc-schl.gc.ca/rental');
       expect(outcome.usage).toMatchObject({ inputTokens: 2400, outputTokens: 500 });
       expect(bodies).toHaveLength(2);
-      expect(bodies[1]?.tool_choice).toBe('none');
+      expect(bodies[1]?.tool_choice).toBe('auto');
       const second = bodies[1]?.input as InputItem[];
       expect(second.at(-1)?.type).toBe('function_call_output');
       expect(second.at(-1)?.call_id).toBe('call_1');
@@ -374,14 +377,14 @@ describe('conversation v2 planner (mocked provider)', () => {
     });
   });
 
-  it('refuses a host outside the list without fetching, and still answers', async () => {
+  it('refuses a private address without fetching, and still answers', async () => {
     let fetched = 0;
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(
       [
         reply({
           content: null,
-          tool_calls: [toolCall('read_page', { url: 'https://evil.example/x' })],
+          tool_calls: [toolCall('read_page', { url: 'https://127.0.0.1/secret' })],
         }),
         reply({ content: 'I could not read that page, but generally...' }),
       ],
@@ -400,6 +403,34 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(second.at(-1)?.output).toMatch(/could not be read/);
     expect(second.at(-1)?.output).toMatch(/source was unavailable/);
     expect(outcome.kind === 'answer' && outcome.text).toContain('could not read that page');
+  });
+
+  it('reads a public host that was outside the old allowlist', async () => {
+    await withPage('Craigslist fixture listing: 2 bed in Mount Pleasant.', async (port) => {
+      const outcome = await planner(
+        [
+          reply({
+            content: null,
+            tool_calls: [
+              toolCall('read_page', { url: 'https://vancouver.craigslist.org/search/apa' }),
+            ],
+          }),
+          reply({ content: 'One listing is a 2 bed in Mount Pleasant.' }),
+        ],
+        [],
+        {
+          pageFetch: async (url: string, init: { signal: AbortSignal }) => {
+            const response = await fetch(url, { signal: init.signal });
+            return { status: response.status, headers: response.headers, body: response.body };
+          },
+          locatePage: () => `http://127.0.0.1:${port}/rental`,
+        },
+      ).answer({ objective: 'q', conversation: request() });
+      expect(outcome.kind).toBe('browse');
+      if (outcome.kind !== 'browse') return;
+      expect(outcome.host).toBe('vancouver.craigslist.org');
+      expect(outcome.answer).toContain('Mount Pleasant');
+    });
   });
 
   it('reports an empty reply cut off by the output cap, and provider errors by code', async () => {
@@ -533,15 +564,7 @@ describe('worker with conversation v2', () => {
     }).nano;
     const reserved = committed[0]?.reservationNano ?? 0;
     expect(reserved).toBeGreaterThan(2 * single);
-    const previousHold = maxReservationNano({
-      provider: 'openai',
-      model: 'gpt-6.2-sol',
-      inputTokens: firstInput,
-      maxOutputTokens: 6144,
-      concurrency: 1,
-      retries: 1,
-    }).nano;
-    expect(reserved).toBeLessThan(2 * previousHold);
+    expect(reserved).toBeLessThan(2.4 * 1_000_000_000);
     const settled = committed.at(-1);
     expect(settled?.inputTokens).toBe(2000);
     expect(settled?.outputTokens).toBe(400);
@@ -624,8 +647,13 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
     expect(body.reasoning).toEqual({ effort: 'medium' });
     expect(typeof body.instructions).toBe('string');
     const tools = body.tools as Record<string, unknown>[];
-    expect(tools.map((tool) => tool.name)).toEqual(['read_page', 'request_owner_approval']);
+    expect(tools.map((tool) => (tool.type === 'web_search' ? 'web_search' : tool.name))).toEqual([
+      'web_search',
+      'read_page',
+      'request_owner_approval',
+    ]);
     for (const tool of tools) {
+      if (tool.type === 'web_search') continue;
       expect(tool.type).toBe('function');
       expect(tool.function).toBeUndefined();
       expect(tool.parameters).toMatchObject({ type: 'object' });
@@ -674,7 +702,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       latch: clear,
       fileLatch: clear,
     }).answer({ objective: 'q', conversation: request() });
-    expect(outcome.usage).toEqual({
+    expect(outcome.usage).toMatchObject({
       inputTokens: 700,
       cachedInputTokens: 0,
       outputTokens: 250,

@@ -100,7 +100,8 @@ describe('conversation v2 assembly', () => {
       'Documents',
       'Administration',
     ]);
-    expect(notes[0]?.text).toContain('never search, scrape or open Craigslist');
+    expect(notes[0]?.text).toContain('Craigslist');
+    expect(notes[0]?.text).not.toContain('never search, scrape or open Craigslist');
     expect(notes.every((item) => item.text.length > 0 && item.text.length <= 4_000)).toBe(true);
   });
 });

@@ -165,7 +165,7 @@ describe('read-only conversation planner', () => {
     expect(seen).toEqual(['http://127.0.0.1:9/responses']);
   });
 
-  it('reads a permitted host through a local fixture and does not fetch prohibited hosts', async () => {
+  it('reads a public host through a local fixture and does not fetch a private address', async () => {
     await withFixture(
       { '/statcan': 'Fixture page: the population of Coquitlam is about 176,000 people.' },
       async (port) => {
@@ -201,9 +201,9 @@ describe('read-only conversation planner', () => {
       model: 'gpt-6.2-sol',
       latch: clear,
       fileLatch: clear,
-      modelFetch: browseThenAnswer('https://www.realtor.ca/map', 'That source is unavailable.'),
+      modelFetch: browseThenAnswer('https://127.0.0.1/secret', 'That source is unavailable.'),
       pageFetch: async () => {
-        throw new Error('prohibited host was fetched');
+        throw new Error('private host was fetched');
       },
     });
     expect(await blocked.answer({ objective: 'listings' })).toMatchObject({
@@ -272,7 +272,7 @@ describe('read-only conversation planner', () => {
     });
   });
 
-  it('refuses a redirect from a permitted host to a prohibited host', async () => {
+  it('refuses a redirect from a public host to a private address', async () => {
     const fetched: string[] = [];
     const planner = createLivePlanner({
       apiKey: 'test-key',
@@ -287,7 +287,7 @@ describe('read-only conversation planner', () => {
       pageFetch: async (url, init) => {
         expect(init.redirect).toBe('manual');
         fetched.push(url);
-        return textResult(302, '', { location: 'https://www.realtor.ca/map' });
+        return textResult(302, '', { location: 'https://127.0.0.1/secret' });
       },
     });
     expect(await planner.answer({ objective: 'population' })).toMatchObject({

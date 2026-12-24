@@ -29,8 +29,10 @@ import {
 } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import {
+  CONVERSATION_MAX_MODEL_CALLS,
   conversationReservedInputTokens,
   conversationReservedOutputTokens,
+  conversationReservedWebSearchNano,
   conversationSynthesisReservedInputTokens,
   parseConversationPayload,
   payloadFromObjective,
@@ -574,6 +576,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         : { cachedInputTokens: reported.cachedInputTokens }),
       outputTokens: reported.outputTokens,
       source: 'provider',
+      ...(typeof reported.toolFeeNano === 'number' ? { toolFeeNano: reported.toolFeeNano } : {}),
     };
   }
 
@@ -639,7 +642,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     const conversationNowMs = options.now();
     let reservationNano = 0;
     try {
-      // Worst case: the first call plus one page-synthesis call. Settlement uses
+      // Worst case: the reserved model calls plus web search fees. Settlement uses
       // the provider-reported usage of the calls made.
       const reservedOutput = conversationReservedOutputTokens(conversationConfig.maxOutputTokens);
       const first = maxReservationNano({
@@ -650,7 +653,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         concurrency: spend.concurrency,
         retries: spend.attempts,
       }).nano;
-      const second = maxReservationNano({
+      const follow = maxReservationNano({
         provider: 'openai',
         model,
         inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
@@ -658,7 +661,10 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         concurrency: spend.concurrency,
         retries: spend.attempts,
       }).nano;
-      reservationNano = first + second;
+      reservationNano =
+        first +
+        follow * (CONVERSATION_MAX_MODEL_CALLS - 1) +
+        conversationReservedWebSearchNano(conversationConfig.webSearch !== false);
       if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
     } catch {
       refuseStep6(row, 'unpriced');
@@ -725,6 +731,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
     const stop = new AbortController();
     let cancelRequested = false;
+    const beat = setInterval(() => {
+      void heartbeat(options.now());
+    }, 15_000);
     const watch = setInterval(() => {
       void readLatch().then((next) => {
         if (next !== 'clear') stop.abort();
@@ -746,10 +755,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           reasoning: conversationConfig.reasoning,
           maxOutputTokens: conversationConfig.maxOutputTokens,
           nowMs: conversationNowMs,
+          webSearch: conversationConfig.webSearch !== false,
         },
       });
     } finally {
       clearInterval(watch);
+      clearInterval(beat);
     }
     step6.push({ taskId: row.taskId, outcome });
     const text =

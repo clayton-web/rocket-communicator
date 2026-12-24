@@ -21,7 +21,11 @@ import { readConversationConfig } from './conversation.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
-import { guestFirewallSuspended, verifyInstalledGuestFirewall } from './guest-firewall.js';
+import {
+  guestFirewallSuspended,
+  isolatedDevHost,
+  verifyInstalledGuestFirewall,
+} from './guest-firewall.js';
 import { classifyDatabaseError } from './db-transient.js';
 import { runOnDatabase } from './session.js';
 import { defaultTransientFailureFile, fileTransientFailureLog } from './transient-failures.js';
@@ -170,6 +174,8 @@ export async function runHost(
             return { status: response.status, headers: response.headers, body: response.body };
           },
           latch: fileStopLatch(),
+          webSearch: conversation.webSearch !== false,
+          browserEnv: workerEnv,
         })
       : undefined;
   delete env.OPENAI_API_KEY;
@@ -195,8 +201,10 @@ export async function runHost(
       launcher,
       once: args.once,
       signal: stop.signal,
-      guestFirewall: verifyInstalledGuestFirewall,
-      claimsSuspended: () => guestFirewallSuspended(),
+      guestFirewall: isolatedDevHost(workerEnv)
+        ? async () => 'present'
+        : verifyInstalledGuestFirewall,
+      claimsSuspended: isolatedDevHost(workerEnv) ? () => false : () => guestFirewallSuspended(),
       fileLatch: fileStopLatch(),
       livePlanner,
       step6Spend,
