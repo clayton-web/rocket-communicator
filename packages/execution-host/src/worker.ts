@@ -31,6 +31,7 @@ import {
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import {
   conversationReservedInputTokens,
+  conversationReservedOutputTokens,
   conversationSynthesisReservedInputTokens,
   parseConversationPayload,
   type ConversationConfig,
@@ -42,6 +43,19 @@ import { TRANSIENT_FAILURE_LIMIT, type TransientFailureLog } from './transient-f
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
 export const POLL_MS = 5_000;
+export const POLL_MS_MIN = 250;
+export const POLL_MS_MAX = 5_000;
+
+/** Optional faster queue pickup. Unset keeps the 5 s default. */
+export function readPollMs(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const raw = env.CORE_EXECUTION_POLL_MS?.trim() ?? '';
+  if (!/^[1-9]\d*$/.test(raw)) return POLL_MS;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < POLL_MS_MIN || parsed > POLL_MS_MAX) return POLL_MS;
+  return parsed;
+}
 
 const APPROVAL_ID = /^[A-Za-z0-9_.:~-]{1,64}$/;
 
@@ -623,11 +637,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       if (conversation && conversationConfig) {
         // Worst case for v2: the first call plus one page-synthesis call, each at the v2
         // output cap. Settlement uses the provider-reported usage of the calls made.
+        const reservedOutput = conversationReservedOutputTokens(conversationConfig.maxOutputTokens);
         const first = maxReservationNano({
           provider: 'openai',
           model,
           inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: conversationConfig.maxOutputTokens,
+          maxOutputTokens: reservedOutput,
           concurrency: spend.concurrency,
           retries: spend.attempts,
         }).nano;
@@ -635,7 +650,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           provider: 'openai',
           model,
           inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: conversationConfig.maxOutputTokens,
+          maxOutputTokens: reservedOutput,
           concurrency: spend.concurrency,
           retries: spend.attempts,
         }).nano;
@@ -1116,7 +1131,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     ticks: () => tickCount,
     shutdown,
     async serve(input) {
-      const pollMs = input.pollMs ?? POLL_MS;
+      const pollMs = input.pollMs ?? readPollMs();
       shutdownSignal = input.signal;
       let polls = 0;
       try {

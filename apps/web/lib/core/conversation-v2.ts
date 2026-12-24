@@ -4,10 +4,9 @@ import type { ContextTurn } from './ask';
  * Conversation v2 for ask turns (Director ruling, Dec 16 2026), web side.
  *
  * Off unless CORE_CONVERSATION_V2 is exactly "true" in the web environment. When on, the
- * ask flow still queues the legacy Step 6 prompt unchanged (the worker falls back to it
- * when its own flag is off) and adds a v2 payload in the same queue row: the owner's
- * message, relevant earlier turns of the same thread as real chat messages, and an
- * injection point for owner-confirmed instructions (instruction folders, preferences).
+ * ask flow queues the owner's message for history recovery and a v2 payload in the same
+ * queue row: the owner's message, earlier turns of the same thread as real chat messages,
+ * and owner-confirmed instructions (instruction folders, preferences, later learned notes).
  *
  * "Relevant" here is the thread itself: the most recent retained turns of the same
  * conversation, newest kept first, within a token budget. Nothing outside the thread is

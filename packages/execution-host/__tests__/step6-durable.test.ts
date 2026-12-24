@@ -84,6 +84,7 @@ describe('step 6 durable record', () => {
       });
       expect(execution?.status).toBe('completed');
       expect(execution?.outcomeKind).toBe('answer');
+      expect(execution?.durationMs).toBe(1_000);
       const note = await db.prisma.coreAuditEvent.findFirst({
         where: { requestId: created.record.id, action: 'step6_answer' },
       });

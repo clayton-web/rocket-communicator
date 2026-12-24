@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   containsNoRelaySecret,
+  isRelayChatEnabled,
   redactRelaySecrets,
   relayMode,
   resolveRelayEndpoint,
@@ -35,6 +36,13 @@ describe('relay credential access (server-only)', () => {
       ok: false,
       reason: 'relay_disabled',
     });
+  });
+  it('does not intercept ordinary chat while Conversation v2 is on, unless rollback is set', () => {
+    expect(isRelayChatEnabled({ ...env, CORE_CONVERSATION_V2: 'true' })).toBe(false);
+    expect(
+      isRelayChatEnabled({ ...env, CORE_CONVERSATION_V2: 'true', CORE_G1_RELAY_CHAT: 'true' }),
+    ).toBe(true);
+    expect(isRelayChatEnabled(env)).toBe(true);
   });
   it('resolves test access in synthetic mode and refuses it in production mode', () => {
     expect(resolveRelayEndpoint(bot, env)).toMatchObject({ ok: true });

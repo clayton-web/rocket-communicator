@@ -26,7 +26,13 @@ import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.j
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
 import { STEP6_READONLY_CAPABILITY, step6ReservedInputTokens } from '../src/live-planner.js';
 import { defaultStep6Spend } from '../src/step6-spend.js';
-import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
+import {
+  APPROVAL_WINDOW_MS,
+  POLL_MS,
+  createExecutionHost,
+  readPollMs,
+  type ApprovalVerifier,
+} from '../src/worker.js';
 
 const MINUTE = 60_000;
 
@@ -2018,5 +2024,14 @@ describe('queued cancel hook', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('execution poll interval', () => {
+  it('keeps the 5 s default and accepts a faster opt-in interval', () => {
+    expect(readPollMs({})).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '1000' })).toBe(1_000);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '100' })).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: 'nope' })).toBe(POLL_MS);
   });
 });

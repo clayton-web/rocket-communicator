@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ASK_CONTEXT_INTRO,
-  ASK_MESSAGE_MAX,
+  ASK_MESSAGE_MAX_LEGACY,
   assembleAskPrompt,
   ownerMessageFrom,
   askDescription,
@@ -101,8 +101,8 @@ describe('G1 ask assembly within the fixed cap', () => {
     }));
     for (const message of [
       'Find comps, recommend a rent, write the ad and edit the photos',
-      'comps '.repeat(Math.floor(ASK_MESSAGE_MAX / 6)).trim(),
-      'x'.repeat(ASK_MESSAGE_MAX),
+      'comps '.repeat(Math.floor(ASK_MESSAGE_MAX_LEGACY / 6)).trim(),
+      'x'.repeat(ASK_MESSAGE_MAX_LEGACY),
     ]) {
       const built = assembleG1AskPrompt(message, recent);
       expect(built.prompt.length).toBeLessThanOrEqual(STEP6_OBJECTIVE_CAP);

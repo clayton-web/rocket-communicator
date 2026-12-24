@@ -25,7 +25,7 @@ import { guestFirewallSuspended, verifyInstalledGuestFirewall } from './guest-fi
 import { classifyDatabaseError } from './db-transient.js';
 import { runOnDatabase } from './session.js';
 import { defaultTransientFailureFile, fileTransientFailureLog } from './transient-failures.js';
-import type { HostReport } from './worker.js';
+import { readPollMs, type HostReport } from './worker.js';
 
 /** A stop exit. systemd RestartPreventExitStatus must include this. */
 export const ORG_STOP_EXIT_STATUS = 77;
@@ -201,6 +201,7 @@ export async function runHost(
       livePlanner,
       step6Spend,
       conversation,
+      pollMs: readPollMs(workerEnv),
       transientFailures: fileTransientFailureLog(defaultTransientFailureFile(env)),
     });
   } finally {

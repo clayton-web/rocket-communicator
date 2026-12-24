@@ -14,6 +14,7 @@ import { setCoreIndexForTests } from '@/lib/core/core-db';
 import {
   ASK_CONTEXT_INTRO,
   ASK_MESSAGE_MAX,
+  ASK_MESSAGE_MAX_LEGACY,
   askDescription,
   assembleAskPrompt,
   ownerMessageFrom,
@@ -63,7 +64,7 @@ describe('ask prompt assembly', () => {
   });
 
   it('drops older context first when the message is long, and never exceeds the cap', () => {
-    const message = 'M'.repeat(ASK_MESSAGE_MAX);
+    const message = 'M'.repeat(ASK_MESSAGE_MAX_LEGACY);
     const recent = Array.from({ length: 6 }, (_, index) => ({
       requestId: `cr_${index}`,
       message: 'Q'.repeat(400),
@@ -212,6 +213,15 @@ describe('ask turn and conversation routes', () => {
     expect(
       await db.prisma.coreRequest.count({ where: { organizationId: owner.organizationId } }),
     ).toBe(0);
+  });
+
+  it('accepts a pasted ask up to ASK_MESSAGE_MAX and recovers the owner text', async () => {
+    const message = 'E'.repeat(ASK_MESSAGE_MAX);
+    const accepted = await ask('ask-key-paste', message);
+    expect(accepted.response.status).toBe(201);
+    expect(
+      ownerMessageFrom(await queuedPrompt(accepted.body.requestId), askDescription(message)),
+    ).toBe(message);
   });
 
   it('assembles recent turns of the same conversation and links past cancelled turns', async () => {

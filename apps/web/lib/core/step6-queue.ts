@@ -28,6 +28,12 @@ export const STEP6_OBJECTIVE_CAP = 2_000;
  */
 export const STEP6_G1_OBJECTIVE_MAX = 3_000;
 
+/**
+ * Queue storage cap for a Conversation v2 ask. History recovery reads the owner's full
+ * message from this row, so the stored prompt must hold ASK_MESSAGE_MAX plus "Owner:\n".
+ */
+export const STEP6_ASK_OBJECTIVE_MAX = 16_007;
+
 export function step6ConversationPrompt(objective: string, priorAnswer: string | null): string {
   const question = objective.trim();
   const owner = `Owner:\n${question}`;
@@ -103,7 +109,7 @@ export async function insertStep6Prompt(
     cap?: number;
   },
 ): Promise<void> {
-  const cap = Math.min(input.cap ?? STEP6_OBJECTIVE_CAP, STEP6_G1_OBJECTIVE_MAX);
+  const cap = Math.min(input.cap ?? STEP6_OBJECTIVE_CAP, STEP6_ASK_OBJECTIVE_MAX);
   if (input.prompt.length > cap) {
     throw new Error('step6 objective too long');
   }

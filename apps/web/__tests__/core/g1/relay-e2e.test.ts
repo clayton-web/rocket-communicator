@@ -99,6 +99,8 @@ describe('G1 relay: owner -> Rocket -> Grok Bot webhook -> callback -> Rocket (l
     setOperationalLogSinkForTests(null);
     for (const k of Object.keys(ENV)) delete process.env[k];
     delete process.env.CORE_G1_RELAY_INFLIGHT_LIMIT;
+    delete process.env.CORE_CONVERSATION_V2;
+    delete process.env.CORE_G1_RELAY_CHAT;
     setCoreIndexForTests(null);
     resetDbRuntimeForTests();
     resetDbClientForTests();
@@ -374,5 +376,16 @@ describe('G1 relay: owner -> Rocket -> Grok Bot webhook -> callback -> Rocket (l
     const t = await ask('relay-0601', 'Find rental comps for the synthetic Testville condo');
     expect(calls).toHaveLength(0);
     expect((await workerRows()).map((r) => r.task_id)).toEqual([t.requestId]);
+  });
+
+  it('Conversation v2 keeps ordinary chat off the relay unless CORE_G1_RELAY_CHAT restores it', async () => {
+    process.env.CORE_CONVERSATION_V2 = 'true';
+    const unified = await ask('relay-0701', 'Find rental comps for the synthetic Testville condo');
+    expect(calls).toHaveLength(0);
+    expect((await workerRows()).map((r) => r.task_id)).toEqual([unified.requestId]);
+
+    process.env.CORE_G1_RELAY_CHAT = 'true';
+    await ask('relay-0702', 'Find rental comps for a synthetic Testville loft');
+    expect(calls).toHaveLength(1);
   });
 });

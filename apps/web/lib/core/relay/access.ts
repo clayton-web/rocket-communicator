@@ -19,6 +19,17 @@ export function isRelayEnabled(env: RelayEnv = process.env): boolean {
   return env.CORE_G1_RELAY === 'true';
 }
 
+/**
+ * Ordinary chat uses Conversation v2 when that flag is on. Keyword relay interception
+ * stays available as a rollback: set CORE_G1_RELAY_CHAT=true (with CORE_G1_RELAY=true).
+ * When Conversation v2 is off, relay behaviour is unchanged.
+ */
+export function isRelayChatEnabled(env: RelayEnv = process.env): boolean {
+  if (!isRelayEnabled(env)) return false;
+  if (env.CORE_CONVERSATION_V2 === 'true' && env.CORE_G1_RELAY_CHAT !== 'true') return false;
+  return true;
+}
+
 /** Which relay access this deployment holds. Anything other than 'production' is 'synthetic'. */
 export function relayMode(env: RelayEnv = process.env): RelayAccessMode {
   return env.CORE_G1_RELAY_MODE === 'production' ? 'production' : 'synthetic';

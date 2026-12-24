@@ -265,7 +265,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         executionId: execution.id,
         status: next,
         completedAt: new Date(options.now()),
-        durationMs: 0,
+        durationMs: Math.max(0, options.now() - execution.startedAt.getTime()),
         outcomeKind: status === 'completed' ? kind : (stopReason ?? kind).slice(0, 64),
         verificationReference: reference,
         errorClass: status === 'completed' ? null : (stopReason ?? kind).slice(0, 64),

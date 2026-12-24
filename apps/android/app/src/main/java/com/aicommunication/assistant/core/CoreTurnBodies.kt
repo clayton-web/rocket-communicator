@@ -50,7 +50,7 @@ object CoreTurnBodies {
     }
 
     /** Longest owner message the ask contract accepts. */
-    const val ASK_MESSAGE_MAX = 1_800
+    const val ASK_MESSAGE_MAX = 16_000
 
     const val CONVERSATION_PAGE_SIZE = 20
 

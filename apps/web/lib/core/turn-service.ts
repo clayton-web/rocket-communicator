@@ -28,6 +28,7 @@ import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
 import {
   ASK_ANCESTOR_WALK,
   ASK_MODEL,
+  OWNER_PREFIX,
   askDescription,
   assembleAskPrompt,
   isAskDescription,
@@ -51,7 +52,9 @@ import {
   isG1UnifiedEnabled,
 } from './g1/assemble';
 import {
+  STEP6_ASK_OBJECTIVE_MAX,
   STEP6_CONVERSATION_CAPABILITY,
+  STEP6_OBJECTIVE_CAP,
   insertStep6Cancel,
   insertStep6Prompt,
   insertStep6Task,
@@ -61,7 +64,7 @@ import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
-import { isRelayEnabled } from './relay/access';
+import { isRelayChatEnabled } from './relay/access';
 import { readExecutionAvailability, type ExecutionAvailability } from './execution-availability';
 import {
   handleRelayCallback,
@@ -71,6 +74,7 @@ import {
   sweepOrganization,
   type CallbackResult,
 } from './relay/service';
+import { conversationFolderInstructions } from './g1/conversation-knowledge';
 import { routeTurn } from './g1/policy';
 import {
   AI_BROWSER_BUDGET,
@@ -1015,10 +1019,10 @@ async function performAsk(
           : undefined,
     );
     // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
-    // webhook; anything not fully configured, allowed and within limits stays with Core.
-    // The relay branch is unchanged and runs before any Core prompt is assembled.
-    const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
-    if (isRelayEnabled()) {
+    // webhook. Conversation v2 keeps ordinary chat on the native worker path unless
+    // CORE_G1_RELAY_CHAT=true restores keyword interception.
+    const g1 = !v2 && g1On ? assembleG1AskPrompt(message, recent) : null;
+    if (isRelayChatEnabled()) {
       const plan = await planRelay(db, runtime, {
         organizationId: command.organizationId,
         message,
@@ -1056,10 +1060,18 @@ async function performAsk(
         return present(db, command.organizationId, record.id, created.created, null);
       }
     }
-    // The legacy prompt is always queued: it is the worker's fallback when v2 is off there.
-    // With G1 unified on, that fallback is the G1 prompt, as on the relay branch.
-    const assembled = g1 ?? assembleAskPrompt(message, recent);
-    const conversation = v2 ? assembleConversationV2(message, recent) : null;
+    // Conversation v2 stores the owner message for history recovery and the native payload.
+    // The legacy/G1 prompt remains the worker fallback when v2 is off.
+    let assembled = v2
+      ? { prompt: `${OWNER_PREFIX}${message}`, included: [] as string[] }
+      : (g1 ?? assembleAskPrompt(message, recent));
+    const assembledCap = g1?.cap ?? STEP6_OBJECTIVE_CAP;
+    if (!v2 && assembled.prompt.length > assembledCap) {
+      assembled = { prompt: `${OWNER_PREFIX}${message}`, included: [] };
+    }
+    const conversation = v2
+      ? assembleConversationV2(message, recent, conversationFolderInstructions())
+      : null;
     const contextDigest = sha256Hex(
       conversation
         ? `${assembled.prompt}
@@ -1099,6 +1111,7 @@ ${conversation.json}`
                 conversationVersion: 2,
                 historyTurns: conversation.included.length,
                 contextTokensEstimate: conversation.contextTokens,
+                instructionLabels: conversation.payload.instructions.map((item) => item.label),
                 ...(g1
                   ? { instructionExcerpts: [...g1.sections], g1Route: g1.decision.route }
                   : {}),
@@ -1117,7 +1130,11 @@ ${conversation.json}`
           prompt: assembled.prompt,
           now: startedAt,
           conversation: conversation?.json ?? null,
-          ...(g1 ? { cap: g1.cap } : {}),
+          ...(assembled.prompt.length > STEP6_OBJECTIVE_CAP
+            ? { cap: Math.min(assembled.prompt.length, STEP6_ASK_OBJECTIVE_MAX) }
+            : g1
+              ? { cap: g1.cap }
+              : {}),
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,
@@ -1130,7 +1147,7 @@ ${conversation.json}`
           correlationId,
           note:
             (conversation
-              ? `Ask queued for one read-only worker answer (conversation v2). Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; legacy fallback ${assembled.included.length} turn(s), ${assembled.prompt.length} characters; digest ${contextDigest}.`
+              ? `Ask queued for one read-only worker answer (conversation v2). Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; ${conversation.payload.instructions.length} instruction note(s); digest ${contextDigest}.`
               : `Ask queued for one read-only worker answer. Context: ${assembled.included.length} earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`) +
             (g1 ? ` ${g1AuditNote(g1)}` : ''),
         });
