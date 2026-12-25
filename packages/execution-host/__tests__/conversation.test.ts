@@ -433,6 +433,38 @@ describe('conversation v2 planner (mocked provider)', () => {
     });
   });
 
+  it('returns a browser tool failure to the model instead of aborting the turn', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const outcome = await planner(
+      [
+        reply({
+          content: null,
+          tool_calls: [toolCall('browser_click', { selector: '#missing' })],
+        }),
+        reply({ content: 'The control was not on the page, so I stopped there.' }),
+      ],
+      bodies,
+      {
+        openBrowser: async () => ({
+          open: async () => 'opened',
+          read: async () => 'read',
+          click: async () => {
+            throw new Error('selector detached');
+          },
+          fill: async () => 'filled',
+          wait: async () => 'waited',
+          scroll: async () => 'scrolled',
+          close: async () => undefined,
+        }),
+      },
+    ).answer({ objective: 'q', conversation: request() });
+    expect(outcome.kind).toBe('answer');
+    expect(outcome.kind === 'answer' && outcome.text).toContain('control was not on the page');
+    expect(outcome.usage).toMatchObject({ inputTokens: 1800, outputTokens: 600 });
+    const second = bodies[1]?.input as InputItem[];
+    expect(second.at(-1)?.output).toMatch(/Browser browser_click failed: selector detached/);
+  });
+
   it('reports an empty reply cut off by the output cap, and provider errors by code', async () => {
     const cut = await planner([reply({ content: '' }, undefined, 'incomplete')], []).answer({
       objective: 'q',

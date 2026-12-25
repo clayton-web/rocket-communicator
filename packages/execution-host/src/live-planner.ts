@@ -779,30 +779,35 @@ function unavailableNote(reason: string): string {
 }
 
 async function runBrowserTool(browser: ConversationBrowser, call: ToolCall): Promise<string> {
-  if (call.name === 'browser_open') {
-    return browser.open(typeof call.args.url === 'string' ? call.args.url : '');
+  try {
+    if (call.name === 'browser_open') {
+      return await browser.open(typeof call.args.url === 'string' ? call.args.url : '');
+    }
+    if (call.name === 'browser_read') return await browser.read();
+    if (call.name === 'browser_click') {
+      return await browser.click({
+        selector: typeof call.args.selector === 'string' ? call.args.selector : undefined,
+        text: typeof call.args.text === 'string' ? call.args.text : undefined,
+      });
+    }
+    if (call.name === 'browser_fill') {
+      return await browser.fill(
+        typeof call.args.selector === 'string' ? call.args.selector : '',
+        typeof call.args.value === 'string' ? call.args.value : '',
+      );
+    }
+    if (call.name === 'browser_wait') {
+      const ms = typeof call.args.ms === 'number' ? call.args.ms : 1_000;
+      return await browser.wait(ms);
+    }
+    if (call.name === 'browser_scroll') {
+      return await browser.scroll(call.args.direction === 'up' ? 'up' : 'down');
+    }
+    return `Unknown browser tool ${call.name}.`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'browser tool failed';
+    return `Browser ${call.name} failed: ${message}`.slice(0, 500);
   }
-  if (call.name === 'browser_read') return browser.read();
-  if (call.name === 'browser_click') {
-    return browser.click({
-      selector: typeof call.args.selector === 'string' ? call.args.selector : undefined,
-      text: typeof call.args.text === 'string' ? call.args.text : undefined,
-    });
-  }
-  if (call.name === 'browser_fill') {
-    return browser.fill(
-      typeof call.args.selector === 'string' ? call.args.selector : '',
-      typeof call.args.value === 'string' ? call.args.value : '',
-    );
-  }
-  if (call.name === 'browser_wait') {
-    const ms = typeof call.args.ms === 'number' ? call.args.ms : 1_000;
-    return browser.wait(ms);
-  }
-  if (call.name === 'browser_scroll') {
-    return browser.scroll(call.args.direction === 'up' ? 'up' : 'down');
-  }
-  return `Unknown browser tool ${call.name}.`;
 }
 
 /**
@@ -820,6 +825,7 @@ async function answerConversation(
   const bound = bindSignal(options, outer, CONVERSATION_TIMEOUT_MS);
   const webSearch = conversation.webSearch ?? options.webSearch ?? true;
   let browser: ConversationBrowser | null = null;
+  let usage: Step6TokenUsage | null = null;
   try {
     const browserConfig = options.browserEnv
       ? readConversationBrowserConfig(options.browserEnv)
@@ -843,7 +849,6 @@ async function answerConversation(
       store: false,
       ...(webSearch ? { max_tool_calls: CONVERSATION_MAX_WEB_SEARCHES } : {}),
     };
-    let usage: Step6TokenUsage | null = null;
     let lastPage: { url: string; host: string; text: string } | null = null;
     let searches = 0;
     for (let step = 0; step < CONVERSATION_MAX_MODEL_CALLS; step += 1) {
@@ -943,7 +948,7 @@ async function answerConversation(
     ) {
       return { kind: 'stopped' };
     }
-    return { kind: 'refused', reason: 'read-failed' };
+    return withUsage({ kind: 'refused', reason: 'read-failed' }, usage);
   } finally {
     if (browser) await browser.close().catch(() => undefined);
     bound.close();
