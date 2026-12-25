@@ -51,6 +51,7 @@ export {
   readConversationBrowserConfig,
   type ConversationBrowser,
   type ConversationBrowserConfig,
+  type ConversationScreenshot,
 } from './conversation-browser.js';
 export { addressProblem, isPrivateAddress, parseNetworkDeny } from './destinations.js';
 export { forwardExact, systemRootBundle, type BridgeOutcome } from './bridge.js';

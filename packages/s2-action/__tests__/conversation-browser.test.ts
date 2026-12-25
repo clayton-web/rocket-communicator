@@ -37,6 +37,7 @@ function throwingPage(): ConversationPage {
     },
     waitForTimeout: fail,
     mouse: { wheel: fail },
+    screenshot: fail,
   };
 }
 
@@ -62,6 +63,10 @@ describe('conversation browser tool errors', () => {
     );
     await expect(browser.wait(10)).resolves.toMatch(/^Browser wait failed:/);
     await expect(browser.scroll('down')).resolves.toMatch(/^Browser scroll failed:/);
+    await expect(browser.screenshot()).resolves.toEqual({
+      ok: false,
+      error: expect.stringMatching(/^Browser screenshot failed:/),
+    });
   });
 });
 
@@ -138,6 +143,85 @@ describe('conversation browser frames and controls', () => {
       await expect(browser.fill('[name="passwd"]', 'nope')).resolves.toBe(
         'Password fields are not filled by Rocket.',
       );
+
+      const shot = await browser.screenshot();
+      expect(shot.ok).toBe(true);
+      if (!shot.ok) return;
+      expect(shot.mediaType).toBe('image/jpeg');
+      expect(shot.base64.startsWith('/9j/')).toBe(true);
+      expect(shot.url).toContain(`127.0.0.1:${port}`);
+      expect(shot.title.length).toBeGreaterThanOrEqual(0);
+    } finally {
+      await context.close();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  it('reads and clicks a deep same-origin frame beyond the old six-frame cap', async () => {
+    const depth = 7;
+    const pages: Record<string, string> = {
+      '/': `<!doctype html><html><body>
+        <h1>Outer shell</h1>
+        <p>${'Navigation chrome. '.repeat(800)}</p>
+        <iframe src="/f1"></iframe>
+      </body></html>`,
+    };
+    for (let index = 1; index < depth; index += 1) {
+      pages[`/f${index}`] =
+        `<!doctype html><html><body><p>Shell ${index}</p><iframe src="/f${index + 1}"></iframe></body></html>`;
+    }
+    pages[`/f${depth}`] = `<!doctype html><html><body>
+      <p>Deep report content XYZ</p>
+      <button id="deep-go">Open report</button>
+    </body></html>`;
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end(pages[request.url ?? '/'] ?? '');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const loaded = nodeRequire('playwright-core') as {
+      chromium: {
+        executablePath(): string;
+        launchPersistentContext(
+          dir: string,
+          options: { executablePath: string; headless: boolean; args: string[] },
+        ): Promise<{
+          pages(): ConversationPage[];
+          newPage(): Promise<ConversationPage & { goto(url: string): Promise<unknown> }>;
+          close(): Promise<void>;
+        }>;
+      };
+    };
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'rocket-browser-'));
+    roots.push(userDataDir);
+    const context = await loaded.chromium.launchPersistentContext(userDataDir, {
+      executablePath: loaded.chromium.executablePath(),
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    });
+    try {
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(`http://127.0.0.1:${port}/`);
+      const browser = attachConversationBrowser(page, { allowPrivate: true });
+      let snap = await browser.read();
+      for (
+        let attempt = 0;
+        attempt < 20 && !snap.includes('Deep report content XYZ');
+        attempt += 1
+      ) {
+        await page.waitForTimeout(100);
+        snap = await browser.read();
+      }
+      expect(page.frames().length).toBeGreaterThan(6);
+      expect(snap).toContain('Deep report content XYZ');
+      expect(snap).toContain('#deep-go');
+      expect(snap.length).toBeLessThanOrEqual(16_000);
+
+      const clicked = await browser.click({ selector: '#deep-go' });
+      expect(clicked).toContain('Deep report content XYZ');
     } finally {
       await context.close();
       await new Promise<void>((resolve, reject) => {

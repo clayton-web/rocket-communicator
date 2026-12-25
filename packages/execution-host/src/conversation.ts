@@ -186,7 +186,7 @@ export function conversationSystemPrompt(
   }
   if (tools.browser) {
     lines.push(
-      'Browser tools can open a URL, read the current page, click, fill a non-password field, wait, and scroll.',
+      'Browser tools can open a URL, read the current page, click, fill a non-password field, wait, scroll, and take a screenshot.',
     );
   }
   if (instructions.length > 0) {
@@ -321,6 +321,12 @@ const BROWSER_TOOLS = [
       properties: { direction: { type: 'string', enum: ['up', 'down'] } },
       additionalProperties: false,
     },
+  },
+  {
+    type: 'function' as const,
+    name: 'browser_screenshot',
+    description: 'Capture a JPEG screenshot of the current browser viewport.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
   },
 ] as const;
 
