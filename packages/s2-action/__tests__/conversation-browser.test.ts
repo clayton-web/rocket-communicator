@@ -91,6 +91,11 @@ describe('conversation browser frames and controls', () => {
         <input id="city" name="city" placeholder="City" />
         <input id="secret" type="password" name="passwd" value="hidden-secret" />
       </body></html>`,
+      '/long': `<!doctype html><html><body><iframe src="/report"></iframe></body></html>`,
+      '/report': `<!doctype html><html><body>
+        <div style="height: 2200px">Long report</div>
+        <p>${'x'.repeat(13_000)}</p><p>END OF LONG REPORT</p>
+      </body></html>`,
     };
     const server = createServer((request, response) => {
       response.writeHead(200, { 'content-type': 'text/html' });
@@ -144,6 +149,18 @@ describe('conversation browser frames and controls', () => {
         'Password fields are not filled by Rocket.',
       );
 
+      await page.goto(`http://127.0.0.1:${port}/long`);
+      const frameUrl = `http://127.0.0.1:${port}/report`;
+      const first = await browser.read({ frameUrl, offset: 0 });
+      expect(first).toContain('offset 12000');
+      const rest = await browser.read({ frameUrl, offset: 12_000 });
+      expect(rest).toContain('END OF LONG REPORT');
+      expect(rest).toContain('End of text.');
+      expect(await browser.read({ frameUrl: 'https://example.com/unknown' })).toContain(
+        'Frame not found',
+      );
+      await expect(browser.scroll('down', frameUrl)).resolves.toContain('Scrolled frame:');
+      await expect(browser.scroll('up', frameUrl)).resolves.toContain('Scrolled frame:');
       const shot = await browser.screenshot();
       expect(shot.ok).toBe(true);
       if (!shot.ok) return;

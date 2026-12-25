@@ -278,8 +278,16 @@ const BROWSER_TOOLS = [
   {
     type: 'function' as const,
     name: 'browser_read',
-    description: 'Read the current browser page text and links.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    description:
+      'Read browser text and links. For a long report, select a same-origin frame URL from the snapshot and read successive text offsets.',
+    parameters: {
+      type: 'object',
+      properties: {
+        frame_url: { type: 'string' },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
   },
   {
     type: 'function' as const,
@@ -315,10 +323,13 @@ const BROWSER_TOOLS = [
   {
     type: 'function' as const,
     name: 'browser_scroll',
-    description: 'Scroll the current page up or down.',
+    description: 'Scroll a same-origin frame by URL, or the deepest scrollable frame by default.',
     parameters: {
       type: 'object',
-      properties: { direction: { type: 'string', enum: ['up', 'down'] } },
+      properties: {
+        direction: { type: 'string', enum: ['up', 'down'] },
+        frame_url: { type: 'string' },
+      },
       additionalProperties: false,
     },
   },

@@ -809,7 +809,11 @@ async function runBrowserTool(
     if (call.name === 'browser_open') {
       return await browser.open(typeof call.args.url === 'string' ? call.args.url : '');
     }
-    if (call.name === 'browser_read') return await browser.read();
+    if (call.name === 'browser_read') {
+      const frameUrl = typeof call.args.frame_url === 'string' ? call.args.frame_url : undefined;
+      const offset = typeof call.args.offset === 'number' ? call.args.offset : undefined;
+      return await browser.read({ frameUrl, offset });
+    }
     if (call.name === 'browser_click') {
       return await browser.click({
         selector: typeof call.args.selector === 'string' ? call.args.selector : undefined,
@@ -827,7 +831,10 @@ async function runBrowserTool(
       return await browser.wait(ms);
     }
     if (call.name === 'browser_scroll') {
-      return await browser.scroll(call.args.direction === 'up' ? 'up' : 'down');
+      return await browser.scroll(
+        call.args.direction === 'up' ? 'up' : 'down',
+        typeof call.args.frame_url === 'string' ? call.args.frame_url : undefined,
+      );
     }
     if (call.name === 'browser_screenshot') {
       return screenshotOutput(await browser.screenshot());
@@ -859,9 +866,7 @@ async function answerConversation(
     const browserConfig = options.browserEnv
       ? readConversationBrowserConfig(options.browserEnv)
       : null;
-    if (options.openBrowser) browser = await options.openBrowser();
-    else if (browserConfig) browser = await openConversationBrowser(browserConfig);
-    const tools = conversationResponseTools({ webSearch, browser: browser !== null });
+    const browserAvailable = Boolean(options.openBrowser || browserConfig);
     const input: unknown[] = [...conversationInput(conversation.payload)];
     const base = {
       model: options.model,
@@ -870,24 +875,26 @@ async function answerConversation(
         conversation.payload.instructions,
         {
           webSearch,
-          browser: browser !== null,
+          browser: browserAvailable,
         },
       ),
       max_output_tokens: conversation.maxOutputTokens,
       reasoning: { effort: conversation.reasoning },
       store: false,
-      ...(webSearch ? { max_tool_calls: CONVERSATION_MAX_WEB_SEARCHES } : {}),
     };
     let lastPage: { url: string; host: string; text: string } | null = null;
     let searches = 0;
     for (let step = 0; step < CONVERSATION_MAX_MODEL_CALLS; step += 1) {
       const last = step === CONVERSATION_MAX_MODEL_CALLS - 1;
+      const remainingSearches = CONVERSATION_MAX_WEB_SEARCHES - searches;
+      const canSearch = webSearch && remainingSearches > 0 && !last;
       const call = await conversationCall(
         options,
         {
           ...base,
           input,
-          tools,
+          tools: conversationResponseTools({ webSearch: canSearch, browser: browserAvailable }),
+          ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
           tool_choice: last ? 'none' : 'auto',
           parallel_tool_calls: false,
         },
@@ -959,10 +966,22 @@ async function answerConversation(
           } else {
             output = unavailableNote(page.reason);
           }
-        } else if (tool.name.startsWith('browser_') && browser) {
-          output = await runBrowserTool(browser, tool);
         } else if (tool.name.startsWith('browser_')) {
-          output = 'Browser tools are not configured on this host.';
+          if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
+          try {
+            if (!browser && browserAvailable) {
+              browser = options.openBrowser
+                ? await options.openBrowser()
+                : await openConversationBrowser(browserConfig!);
+            }
+            if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
+            output = browser
+              ? await runBrowserTool(browser, tool)
+              : 'Browser tools are not configured on this host.';
+          } catch {
+            output =
+              'The browser could not start. Continue with available tools or explain the limitation.';
+          }
         }
         input.push({ type: 'function_call_output', call_id: tool.id, output });
       }

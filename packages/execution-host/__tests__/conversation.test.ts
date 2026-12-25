@@ -433,6 +433,60 @@ describe('conversation v2 planner (mocked provider)', () => {
     });
   });
 
+  it('does not launch the browser for ordinary conversation', async () => {
+    let opened = 0;
+    const bodies: Record<string, unknown>[] = [];
+    const outcome = await planner([reply({ content: 'Hello!' })], bodies, {
+      openBrowser: async () => {
+        opened += 1;
+        throw new Error('should not launch');
+      },
+    }).answer({ objective: 'q', conversation: request() });
+    expect(outcome.kind).toBe('answer');
+    expect(opened).toBe(0);
+    expect(
+      (bodies[0]?.tools as Array<{ name?: string }>).some((tool) => tool.name === 'browser_read'),
+    ).toBe(true);
+  });
+
+  it('passes the remaining native search allowance to subsequent model calls', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const searchCalls = Array.from({ length: 8 }, (_, i) => ({
+      id: `ws_${i}`,
+      type: 'web_search_call',
+      action: { type: 'search', query: 'example' },
+      status: 'completed',
+    }));
+    const outcome = await planner(
+      [
+        reply({
+          content: null,
+          tool_calls: [...searchCalls, toolCall('browser_read', {})],
+        }),
+        reply({ content: 'Research complete.' }),
+      ],
+      bodies,
+      {
+        openBrowser: async () => ({
+          open: async () => 'opened',
+          read: async () => 'read',
+          click: async () => 'clicked',
+          fill: async () => 'filled',
+          wait: async () => 'waited',
+          scroll: async () => 'scrolled',
+          screenshot: async () => ({ ok: false, error: 'unused' }),
+          close: async () => undefined,
+        }),
+      },
+    ).answer({ objective: 'q', conversation: request() });
+    expect(outcome.kind).toBe('answer');
+    expect(bodies[0]?.max_tool_calls).toBe(8);
+    expect(bodies[1]?.max_tool_calls).toBeUndefined();
+    expect(
+      (bodies[1]?.tools as Array<{ type: string }>).some((tool) => tool.type === 'web_search'),
+    ).toBe(false);
+  });
+
   it('returns a browser tool failure to the model instead of aborting the turn', async () => {
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(
