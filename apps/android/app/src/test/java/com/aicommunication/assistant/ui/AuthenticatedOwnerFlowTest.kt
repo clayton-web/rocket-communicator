@@ -2,6 +2,7 @@ package com.aicommunication.assistant.ui
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -245,12 +246,17 @@ class AuthenticatedOwnerFlowTest {
                 .isNotEmpty()
         }
         composeRule.onNodeWithTag("gmail_intake_item_evt_review_ok").performClick()
+        // Selecting an item loads history then attachments. Idle first so those two
+        // MockWebServer responses are consumed before the review POST is sent.
+        composeRule.waitForIdle()
         composeRule.waitUntil(10_000) {
-            composeRule
-                .onAllNodesWithTag("gmail_review_button")
-                .fetchSemanticsNodes()
-                .isNotEmpty()
+            server.requestCount >= 3 &&
+                composeRule
+                    .onAllNodesWithTag("gmail_review_button")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
         }
+        composeRule.onNodeWithTag("gmail_review_button").assertIsEnabled()
         composeRule.onNodeWithTag("gmail_review_button").performClick()
         composeRule.waitUntil(10_000) {
             composeRule
