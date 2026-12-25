@@ -137,10 +137,12 @@ describe('conversation browser frames and controls', () => {
       expect(snap).not.toContain('hidden-secret');
 
       const clicked = await browser.click({ selector: '#inner-go' });
-      expect(clicked).toContain('Inner listing board');
+      expect(clicked).toContain('Clicked');
+      expect(await browser.read()).toContain('Inner listing board');
 
       const filled = await browser.fill('#city', 'Burnaby');
-      expect(filled).toContain('Inner listing board');
+      expect(filled).toContain('Filled');
+      expect(await browser.read()).toContain('Inner listing board');
 
       await expect(browser.fill('#secret', 'nope')).resolves.toBe(
         'Password fields are not filled by Rocket.',
@@ -238,7 +240,8 @@ describe('conversation browser frames and controls', () => {
       expect(snap.length).toBeLessThanOrEqual(16_000);
 
       const clicked = await browser.click({ selector: '#deep-go' });
-      expect(clicked).toContain('Deep report content XYZ');
+      expect(clicked).toContain('Clicked');
+      expect(await browser.read()).toContain('Deep report content XYZ');
     } finally {
       await context.close();
       await new Promise<void>((resolve, reject) => {

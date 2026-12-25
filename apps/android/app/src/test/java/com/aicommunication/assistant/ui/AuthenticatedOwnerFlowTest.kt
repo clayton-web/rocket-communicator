@@ -245,8 +245,14 @@ class AuthenticatedOwnerFlowTest {
                 .isNotEmpty()
         }
         composeRule.onNodeWithTag("gmail_intake_item_evt_review_ok").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule
+                .onAllNodesWithTag("gmail_review_button")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeRule.onNodeWithTag("gmail_review_button").performClick()
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(10_000) {
             composeRule
                 .onAllNodesWithTag("capture_result")
                 .fetchSemanticsNodes()

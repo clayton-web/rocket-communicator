@@ -133,7 +133,12 @@ export interface Step6TokenUsage {
 }
 
 export type Step6Outcome =
-  | { readonly kind: 'answer'; readonly text: string; readonly usage?: Step6TokenUsage }
+  | {
+      readonly kind: 'answer';
+      readonly text: string;
+      readonly usage?: Step6TokenUsage;
+      readonly toolTrace?: string;
+    }
   | {
       readonly kind: 'browse';
       readonly url: string;
@@ -142,12 +147,24 @@ export type Step6Outcome =
       /** Conversation v2: the synthesized answer that cites the page. Shown instead of the excerpt. */
       readonly answer?: string;
       readonly usage?: Step6TokenUsage;
+      readonly toolTrace?: string;
     }
-  | { readonly kind: 'needs_gate'; readonly summary: string; readonly usage?: Step6TokenUsage }
-  | { readonly kind: 'refused'; readonly reason: string; readonly usage?: Step6TokenUsage }
+  | {
+      readonly kind: 'needs_gate';
+      readonly summary: string;
+      readonly usage?: Step6TokenUsage;
+      readonly toolTrace?: string;
+    }
+  | {
+      readonly kind: 'refused';
+      readonly reason: string;
+      readonly usage?: Step6TokenUsage;
+      readonly toolTrace?: string;
+    }
   | {
       readonly kind: 'stopped';
       readonly usage?: Step6TokenUsage;
+      readonly toolTrace?: string;
       /** False only when the provider request was not started. */
       readonly sent?: false;
     };
@@ -480,9 +497,14 @@ function providerUsage(value: unknown): Step6TokenUsage | null {
   };
 }
 
-function withUsage<T extends Step6Outcome>(outcome: T, usage: Step6TokenUsage | null): T {
-  if (!usage) return outcome;
-  return { ...outcome, usage };
+function withUsage<T extends Step6Outcome>(
+  outcome: T,
+  usage: Step6TokenUsage | null,
+  toolTrace?: string,
+): T {
+  const traced = toolTrace && toolTrace.length > 0 ? { ...outcome, toolTrace } : outcome;
+  if (!usage) return traced;
+  return { ...traced, usage };
 }
 
 /** Lowercase identifier from a provider field, or null. Free text never passes. */
@@ -861,7 +883,10 @@ async function answerConversation(
   const bound = bindSignal(options, outer, CONVERSATION_TIMEOUT_MS);
   const webSearch = conversation.webSearch ?? options.webSearch ?? true;
   let browser: ConversationBrowser | null = null;
+  let borrowedWarm = false;
   let usage: Step6TokenUsage | null = null;
+  const toolTrace: string[] = [];
+  const traceText = () => toolTrace.join('\n');
   try {
     const browserConfig = options.browserEnv
       ? readConversationBrowserConfig(options.browserEnv)
@@ -885,9 +910,9 @@ async function answerConversation(
     let lastPage: { url: string; host: string; text: string } | null = null;
     let searches = 0;
     for (let step = 0; step < CONVERSATION_MAX_MODEL_CALLS; step += 1) {
-      const last = step === CONVERSATION_MAX_MODEL_CALLS - 1;
+      if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
       const remainingSearches = CONVERSATION_MAX_WEB_SEARCHES - searches;
-      const canSearch = webSearch && remainingSearches > 0 && !last;
+      const canSearch = webSearch && remainingSearches > 0;
       const call = await conversationCall(
         options,
         {
@@ -895,7 +920,7 @@ async function answerConversation(
           input,
           tools: conversationResponseTools({ webSearch: canSearch, browser: browserAvailable }),
           ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
-          tool_choice: last ? 'none' : 'auto',
+          tool_choice: 'auto',
           parallel_tool_calls: false,
         },
         bound.signal,
@@ -914,7 +939,7 @@ async function answerConversation(
       if (approval) {
         const summary =
           typeof approval.args.summary === 'string' ? clip(approval.args.summary.trim(), 500) : '';
-        return withUsage({ kind: 'needs_gate', summary }, usage);
+        return withUsage({ kind: 'needs_gate', summary }, usage, traceText());
       }
       if (call.toolCalls.length === 0) {
         const text = call.content.trim();
@@ -938,9 +963,14 @@ async function answerConversation(
               ),
             },
             usage,
+            traceText(),
           );
         }
-        return withUsage({ kind: 'answer', text: clip(text, CONVERSATION_ANSWER_CHARS) }, usage);
+        return withUsage(
+          { kind: 'answer', text: clip(text, CONVERSATION_ANSWER_CHARS) },
+          usage,
+          traceText(),
+        );
       }
       input.push(...call.output);
       for (const tool of call.toolCalls) {
@@ -970,9 +1000,12 @@ async function answerConversation(
           if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
           try {
             if (!browser && browserAvailable) {
-              browser = options.openBrowser
-                ? await options.openBrowser()
-                : await openConversationBrowser(browserConfig!);
+              if (options.openBrowser) {
+                browser = await options.openBrowser();
+              } else {
+                browser = await borrowWarmBrowser(browserConfig!);
+                borrowedWarm = true;
+              }
             }
             if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
             output = browser
@@ -984,9 +1017,20 @@ async function answerConversation(
           }
         }
         input.push({ type: 'function_call_output', call_id: tool.id, output });
+        const chars = typeof output === 'string' ? output.length : JSON.stringify(output).length;
+        const status =
+          typeof output === 'string' && /failed|refused|not found|could not/i.test(output)
+            ? 'error'
+            : 'ok';
+        const line = `step=${step + 1} tool=${tool.name} status=${status} chars=${chars}`;
+        toolTrace.push(line);
+        console.error(`conversation_tool ${line}`);
       }
     }
-    return withUsage({ kind: 'refused', reason: 'tool-step-limit' }, usage);
+    if (toolTrace.length > 0) {
+      console.error(`conversation_tool_trace steps=${toolTrace.length}`);
+    }
+    return withUsage({ kind: 'refused', reason: 'tool-step-limit' }, usage, traceText());
   } catch {
     if (
       (await stopped(options)) ||
@@ -996,11 +1040,49 @@ async function answerConversation(
     ) {
       return { kind: 'stopped' };
     }
-    return withUsage({ kind: 'refused', reason: 'read-failed' }, usage);
+    return withUsage({ kind: 'refused', reason: 'read-failed' }, usage, traceText());
   } finally {
-    if (browser) await browser.close().catch(() => undefined);
+    if (browser && borrowedWarm) scheduleWarmBrowserClose();
+    else if (browser) await browser.close().catch(() => undefined);
     bound.close();
   }
+}
+
+const BROWSER_IDLE_MS = 120_000;
+let warmBrowser: {
+  key: string;
+  browser: ConversationBrowser;
+  timer: ReturnType<typeof setTimeout> | null;
+} | null = null;
+
+async function borrowWarmBrowser(
+  config: NonNullable<ReturnType<typeof readConversationBrowserConfig>>,
+): Promise<ConversationBrowser> {
+  const key = `${config.executablePath}\n${config.userDataDir}`;
+  if (warmBrowser && warmBrowser.key === key) {
+    if (warmBrowser.timer) clearTimeout(warmBrowser.timer);
+    warmBrowser.timer = null;
+    return warmBrowser.browser;
+  }
+  if (warmBrowser) {
+    if (warmBrowser.timer) clearTimeout(warmBrowser.timer);
+    await warmBrowser.browser.close().catch(() => undefined);
+    warmBrowser = null;
+  }
+  const browser = await openConversationBrowser(config);
+  warmBrowser = { key, browser, timer: null };
+  return browser;
+}
+
+function scheduleWarmBrowserClose(): void {
+  if (!warmBrowser) return;
+  if (warmBrowser.timer) clearTimeout(warmBrowser.timer);
+  warmBrowser.timer = setTimeout(() => {
+    const current = warmBrowser;
+    warmBrowser = null;
+    void current?.browser.close().catch(() => undefined);
+  }, BROWSER_IDLE_MS);
+  warmBrowser.timer.unref?.();
 }
 
 export function createLivePlanner(options: LivePlannerOptions): LivePlanner {

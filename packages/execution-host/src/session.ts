@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { CoreStatus, DbClient } from '@aicaa/db';
 import {
+  createCoreApproval,
   createCoreAuditEvent,
   createDurableExecutionCoordinator,
   finishCoreExecution,
@@ -257,9 +258,18 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       0,
       64,
     );
-    const text = split < 0 || !report ? '' : report.slice(split + 1);
+    const rawText = split < 0 || !report ? '' : report.slice(split + 1);
+    const traceAt = rawText.indexOf('\n\n[tool-trace]\n');
+    const text = traceAt < 0 ? rawText : rawText.slice(0, traceAt);
+    const toolTrace = traceAt < 0 ? '' : rawText.slice(traceAt + '\n\n[tool-trace]\n'.length);
     const next: CoreStatus =
-      status === 'completed' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
+      kind === 'needs_gate'
+        ? 'awaiting_approval'
+        : status === 'completed'
+          ? 'completed'
+          : status === 'cancelled'
+            ? 'cancelled'
+            : 'failed';
     const execution = await getCoreExecutionForRequest(db, options.organizationId, taskId);
     const reference =
       text.length === 0 ? null : createHash('sha256').update(text).digest('hex').slice(0, 64);
@@ -270,12 +280,44 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         status: next,
         completedAt: new Date(options.now()),
         durationMs: Math.max(0, options.now() - execution.startedAt.getTime()),
-        outcomeKind: status === 'completed' ? kind : (stopReason ?? kind).slice(0, 64),
+        outcomeKind:
+          next === 'awaiting_approval'
+            ? 'needs_gate'
+            : status === 'completed'
+              ? kind
+              : (stopReason ?? kind).slice(0, 64),
         verificationReference: reference,
-        errorClass: status === 'completed' ? null : (stopReason ?? kind).slice(0, 64),
+        errorClass:
+          next === 'awaiting_approval' || status === 'completed'
+            ? null
+            : (stopReason ?? kind).slice(0, 64),
         stepCount: 1,
         attempt: execution.attempt,
         isRetry: execution.isRetry,
+      });
+    }
+    if (next === 'awaiting_approval' && execution) {
+      const summary = (text || 'Owner approval is required before this action.').slice(0, 500);
+      const digest = createHash('sha256').update(summary).digest('hex');
+      await createCoreApproval(db, {
+        organizationId: options.organizationId,
+        requestId: taskId,
+        executionId: execution.id,
+        stepIndex: 0,
+        actorId: request.actorId,
+        actionHash: digest,
+        permissionsHash: digest,
+        actionType: 'conversation',
+        targetOrigin: 'https://rocket.invalid',
+        targetPath: '/approval',
+        selector: null,
+        elementIdentity: null,
+        accessibleName: null,
+        formAction: null,
+        formMethod: null,
+        payloadHash: digest,
+        summary,
+        expiresAt: new Date(options.now() + 15 * 60_000),
       });
     }
     await markCoreRequestStatus(db, options.organizationId, taskId, next);
@@ -290,6 +332,19 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         executionId: execution?.id ?? null,
         correlationId: null,
         note: text.slice(0, STEP6_ANSWER_NOTE_MAX),
+      });
+    }
+    if (toolTrace.length > 0) {
+      await createCoreAuditEvent(db, {
+        organizationId: options.organizationId,
+        actorKind: 'system',
+        ownerId: null,
+        action: 'conversation_tools',
+        outcome: 'recorded',
+        requestId: taskId,
+        executionId: execution?.id ?? null,
+        correlationId: null,
+        note: toolTrace.slice(0, 2_000),
       });
     }
   }

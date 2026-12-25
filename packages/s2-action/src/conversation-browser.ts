@@ -263,7 +263,13 @@ function frameLines(ranked: RankedFrame, budget: number): string[] {
 }
 
 function allocateFrameBudgets(frames: readonly RankedFrame[], budget: number): number[] {
-  const sizes = frames.map((frame) => frameLines(frame, SNAPSHOT_CHARS).join('\n').length);
+  const nestedContent = frames.some(
+    (frame) => !frame.main && frame.extracted.text.length > FRAME_SHARE_MIN,
+  );
+  const sizes = frames.map((frame) => {
+    const full = frameLines(frame, SNAPSHOT_CHARS).join('\n').length;
+    return frame.main && nestedContent ? Math.min(full, 1_200) : full;
+  });
   const shares = frames.map(() => 0);
   if (frames.length === 0 || budget <= 0) return shares;
   const min = Math.min(FRAME_SHARE_MIN, Math.floor(budget / frames.length));
@@ -363,6 +369,18 @@ async function extractFrame(frame: PwFrame): Promise<FrameExtract> {
   }
 }
 
+async function actionStatus(page: ConversationPage, action: string): Promise<string> {
+  const title = await page.title().catch(() => '');
+  const frames = childFrames(page).length;
+  return [
+    `${action} on ${page.url()}`,
+    title ? `Title: ${title}` : '',
+    `Frames: ${frames}. Call browser_read to inspect the page or a frame URL.`,
+  ]
+    .filter((line) => line.length > 0)
+    .join('\n');
+}
+
 async function snapshot(page: ConversationPage, allowPrivate: boolean): Promise<string> {
   const current = page.url();
   if (!allowPrivate && current && current !== 'about:blank' && !publicUrl(current)) {
@@ -392,9 +410,11 @@ async function snapshot(page: ConversationPage, allowPrivate: boolean): Promise<
     if (right.depth !== left.depth) return right.depth - left.depth;
     return right.extracted.text.length - left.extracted.text.length;
   });
-  const header = [`URL: ${current}`, title ? `Title: ${title}` : ''].filter(
-    (line) => line.length > 0,
-  );
+  const header = [
+    `URL: ${current}`,
+    title ? `Title: ${title}` : '',
+    `Frames: ${ranked.length}`,
+  ].filter((line) => line.length > 0);
   const headerText = header.join('\n');
   const remaining = Math.max(0, SNAPSHOT_CHARS - headerText.length - 1);
   const shares = allocateFrameBudgets(ranked, remaining);
@@ -576,7 +596,7 @@ export function attachConversationBrowser(
         const main = await locate(page, target, MAIN_MATCH_MS);
         if (main) {
           await main.click({ timeout: ACTION_MS });
-          return afterAction();
+          return actionStatus(page, 'Clicked');
         }
         for (const frame of rankedChildFrames(page)) {
           let found: PwLocator | null = null;
@@ -587,7 +607,7 @@ export function attachConversationBrowser(
           }
           if (!found) continue;
           await found.click({ timeout: ACTION_MS });
-          return afterAction();
+          return actionStatus(page, 'Clicked');
         }
         return 'Browser click failed: no matching control.';
       } catch (error) {
@@ -610,7 +630,7 @@ export function attachConversationBrowser(
           if (!found) continue;
           if (await passwordField(found)) return 'Password fields are not filled by Rocket.';
           await found.fill(value, { timeout: ACTION_MS });
-          return afterAction();
+          return actionStatus(page, 'Filled');
         }
         return 'Browser fill failed: no matching field.';
       } catch (error) {
@@ -621,7 +641,7 @@ export function attachConversationBrowser(
       try {
         const capped = Math.min(Math.max(ms, 0), ACTION_MS);
         await page.waitForTimeout(capped);
-        return afterAction();
+        return actionStatus(page, 'Waited');
       } catch (error) {
         return errorText('wait', error);
       }
@@ -636,10 +656,10 @@ export function attachConversationBrowser(
         const frames = target ? [target] : [...rankedChildFrames(page), page];
         for (const frame of frames) {
           if (await frame.evaluate(scrollDocument, direction === 'up' ? -800 : 800)) {
-            return `Scrolled frame: ${frameUrl(frame)}\n${await afterAction()}`;
+            return `Scrolled frame: ${frameUrl(frame)}\n${await actionStatus(page, 'Scrolled')}`;
           }
         }
-        return 'No further scrolling in that direction.\n' + (await afterAction());
+        return 'No further scrolling in that direction.\n' + (await actionStatus(page, 'Scroll'));
       } catch (error) {
         return errorText('scroll', error);
       }

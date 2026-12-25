@@ -1602,6 +1602,35 @@ model CoreRetentionHold {
   @@map("core_retention_hold")
 }
 
+/// OL-002 owner-scoped operational knowledge. Additive. No client PII.
+model CoreKnowledgeEntry {
+  id              String    @id @db.VarChar(64)
+  organizationId  String    @map("organization_id") @db.VarChar(64)
+  ownerId         String    @map("owner_id") @db.VarChar(64)
+  collection      String    @db.VarChar(32)
+  userScope       String    @map("user_scope") @db.VarChar(16)
+  kind            String    @db.VarChar(32)
+  status          String    @db.VarChar(16)
+  authorization   String    @db.VarChar(32)
+  body            String    @db.VarChar(400)
+  keywords        String    @db.VarChar(200)
+  topic           String    @db.VarChar(64)
+  fingerprint     String    @db.VarChar(64)
+  sourceRequestId String    @map("source_request_id") @db.VarChar(64)
+  proposalId      String?   @map("proposal_id") @db.VarChar(64)
+  supersedesId    String?   @map("supersedes_id") @db.VarChar(64)
+  revision        Int
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  retractedAt     DateTime? @map("retracted_at") @db.Timestamptz(3)
+
+  @@index([organizationId, ownerId, status], map: "core_knowledge_entry_org_owner_status_idx")
+  @@index([organizationId, ownerId, fingerprint], map: "core_knowledge_entry_org_owner_fp_idx")
+  @@index([organizationId, ownerId, proposalId], map: "core_knowledge_entry_org_owner_proposal_idx")
+  @@index([organizationId, sourceRequestId], map: "core_knowledge_entry_org_source_idx")
+  @@map("core_knowledge_entry")
+}
+
 /// One privately stored photo or document in a Core conversation. Metadata only; bytes
 /// live in private object storage under storageKey. Plain identifiers, no foreign key.
 model CoreAttachment {

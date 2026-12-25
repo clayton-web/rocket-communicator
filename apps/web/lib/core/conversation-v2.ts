@@ -20,7 +20,7 @@ export const CONVERSATION_V2_ANCESTOR_WALK = 24;
 export const CONVERSATION_V2_HISTORY_TOKEN_BUDGET = 10_000;
 /** Must stay under the worker's CONVERSATION_PAYLOAD_CHARS_MAX (64,000). */
 export const CONVERSATION_V2_PAYLOAD_CHARS_MAX = 60_000;
-export const CONVERSATION_V2_INSTRUCTIONS_MAX = 8;
+export const CONVERSATION_V2_INSTRUCTIONS_MAX = 12;
 
 export interface ConversationV2Message {
   readonly role: 'user' | 'assistant';

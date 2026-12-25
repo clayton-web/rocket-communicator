@@ -55,6 +55,12 @@ import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
 import { readExecutionAvailability, type ExecutionAvailability } from './execution-availability';
 import { conversationFolderInstructions } from './g1/conversation-knowledge';
+import { isG1LearningEnabled } from './g1/learning';
+import {
+  applyLearningTurn,
+  knowledgeRefsPresentInQueued,
+  v2InstructionsFromKnowledge,
+} from './g1/knowledge';
 import {
   AI_BROWSER_BUDGET,
   buildCoreReport,
@@ -919,7 +925,17 @@ async function performAsk(
       walk: CONVERSATION_V2_ANCESTOR_WALK,
     });
     const prompt = `${OWNER_PREFIX}${message}`;
-    const conversation = assembleConversationV2(message, recent, conversationFolderInstructions());
+    const learned = isG1LearningEnabled()
+      ? await applyLearningTurn(db, owner, record.id, message, record.parentId ?? null)
+      : null;
+    const instructions = [
+      ...conversationFolderInstructions(),
+      ...(learned ? v2InstructionsFromKnowledge(learned.retrieved, learned.notice) : []),
+    ];
+    const conversation = assembleConversationV2(message, recent, instructions);
+    const queuedKnowledgeRefs = learned
+      ? knowledgeRefsPresentInQueued(learned.retrieved, prompt, conversation.json)
+      : [];
     const contextDigest = sha256Hex(`${prompt}\n${conversation.json}`);
     const copied = conversation.included;
     try {
@@ -951,6 +967,14 @@ async function performAsk(
             historyTurns: conversation.included.length,
             contextTokensEstimate: conversation.contextTokens,
             instructionLabels: conversation.payload.instructions.map((item) => item.label),
+            ...(queuedKnowledgeRefs.length > 0
+              ? {
+                  knowledgeEntries: queuedKnowledgeRefs.map((item) => ({
+                    id: item.id,
+                    revision: item.revision,
+                  })),
+                }
+              : {}),
           },
         });
         await insertStep6Prompt(tx, {

@@ -29,7 +29,7 @@ import {
 } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import {
-  CONVERSATION_MAX_MODEL_CALLS,
+  CONVERSATION_RESERVED_MODEL_CALLS,
   conversationReservedInputTokens,
   conversationReservedOutputTokens,
   conversationReservedWebSearchNano,
@@ -564,8 +564,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     return { taskUsd: usd, organizationMonthUsd: usd, globalMonthUsd: usd };
   }
 
-  function step6Report(kind: string, text: string): string {
-    return text.length > 0 ? `${kind}\n${text}` : kind;
+  function step6Report(kind: string, text: string, toolTrace?: string): string {
+    const body = text.length > 0 ? `${kind}\n${text}` : kind;
+    return toolTrace && toolTrace.length > 0 ? `${body}\n\n[tool-trace]\n${toolTrace}` : body;
   }
 
   function usageFor(reported: Step6TokenUsage): ScriptedUsage {
@@ -663,7 +664,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       }).nano;
       reservationNano =
         first +
-        follow * (CONVERSATION_MAX_MODEL_CALLS - 1) +
+        follow * (CONVERSATION_RESERVED_MODEL_CALLS - 1) +
         conversationReservedWebSearchNano(conversationConfig.webSearch !== false);
       if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
     } catch {
@@ -815,7 +816,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       coordinator.settleStep6(
         row.taskId,
         usageFor(outcome.usage),
-        step6Report(kind, text),
+        step6Report(kind, text, outcome.toolTrace),
         outcome.kind === 'refused'
           ? { status: 'failed', reason: outcome.reason }
           : { status: 'completed', reason: null },
