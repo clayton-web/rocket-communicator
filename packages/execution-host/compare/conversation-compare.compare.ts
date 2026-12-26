@@ -20,7 +20,6 @@ import { assembleConversationV2 } from '../../../apps/web/lib/core/conversation-
 import {
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_RESPONSE_TOOLS,
-  CONVERSATION_TOOLS,
   conversationInput,
   conversationMessages,
   conversationSystemPrompt,
@@ -73,7 +72,7 @@ describe('conversation comparison (builders only, no network)', () => {
       const v2HistoryChars = payload!.history.reduce((sum, item) => sum + item.content.length, 0);
       const v2Tokens =
         messages.reduce((sum, item) => sum + est(item.content ?? ''), 0) +
-        est(JSON.stringify(CONVERSATION_TOOLS));
+        est(JSON.stringify(CONVERSATION_RESPONSE_TOOLS));
       rows.push({
         scenario: scenario.id,
         priorTurns: scenario.history.length,

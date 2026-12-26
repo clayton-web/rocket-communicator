@@ -18,6 +18,7 @@ import {
 } from './live-planner.js';
 import { readStep6SpendConfig } from './step6-spend.js';
 import { readConversationConfig } from './conversation.js';
+import { readGmailBridge } from './gmail-bridge.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
@@ -176,6 +177,7 @@ export async function runHost(
           latch: fileStopLatch(),
           webSearch: conversation.webSearch !== false,
           browserEnv: workerEnv,
+          gmailBridge: readGmailBridge(workerEnv),
         })
       : undefined;
   delete env.OPENAI_API_KEY;

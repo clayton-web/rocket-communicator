@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
 
 import { loadCoreIndex } from './core-db';
+import { issueConversationGmailGrant } from './gmail-grant';
 
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
@@ -977,12 +978,19 @@ async function performAsk(
               : {}),
           },
         });
+        const gmailGrant = issueConversationGmailGrant({
+          requestId: record.id,
+          organizationId: command.organizationId,
+          actorId: command.actorId,
+        });
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
           requestId: record.id,
           prompt,
           now: startedAt,
-          conversation: conversation.json,
+          conversation: gmailGrant
+            ? JSON.stringify({ ...conversation.payload, gmailGrant })
+            : conversation.json,
           cap: Math.min(prompt.length, STEP6_ASK_OBJECTIVE_MAX),
         });
         await runtime.createCoreAuditEvent(tx, {

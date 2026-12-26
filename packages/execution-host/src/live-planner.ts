@@ -31,6 +31,7 @@ import {
   type ConversationPayload,
   type ConversationReasoning,
 } from './conversation.js';
+import type { GmailBridge } from './gmail-bridge.js';
 import {
   PAGE_HTML_MAX_CHARS,
   PAGE_TEXT_MIN_CHARS,
@@ -175,6 +176,8 @@ export type Step6Outcome =
 
 export interface ConversationRequest {
   readonly payload: ConversationPayload;
+  /** Actual queue task id, not a model-supplied value. */
+  readonly requestId?: string;
   readonly reasoning: ConversationReasoning;
   readonly maxOutputTokens: number;
   readonly nowMs: number;
@@ -275,6 +278,7 @@ export interface LivePlannerOptions {
   readonly browserEnv?: Readonly<Record<string, string | undefined>>;
   /** Test double for the isolated browser. */
   readonly openBrowser?: () => Promise<ConversationBrowser>;
+  readonly gmailBridge?: GmailBridge;
 }
 
 function conversationSpendNano(
@@ -918,6 +922,9 @@ async function answerConversation(
       ? readConversationBrowserConfig(options.browserEnv)
       : null;
     const browserAvailable = Boolean(options.openBrowser || browserConfig);
+    const gmailAvailable = Boolean(
+      options.gmailBridge && conversation.requestId && conversation.payload.gmailGrant,
+    );
     const input: unknown[] = [...conversationInput(conversation.payload)];
     const base = {
       model: options.model,
@@ -927,6 +934,7 @@ async function answerConversation(
         {
           webSearch,
           browser: browserAvailable,
+          gmail: gmailAvailable,
         },
       ),
       max_output_tokens: conversation.maxOutputTokens,
@@ -961,7 +969,11 @@ async function answerConversation(
           input,
           tools: textOnly
             ? []
-            : conversationResponseTools({ webSearch: canSearch, browser: browserAvailable }),
+            : conversationResponseTools({
+                webSearch: canSearch,
+                browser: browserAvailable,
+                gmail: gmailAvailable,
+              }),
           ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
           tool_choice: textOnly ? 'none' : 'auto',
           parallel_tool_calls: false,
@@ -1044,6 +1056,18 @@ async function answerConversation(
           } else {
             output = unavailableNote(page.reason);
           }
+        } else if (tool.name === 'gmail_search' || tool.name === 'gmail_read_message') {
+          if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
+          output = gmailAvailable
+            ? await options.gmailBridge!(
+                conversation.requestId!,
+                conversation.payload.gmailGrant!,
+                tool.name,
+                tool.args,
+                bound.signal,
+              )
+            : 'Gmail is not available for this turn.';
+          if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
         } else if (tool.name.startsWith('browser_')) {
           if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
           try {

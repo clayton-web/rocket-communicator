@@ -308,6 +308,46 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect((body.tools as unknown[]).length).toBe(3);
   });
 
+  it('chains Gmail search and message read without exposing the queued grant to the model', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const grant = 'a'.repeat(64);
+    const calls: string[] = [];
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [toolCall('gmail_search', { query: 'Hastings' })] }),
+        reply({ tool_calls: [toolCall('gmail_read_message', { message_id: 'msg1' })] }),
+        reply({ content: 'The property address is available.' }),
+      ],
+      bodies,
+      {
+        gmailBridge: async (id: string, token: string, name: string) => {
+          expect(id).toBe('cr_test');
+          expect(token).toBe(grant);
+          calls.push(name);
+          return name === 'gmail_search' ? 'msg1' : '123 Example Street';
+        },
+      },
+    ).answer({
+      objective: 'Find the property',
+      conversation: request({ requestId: 'cr_test', payload: { ...payload, gmailGrant: grant } }),
+    });
+    expect(outcome.kind).toBe('answer');
+    expect(calls).toEqual(['gmail_search', 'gmail_read_message']);
+    expect(JSON.stringify(bodies[0]?.tools)).toContain('gmail_search');
+    expect(JSON.stringify(bodies[2]?.input)).toContain('123 Example Street');
+    expect(JSON.stringify(bodies)).not.toContain(grant);
+  });
+
+  it('does not expose Gmail tools without a turn grant', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    await planner([reply({ content: 'Hello' })], bodies, {
+      gmailBridge: async () => {
+        throw new Error('unexpected Gmail call');
+      },
+    }).answer({ objective: 'Hello', conversation: request() });
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('gmail_search');
+  });
+
   it('caps a very long answer at 8,000 characters', async () => {
     const outcome = await planner([reply({ content: 'x'.repeat(12_000) })], []).answer({
       objective: 'q',

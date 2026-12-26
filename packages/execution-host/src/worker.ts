@@ -753,6 +753,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         signal: stop.signal,
         conversation: {
           payload: conversation,
+          requestId: row.taskId,
           reasoning: conversationConfig.reasoning,
           maxOutputTokens: conversationConfig.maxOutputTokens,
           nowMs: conversationNowMs,
