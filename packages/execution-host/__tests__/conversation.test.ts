@@ -377,6 +377,32 @@ describe('conversation v2 planner (mocked provider)', () => {
     });
   });
 
+  it('wraps up with a text-only answer before the task spend cap', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const outcome = await planner(
+      [
+        reply(
+          {
+            content: null,
+            tool_calls: [toolCall('read_page', { url: 'https://example.com/rent' })],
+          },
+          { input_tokens: 20_000, output_tokens: 4_000 },
+        ),
+        reply({ content: 'Rent is about $2,400 from the pages already read.' }),
+      ],
+      bodies,
+    ).answer({
+      objective: 'q',
+      conversation: request({ taskLimitUsd: 0.1 }),
+    });
+    expect(outcome.kind).toBe('answer');
+    if (outcome.kind !== 'answer') return;
+    expect(outcome.text).toContain('Rent is about $2,400');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]?.tool_choice).toBe('none');
+    expect(bodies[1]?.tools).toEqual([]);
+  });
+
   it('refuses a private address without fetching, and still answers', async () => {
     let fetched = 0;
     const bodies: Record<string, unknown>[] = [];

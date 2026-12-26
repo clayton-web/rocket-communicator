@@ -32,9 +32,14 @@ const CONVERSATION_MAX_OUTPUT_CAP = 8_192;
 export const CONVERSATION_TIMEOUT_MS = 180_000;
 /**
  * Safety ceiling for model calls in one turn. The live bound is the conversation
- * timeout and spend settlement; this only stops a runaway tool loop.
+ * timeout and spend settlement; this only stops a runaway tool loop. The last
+ * allowed call is text-only so the turn can still answer.
  */
-export const CONVERSATION_MAX_MODEL_CALLS = 24;
+export const CONVERSATION_MAX_MODEL_CALLS = 60;
+/** Time kept before the conversation timeout for one final text-only answer. */
+export const CONVERSATION_WRAP_UP_MS = 20_000;
+/** Spend left unused so the wrap-up call can finish under the task cap. */
+export const CONVERSATION_SPEND_WRAP_NANO = 50_000_000;
 /** Calls reserved up front. Extra calls settle on provider usage. */
 export const CONVERSATION_RESERVED_MODEL_CALLS = 8;
 /** Built-in web search calls reserved and capped per turn. */

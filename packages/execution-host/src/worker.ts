@@ -757,6 +757,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           maxOutputTokens: conversationConfig.maxOutputTokens,
           nowMs: conversationNowMs,
           webSearch: conversationConfig.webSearch !== false,
+          ...(typeof spend.limits.taskLimitUsd === 'number'
+            ? { taskLimitUsd: spend.limits.taskLimitUsd }
+            : {}),
         },
       });
     } finally {
