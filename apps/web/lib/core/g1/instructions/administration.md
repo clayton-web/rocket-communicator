@@ -22,4 +22,4 @@ Office handoff: after the owner publishes, draft a note asking office staff to a
 
 keywords: email, invoice, statement, follow-up, reminder
 
-Email and admin: draft only. Sending, paying or deleting needs the owner's approval and stays with him.
+Email and admin: search and read when the owner requests it; outgoing messages are drafts only. Sending, paying or deleting needs the owner's approval and stays with him.

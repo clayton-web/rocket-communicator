@@ -375,7 +375,7 @@ for (const item of requests) {
   };
   run.results.push(row);
 
-  if (!v2Only && !probe) {
+  if (!v2Only && !probe && item.legacy) {
     const legacy = await call('/chat/completions', item.legacy, `${item.scenario}:legacy`);
     if (!legacy) break;
     let reply = null;

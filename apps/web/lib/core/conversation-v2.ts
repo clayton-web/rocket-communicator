@@ -1,20 +1,16 @@
 import type { ContextTurn } from './ask';
 
 /**
- * Conversation v2 for ask turns (Director ruling, Dec 16 2026), web side.
+ * Ask-turn payload for the native Responses API.
  *
- * Off unless CORE_CONVERSATION_V2 is exactly "true" in the web environment. When on, the
- * ask flow still queues the legacy Step 6 prompt unchanged (the worker falls back to it
- * when its own flag is off) and adds a v2 payload in the same queue row: the owner's
- * message, relevant earlier turns of the same thread as real chat messages, and an
- * injection point for owner-confirmed instructions (instruction folders, preferences).
+ * The ask flow queues the owner's message for history recovery and a payload with earlier
+ * turns of the same thread as real chat messages, plus relevant knowledge notes.
  *
  * "Relevant" here is the thread itself: the most recent retained turns of the same
  * conversation, newest kept first, within a token budget. Nothing outside the thread is
  * loaded. Text is never clipped per turn; a turn that does not fit is left out whole.
  */
 
-export const CORE_CONVERSATION_V2_FLAG = 'CORE_CONVERSATION_V2';
 export const CONVERSATION_V2_VERSION = 2;
 /** Earlier turns considered for history (each is up to one user and one assistant message). */
 export const CONVERSATION_V2_CONTEXT_TURNS = 16;
@@ -24,13 +20,7 @@ export const CONVERSATION_V2_ANCESTOR_WALK = 24;
 export const CONVERSATION_V2_HISTORY_TOKEN_BUDGET = 10_000;
 /** Must stay under the worker's CONVERSATION_PAYLOAD_CHARS_MAX (64,000). */
 export const CONVERSATION_V2_PAYLOAD_CHARS_MAX = 60_000;
-export const CONVERSATION_V2_INSTRUCTIONS_MAX = 8;
-
-export function conversationV2Enabled(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): boolean {
-  return env[CORE_CONVERSATION_V2_FLAG] === 'true';
-}
+export const CONVERSATION_V2_INSTRUCTIONS_MAX = 12;
 
 export interface ConversationV2Message {
   readonly role: 'user' | 'assistant';

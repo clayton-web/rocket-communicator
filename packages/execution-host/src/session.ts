@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { CoreStatus, DbClient } from '@aicaa/db';
 import {
+  createCoreApproval,
   createCoreAuditEvent,
   createDurableExecutionCoordinator,
   finishCoreExecution,
@@ -24,7 +25,11 @@ import {
 } from '@aicaa/rocket-core';
 
 import { createWakeLock, type WakeLock } from './caffeinate.js';
-import { STEP6_ANSWER_NOTE_MAX, type ConversationConfig } from './conversation.js';
+import {
+  readConversationConfig,
+  STEP6_ANSWER_NOTE_MAX,
+  type ConversationConfig,
+} from './conversation.js';
 import { createSlotLauncher, type SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
 import { claimHostApproval } from './approval-claim.js';
@@ -60,7 +65,7 @@ export interface SessionOptions {
   readonly livePlanner?: LivePlanner;
   /** Step 6 expenditure ceiling. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
-  /** Conversation v2 (CORE_CONVERSATION_V2). Omitted keeps the Step 6 path. */
+  /** Conversation model settings. Omitted uses the default Responses API settings. */
   readonly conversation?: ConversationConfig;
   /** Sleep/wake correction: repeated transient-failure log. Absent: every loop error keeps the stop path. */
   readonly transientFailures?: TransientFailureLog;
@@ -90,7 +95,45 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       if (row.capability !== STEP6_READONLY_CAPABILITY) return SPEND_LIMITS_OFF;
       return step6Spend.ok ? step6Spend.limits : { taskLimitUsd: 0, monthLimitUsd: 0 };
     },
-    onOverrun: (input) => recordSpendOverrun(db, options.organizationId, input),
+    onOverrun: async (input) => {
+      // A multi-step turn can settle above its up-front estimate and still sit
+      // inside the task and monthly caps. Latch the org only when a cap is exceeded.
+      if (step6Spend.ok) {
+        const month = utcMonthWindow(new Date(options.now()));
+        const rows = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
+          durableSpendSql(),
+          JSON.stringify([input.executionId]),
+          options.organizationId,
+          month.start.toISOString(),
+          month.end.toISOString(),
+        );
+        const parsed = parseDurableSpendRow(rows[0]);
+        if (
+          parsed.ok &&
+          parsed.totals.taskUsd <= step6Spend.taskLimitUsd &&
+          parsed.totals.organizationMonthUsd <= step6Spend.monthLimitUsd
+        ) {
+          await createCoreAuditEvent(db, {
+            organizationId: options.organizationId,
+            actorKind: 'system',
+            ownerId: null,
+            action: 'spend_reservation_overrun',
+            outcome: 'recorded',
+            requestId: input.requestId,
+            executionId: input.executionId,
+            correlationId: null,
+            note: JSON.stringify({
+              callSequence: input.callSequence,
+              reservedUsd: input.overrun.reservedUsd,
+              actualUsd: input.overrun.actualUsd,
+              orgStop: null,
+            }),
+          });
+          return;
+        }
+      }
+      await recordSpendOverrun(db, options.organizationId, input);
+    },
   });
   const coordinator = await createDurableExecutionCoordinator(db, options.organizationId, {
     slots: parsedSlots.slots,
@@ -253,9 +296,18 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       0,
       64,
     );
-    const text = split < 0 || !report ? '' : report.slice(split + 1);
+    const rawText = split < 0 || !report ? '' : report.slice(split + 1);
+    const traceAt = rawText.indexOf('\n\n[tool-trace]\n');
+    const text = traceAt < 0 ? rawText : rawText.slice(0, traceAt);
+    const toolTrace = traceAt < 0 ? '' : rawText.slice(traceAt + '\n\n[tool-trace]\n'.length);
     const next: CoreStatus =
-      status === 'completed' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
+      kind === 'needs_gate'
+        ? 'awaiting_approval'
+        : status === 'completed'
+          ? 'completed'
+          : status === 'cancelled'
+            ? 'cancelled'
+            : 'failed';
     const execution = await getCoreExecutionForRequest(db, options.organizationId, taskId);
     const reference =
       text.length === 0 ? null : createHash('sha256').update(text).digest('hex').slice(0, 64);
@@ -265,13 +317,45 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         executionId: execution.id,
         status: next,
         completedAt: new Date(options.now()),
-        durationMs: 0,
-        outcomeKind: status === 'completed' ? kind : (stopReason ?? kind).slice(0, 64),
+        durationMs: Math.max(0, options.now() - execution.startedAt.getTime()),
+        outcomeKind:
+          next === 'awaiting_approval'
+            ? 'needs_gate'
+            : status === 'completed'
+              ? kind
+              : (stopReason ?? kind).slice(0, 64),
         verificationReference: reference,
-        errorClass: status === 'completed' ? null : (stopReason ?? kind).slice(0, 64),
+        errorClass:
+          next === 'awaiting_approval' || status === 'completed'
+            ? null
+            : (stopReason ?? kind).slice(0, 64),
         stepCount: 1,
         attempt: execution.attempt,
         isRetry: execution.isRetry,
+      });
+    }
+    if (next === 'awaiting_approval' && execution) {
+      const summary = (text || 'Owner approval is required before this action.').slice(0, 500);
+      const digest = createHash('sha256').update(summary).digest('hex');
+      await createCoreApproval(db, {
+        organizationId: options.organizationId,
+        requestId: taskId,
+        executionId: execution.id,
+        stepIndex: 0,
+        actorId: request.actorId,
+        actionHash: digest,
+        permissionsHash: digest,
+        actionType: 'conversation',
+        targetOrigin: 'https://rocket.invalid',
+        targetPath: '/approval',
+        selector: null,
+        elementIdentity: null,
+        accessibleName: null,
+        formAction: null,
+        formMethod: null,
+        payloadHash: digest,
+        summary,
+        expiresAt: new Date(options.now() + 15 * 60_000),
       });
     }
     await markCoreRequestStatus(db, options.organizationId, taskId, next);
@@ -286,6 +370,19 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
         executionId: execution?.id ?? null,
         correlationId: null,
         note: text.slice(0, STEP6_ANSWER_NOTE_MAX),
+      });
+    }
+    if (toolTrace.length > 0) {
+      await createCoreAuditEvent(db, {
+        organizationId: options.organizationId,
+        actorKind: 'system',
+        ownerId: null,
+        action: 'conversation_tools',
+        outcome: 'recorded',
+        requestId: taskId,
+        executionId: execution?.id ?? null,
+        correlationId: null,
+        note: toolTrace.slice(0, 2_000),
       });
     }
   }
@@ -322,7 +419,7 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     reconnectDatabase: () => db.$disconnect(),
     livePlanner: options.livePlanner,
     step6Spend,
-    ...(options.conversation ? { conversation: options.conversation } : {}),
+    conversation: options.conversation ?? readConversationConfig({}),
     readStep6Spend: async (taskId, nowMs) => {
       const month = utcMonthWindow(new Date(nowMs));
       const executionId = accounting.executionId(taskId);

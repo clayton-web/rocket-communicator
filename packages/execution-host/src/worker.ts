@@ -23,16 +23,20 @@ import { createMemoryUsage, type UsageEntry, type UsageRecorder } from './usage.
 import type { GuestFirewallState } from './guest-firewall.js';
 import {
   STEP6_READONLY_CAPABILITY,
-  step6ReservedInputTokens,
   type LivePlanner,
   type Step6Outcome,
   type Step6TokenUsage,
 } from './live-planner.js';
 import { defaultStep6Spend, type Step6SpendConfig, type Step6SpendInvalid } from './step6-spend.js';
 import {
+  CONVERSATION_RESERVED_MODEL_CALLS,
   conversationReservedInputTokens,
+  conversationReservedOutputTokens,
+  conversationReservedWebSearchNano,
   conversationSynthesisReservedInputTokens,
   parseConversationPayload,
+  payloadFromObjective,
+  readConversationConfig,
   type ConversationConfig,
   type ConversationPayload,
 } from './conversation.js';
@@ -42,6 +46,19 @@ import { TRANSIENT_FAILURE_LIMIT, type TransientFailureLog } from './transient-f
 export const APPROVAL_WINDOW_MS = ACTION_TTL_MS;
 export const LEASE_MS = LIVENESS_STALE_MS;
 export const POLL_MS = 5_000;
+export const POLL_MS_MIN = 250;
+export const POLL_MS_MAX = 5_000;
+
+/** Optional faster queue pickup. Unset keeps the 5 s default. */
+export function readPollMs(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const raw = env.CORE_EXECUTION_POLL_MS?.trim() ?? '';
+  if (!/^[1-9]\d*$/.test(raw)) return POLL_MS;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < POLL_MS_MIN || parsed > POLL_MS_MAX) return POLL_MS;
+  return parsed;
+}
 
 const APPROVAL_ID = /^[A-Za-z0-9_.:~-]{1,64}$/;
 
@@ -152,10 +169,7 @@ export interface ExecutionHostOptions {
   readonly livePlanner?: LivePlanner;
   /** Spend ceiling for Step 6. Omitted uses the US$2.40 supervised default. */
   readonly step6Spend?: Step6SpendConfig | Step6SpendInvalid;
-  /**
-   * Conversation v2 for ask turns (CORE_CONVERSATION_V2). Omitted or disabled keeps the
-   * Step 6 JSON path for every row, including rows that carry a v2 payload.
-   */
+  /** Conversation model settings. Omitted uses medium reasoning and the default output cap. */
   readonly conversation?: ConversationConfig;
   /** Durable totals. A null result refuses the call. Omitted uses the in-memory ledger. */
   readonly readStep6Spend?: (
@@ -550,8 +564,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     return { taskUsd: usd, organizationMonthUsd: usd, globalMonthUsd: usd };
   }
 
-  function step6Report(kind: string, text: string): string {
-    return text.length > 0 ? `${kind}\n${text}` : kind;
+  function step6Report(kind: string, text: string, toolTrace?: string): string {
+    const body = text.length > 0 ? `${kind}\n${text}` : kind;
+    return toolTrace && toolTrace.length > 0 ? `${body}\n\n[tool-trace]\n${toolTrace}` : body;
   }
 
   function usageFor(reported: Step6TokenUsage): ScriptedUsage {
@@ -562,6 +577,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         : { cachedInputTokens: reported.cachedInputTokens }),
       outputTokens: reported.outputTokens,
       source: 'provider',
+      ...(typeof reported.toolFeeNano === 'number' ? { toolFeeNano: reported.toolFeeNano } : {}),
     };
   }
 
@@ -583,10 +599,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     remember(row.taskId, reason);
   }
 
-  /** A valid v2 payload on the row's first turn, only while v2 is enabled on this worker. */
+  /** Native conversation payload, or a single-turn payload built from the queued owner text. */
   function conversationPayloadOf(row: QueuedTask): ConversationPayload | null {
-    if (!options.conversation?.enabled) return null;
-    return parseConversationPayload(row.turns[0]?.signals.extractedData ?? null);
+    return (
+      parseConversationPayload(row.turns[0]?.signals.extractedData ?? null) ??
+      payloadFromObjective(step6Objective(row))
+    );
   }
 
   async function answerStep6(row: QueuedTask): Promise<void> {
@@ -616,41 +634,39 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     const objective = step6Objective(row);
     const model = options.livePlanner.model ?? 'gpt-6.2-sol';
     const conversation = conversationPayloadOf(row);
-    const conversationConfig = options.conversation;
+    if (!conversation) {
+      refuseStep6(row, 'missing-objective');
+      await queue.finish(row.id, options.workerId, 'refused');
+      return;
+    }
+    const conversationConfig = options.conversation ?? readConversationConfig({});
     const conversationNowMs = options.now();
     let reservationNano = 0;
     try {
-      if (conversation && conversationConfig) {
-        // Worst case for v2: the first call plus one page-synthesis call, each at the v2
-        // output cap. Settlement uses the provider-reported usage of the calls made.
-        const first = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: conversationConfig.maxOutputTokens,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-        const second = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
-          maxOutputTokens: conversationConfig.maxOutputTokens,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-        reservationNano = first + second;
-        if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
-      } else {
-        reservationNano = maxReservationNano({
-          provider: 'openai',
-          model,
-          inputTokens: step6ReservedInputTokens(objective),
-          maxOutputTokens: spend.maxOutputTokens,
-          concurrency: spend.concurrency,
-          retries: spend.attempts,
-        }).nano;
-      }
+      // Worst case: the reserved model calls plus web search fees. Settlement uses
+      // the provider-reported usage of the calls made.
+      const reservedOutput = conversationReservedOutputTokens(conversationConfig.maxOutputTokens);
+      const first = maxReservationNano({
+        provider: 'openai',
+        model,
+        inputTokens: conversationReservedInputTokens(conversation, conversationNowMs),
+        maxOutputTokens: reservedOutput,
+        concurrency: spend.concurrency,
+        retries: spend.attempts,
+      }).nano;
+      const follow = maxReservationNano({
+        provider: 'openai',
+        model,
+        inputTokens: conversationSynthesisReservedInputTokens(conversation, conversationNowMs),
+        maxOutputTokens: reservedOutput,
+        concurrency: spend.concurrency,
+        retries: spend.attempts,
+      }).nano;
+      reservationNano =
+        first +
+        follow * (CONVERSATION_RESERVED_MODEL_CALLS - 1) +
+        conversationReservedWebSearchNano(conversationConfig.webSearch !== false);
+      if (!Number.isSafeInteger(reservationNano)) throw new Error('reservation');
     } catch {
       refuseStep6(row, 'unpriced');
       await queue.finish(row.id, options.workerId, 'refused');
@@ -716,6 +732,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     }
     const stop = new AbortController();
     let cancelRequested = false;
+    const beat = setInterval(() => {
+      void heartbeat(options.now());
+    }, 15_000);
     const watch = setInterval(() => {
       void readLatch().then((next) => {
         if (next !== 'clear') stop.abort();
@@ -732,19 +751,21 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       outcome = await options.livePlanner.answer({
         objective,
         signal: stop.signal,
-        ...(conversation && conversationConfig
-          ? {
-              conversation: {
-                payload: conversation,
-                reasoning: conversationConfig.reasoning,
-                maxOutputTokens: conversationConfig.maxOutputTokens,
-                nowMs: conversationNowMs,
-              },
-            }
-          : {}),
+        conversation: {
+          payload: conversation,
+          requestId: row.taskId,
+          reasoning: conversationConfig.reasoning,
+          maxOutputTokens: conversationConfig.maxOutputTokens,
+          nowMs: conversationNowMs,
+          webSearch: conversationConfig.webSearch !== false,
+          ...(typeof spend.limits.taskLimitUsd === 'number'
+            ? { taskLimitUsd: spend.limits.taskLimitUsd }
+            : {}),
+        },
       });
     } finally {
       clearInterval(watch);
+      clearInterval(beat);
     }
     step6.push({ taskId: row.taskId, outcome });
     const text =
@@ -799,7 +820,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       coordinator.settleStep6(
         row.taskId,
         usageFor(outcome.usage),
-        step6Report(kind, text),
+        step6Report(kind, text, outcome.toolTrace),
         outcome.kind === 'refused'
           ? { status: 'failed', reason: outcome.reason }
           : { status: 'completed', reason: null },
@@ -1116,7 +1137,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     ticks: () => tickCount,
     shutdown,
     async serve(input) {
-      const pollMs = input.pollMs ?? POLL_MS;
+      const pollMs = input.pollMs ?? readPollMs();
       shutdownSignal = input.signal;
       let polls = 0;
       try {

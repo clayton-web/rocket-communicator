@@ -1089,6 +1089,41 @@ export async function confirmAndContinue(input: {
       outcomeKind: 'outcome_uncertain',
     };
   }
+  const gatedRequest = await (
+    await loadCoreIndex()
+  ).getCoreRequest(input.db, input.organizationId, consumed.requestId);
+  if (gatedRequest.workflowId === 'step6.readonly' && approval.actionType === 'conversation') {
+    await commitTerminal(input.db, {
+      organizationId: input.organizationId,
+      requestId: consumed.requestId,
+      executionId: consumed.executionId,
+      status: 'completed',
+      completedAt: now(),
+      durationMs: 0,
+      outcomeKind: 'approval_confirmed',
+      verificationReference: null,
+      errorClass: null,
+      stepCount: approval.stepIndex,
+    });
+    await (
+      await loadCoreIndex()
+    ).createCoreAuditEvent(input.db, {
+      organizationId: input.organizationId,
+      actorKind: 'system',
+      ownerId: input.actorId,
+      action: 'step6_answer',
+      outcome: 'recorded',
+      requestId: consumed.requestId,
+      executionId: consumed.executionId,
+      correlationId: null,
+      note: 'Approved. Rocket still does not send, publish, book, pay, sign, submit, or delete. You can do that yourself.',
+    });
+    return {
+      outcome: 'continued',
+      requestId: consumed.requestId,
+      outcomeKind: 'approval_confirmed',
+    };
+  }
   if (!input.ports.sessionFor) {
     await commitTerminal(input.db, {
       organizationId: input.organizationId,

@@ -18,8 +18,14 @@ import { STEP6_CONVERSATION_CAPABILITY, STEP6_OBJECTIVE_CAP } from './step6-queu
  * back from there and checks it against the digest in the derived description.
  */
 
-/** Room is left in the 2000-character worker objective for some earlier context. */
-export const ASK_MESSAGE_MAX = 1_800;
+/**
+ * Longest owner ask. Conversation v2 stores the full message in the queued payload so
+ * Clayton can paste emails, tenancy clauses or strata bylaws. The legacy 2,000-character
+ * objective remains the worker fallback when v2 is off.
+ */
+export const ASK_MESSAGE_MAX = 16_000;
+/** Previous ask cap, still used by the legacy 2,000-character objective path. */
+export const ASK_MESSAGE_MAX_LEGACY = 1_800;
 /** Earlier turns of the same conversation that may be quoted as context. */
 export const ASK_CONTEXT_TURNS = 6;
 /** Ancestors visited when assembling context or resolving a parent. */
@@ -39,7 +45,7 @@ export const ASK_MODEL = {
   model: GPT_62_SOL_PRICING.model,
 } as const;
 
-const ASK_DESCRIPTION = /^step6\.readonly v1; ask ([0-9a-f]{64}); chars (\d{1,4})$/;
+const ASK_DESCRIPTION = /^step6\.readonly v1; ask ([0-9a-f]{64}); chars (\d{1,5})$/;
 const OBJECTIVE_DESCRIPTION = /^step6\.readonly v1; objective ([0-9a-f]{64})$/;
 
 export function askDescription(message: string): string {

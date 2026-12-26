@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MESSAGE_MAX,
   applyPayload,
   canSend,
   followUpParent,
@@ -102,7 +103,12 @@ describe('conversation model (same as Android rc4)', () => {
       true,
     );
     expect(
-      canSend({ draft: 'x'.repeat(1801), busy: false, activeTurn: null, correctingKey: null }),
+      canSend({
+        draft: 'x'.repeat(MESSAGE_MAX + 1),
+        busy: false,
+        activeTurn: null,
+        correctingKey: null,
+      }),
     ).toBe(false);
   });
 

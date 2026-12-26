@@ -1,10 +1,9 @@
 /**
  * Conversation quality comparison harness (Director ruling, Dec 16 2026).
  *
- * Runs the current (Step 6) and the v2 prompt and context builders over the synthetic
- * scenarios in ./scenarios.ts, prints the context sizes, and writes the exact request
- * bodies both paths would send to requests.json for the optional live runner
- * (./live-runner.mjs). It makes no network call and needs no key.
+ * Builds the native Responses API request for each synthetic scenario in ./scenarios.ts,
+ * prints the context sizes, and writes the bodies to requests.json for the optional live
+ * runner (./live-runner.mjs). It makes no network call and needs no key.
  *
  *   pnpm --filter @aicaa/execution-host exec vitest run --config compare/vitest.compare.config.ts
  *
@@ -16,19 +15,16 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { assembleAskPrompt, type ContextTurn } from '../../../apps/web/lib/core/ask';
+import { type ContextTurn } from '../../../apps/web/lib/core/ask';
 import { assembleConversationV2 } from '../../../apps/web/lib/core/conversation-v2';
 import {
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_RESPONSE_TOOLS,
-  CONVERSATION_TOOLS,
   conversationInput,
   conversationMessages,
   conversationSystemPrompt,
   parseConversationPayload,
 } from '../src/conversation';
-import { step6SystemPrompt, STEP6_REASONING_EFFORT } from '../src/live-planner';
-import { STEP6_DEFAULT_MAX_OUTPUT_TOKENS } from '../src/step6-spend';
 import { ALL_SCENARIOS, REGRESSION_SCENARIO_IDS } from './scenarios';
 
 const NOW = Date.parse('2026-12-17T17:00:00Z');
@@ -47,29 +43,17 @@ function recentOf(history: readonly { message: string; answer: string }[]): Cont
 }
 
 describe('conversation comparison (builders only, no network)', () => {
-  it('builds both request bodies for every scenario and reports context sizes', () => {
+  it('builds the Responses API body for every scenario and reports context sizes', () => {
     const dir = process.env.CONVERSATION_COMPARE_DIR ?? '/tmp/rocket-conversation-compare';
     mkdirSync(dir, { recursive: true });
     const requests: unknown[] = [];
     const rows: Record<string, string | number>[] = [];
     for (const scenario of ALL_SCENARIOS) {
       const recent = recentOf(scenario.history);
-      const legacy = assembleAskPrompt(scenario.message, recent);
-      const legacyUser = legacy.prompt.slice(0, 2_000);
-      const legacyBody = {
-        model: MODEL,
-        max_completion_tokens: STEP6_DEFAULT_MAX_OUTPUT_TOKENS,
-        reasoning_effort: STEP6_REASONING_EFFORT,
-        messages: [
-          { role: 'system', content: step6SystemPrompt() },
-          { role: 'user', content: legacyUser },
-        ],
-      };
       const v2 = assembleConversationV2(scenario.message, recent);
       const payload = parseConversationPayload(v2.json);
       expect(payload).not.toBeNull();
       const messages = conversationMessages(payload!, NOW);
-      // Conversation v2 calls the Responses API (corrections, Dec 16).
       const v2Body = {
         model: MODEL,
         instructions: conversationSystemPrompt(NOW, payload!.instructions),
@@ -85,31 +69,16 @@ describe('conversation comparison (builders only, no network)', () => {
         (sum, turn) => sum + turn.message.length + turn.answer.length,
         0,
       );
-      // History text the current builder keeps after its 300/600-character clipping.
-      const kept = new Set(legacy.included);
-      const legacyHistoryChars = recent
-        .filter((turn) => kept.has(turn.requestId))
-        .reduce(
-          (sum, turn) =>
-            sum +
-            Math.min((turn.message ?? '').length, 300) +
-            Math.min((turn.answer ?? '').length, 600),
-          0,
-        );
       const v2HistoryChars = payload!.history.reduce((sum, item) => sum + item.content.length, 0);
-      const legacyTokens = est(step6SystemPrompt()) + est(legacyUser);
       const v2Tokens =
         messages.reduce((sum, item) => sum + est(item.content ?? ''), 0) +
-        est(JSON.stringify(CONVERSATION_TOOLS));
+        est(JSON.stringify(CONVERSATION_RESPONSE_TOOLS));
       rows.push({
         scenario: scenario.id,
         priorTurns: scenario.history.length,
-        legacyTurns: legacy.included.length,
         v2Turns: v2.included.length,
         historyChars: fullHistoryChars,
-        legacyHistoryChars,
         v2HistoryChars,
-        legacyInputTokensEst: legacyTokens,
         v2InputTokensEst: v2Tokens,
       });
       requests.push({
@@ -117,11 +86,8 @@ describe('conversation comparison (builders only, no network)', () => {
         category: scenario.category,
         title: scenario.title,
         message: scenario.message,
-        legacy: legacyBody,
         v2: v2Body,
       });
-      // v2 never loses a turn that fits, and never clips one.
-      expect(v2.included.length).toBeGreaterThanOrEqual(legacy.included.length);
     }
     writeFileSync(
       path.join(dir, 'requests.json'),

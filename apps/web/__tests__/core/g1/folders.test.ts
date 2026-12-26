@@ -1,25 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  ASK_CONTEXT_INTRO,
-  ASK_MESSAGE_MAX,
-  assembleAskPrompt,
-  ownerMessageFrom,
-  askDescription,
-} from '@/lib/core/ask';
-import { assembleG1AskPrompt, g1AuditNote, G1_INSTRUCTION_BUDGET } from '@/lib/core/g1/assemble';
-import {
-  INSTRUCTION_BLOCK_INTRO,
-  loadFolder,
-  parseFolder,
-  selectInstructions,
-} from '@/lib/core/g1/folders';
+import { loadFolder, parseFolder, selectInstructions } from '@/lib/core/g1/folders';
 import { routeTurn } from '@/lib/core/g1/policy';
-import { STEP6_OBJECTIVE_CAP } from '@/lib/core/step6-queue';
 
 // All data here is synthetic.
 
 describe('instruction folders', () => {
-  it('loads the three folders with OTD-09 and OTD-17 in the text', () => {
+  it('loads the three folders with rental-source and OTD-17 guidance in the text', () => {
     const rental = loadFolder('rental-services');
     expect(rental.map((e) => e.id)).toEqual([
       'sources',
@@ -30,7 +16,8 @@ describe('instruction folders', () => {
       'photos',
       'workflow',
     ]);
-    expect(rental.find((e) => e.id === 'sources')?.text).toContain('OTD-09');
+    expect(rental.find((e) => e.id === 'sources')?.text).toContain('Craigslist');
+    expect(rental.find((e) => e.id === 'sources')?.text).toContain('Paragon');
     expect(rental.find((e) => e.id === 'publishing')?.text).toContain('OTD-17');
     expect(loadFolder('documents').length).toBeGreaterThan(0);
     expect(loadFolder('administration').length).toBeGreaterThan(0);
@@ -38,9 +25,7 @@ describe('instruction folders', () => {
   it('keeps every excerpt short enough to fit the budget on its own', () => {
     for (const folder of ['rental-services', 'documents', 'administration'] as const) {
       for (const e of loadFolder(folder)) {
-        expect(e.text.length + e.id.length + 40).toBeLessThan(
-          G1_INSTRUCTION_BUDGET - INSTRUCTION_BLOCK_INTRO.length,
-        );
+        expect(e.text.length).toBeLessThan(4_000);
       }
     }
   });
@@ -71,50 +56,5 @@ describe('instruction folders', () => {
     const tiny = selectInstructions('Find rental comps', decision, ['rental-services'], 200);
     expect(tiny.block.length).toBeLessThanOrEqual(200);
     expect(tiny.dropped.length).toBeGreaterThan(0);
-  });
-});
-
-describe('G1 ask assembly within the fixed cap', () => {
-  it('adds nothing for ordinary conversation, so the prompt equals the old one', () => {
-    const recent = [{ requestId: 'cr_1', message: 'Hi', answer: 'Hello.' }];
-    expect(assembleG1AskPrompt('Reply with the word pong', recent).prompt).toBe(
-      assembleAskPrompt('Reply with the word pong', recent).prompt,
-    );
-  });
-  it('keeps the owner message first and recoverable, then excerpts, then context', () => {
-    const message = 'Write the ad from my template';
-    const built = assembleG1AskPrompt(message, [
-      { requestId: 'cr_1', message: 'Agreed rent?', answer: 'Agreed: $2,950 synthetic.' },
-    ]);
-    expect(built.prompt.startsWith('Owner:\n' + message + INSTRUCTION_BLOCK_INTRO)).toBe(true);
-    expect(built.prompt.indexOf('[Rental Services / ad-format]')).toBeLessThan(
-      built.prompt.indexOf(ASK_CONTEXT_INTRO),
-    );
-    expect(built.prompt).toContain('Agreed: $2,950 synthetic.');
-    expect(ownerMessageFrom(built.prompt, askDescription(message))).toBe(message);
-  });
-  it('never exceeds 2,000 characters or 6 context turns, even with a maximum message', () => {
-    const recent = Array.from({ length: 8 }, (_, i) => ({
-      requestId: 'cr_' + i,
-      message: 'Q'.repeat(300),
-      answer: 'A'.repeat(600),
-    }));
-    for (const message of [
-      'Find comps, recommend a rent, write the ad and edit the photos',
-      'comps '.repeat(Math.floor(ASK_MESSAGE_MAX / 6)).trim(),
-      'x'.repeat(ASK_MESSAGE_MAX),
-    ]) {
-      const built = assembleG1AskPrompt(message, recent);
-      expect(built.prompt.length).toBeLessThanOrEqual(STEP6_OBJECTIVE_CAP);
-      expect(built.included.length).toBeLessThanOrEqual(6);
-      expect(built.prompt.startsWith('Owner:\n' + message)).toBe(true);
-    }
-  });
-  it('writes an audit note with no owner text', () => {
-    const message = 'Find rental comps near synthetic Example Street';
-    const note = g1AuditNote(assembleG1AskPrompt(message, []));
-    expect(note).toContain('route assistant');
-    expect(note).toContain('rental-services/comps');
-    expect(note).not.toContain('Example Street');
   });
 });

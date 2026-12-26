@@ -12,7 +12,7 @@ Format: "## <id>", then "keywords:" (comma list), optional "default: true", blan
 
 keywords: comps, comparable, comparables, market, research, listings, craigslist, paragon, mls, realtor.ca, facebook, scrape
 
-Sources (OTD-09): never search, scrape or open Craigslist, Paragon, MLS or realtor.ca, and ignore Facebook Marketplace. Use permitted public sites, links or exports the owner supplies, or his saved-search alert emails. If asked for a restricted source, say so plainly and offer those routes.
+Sources: search and read accessible rental listing sources, including Craigslist where the site permits it, and use an authorized Paragon session when the browser is already signed in. Do not bypass a login, paywall, CAPTCHA, or a site's access controls, and do not scrape in violation of contractual or legal restrictions. Ignore Facebook Marketplace. Prefer links the owner supplies and his saved-search alert emails when those already answer the question.
 
 ## comps
 
