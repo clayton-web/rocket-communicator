@@ -95,7 +95,45 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
       if (row.capability !== STEP6_READONLY_CAPABILITY) return SPEND_LIMITS_OFF;
       return step6Spend.ok ? step6Spend.limits : { taskLimitUsd: 0, monthLimitUsd: 0 };
     },
-    onOverrun: (input) => recordSpendOverrun(db, options.organizationId, input),
+    onOverrun: async (input) => {
+      // A multi-step turn can settle above its up-front estimate and still sit
+      // inside the task and monthly caps. Latch the org only when a cap is exceeded.
+      if (step6Spend.ok) {
+        const month = utcMonthWindow(new Date(options.now()));
+        const rows = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
+          durableSpendSql(),
+          JSON.stringify([input.executionId]),
+          options.organizationId,
+          month.start.toISOString(),
+          month.end.toISOString(),
+        );
+        const parsed = parseDurableSpendRow(rows[0]);
+        if (
+          parsed.ok &&
+          parsed.totals.taskUsd <= step6Spend.taskLimitUsd &&
+          parsed.totals.organizationMonthUsd <= step6Spend.monthLimitUsd
+        ) {
+          await createCoreAuditEvent(db, {
+            organizationId: options.organizationId,
+            actorKind: 'system',
+            ownerId: null,
+            action: 'spend_reservation_overrun',
+            outcome: 'recorded',
+            requestId: input.requestId,
+            executionId: input.executionId,
+            correlationId: null,
+            note: JSON.stringify({
+              callSequence: input.callSequence,
+              reservedUsd: input.overrun.reservedUsd,
+              actualUsd: input.overrun.actualUsd,
+              orgStop: null,
+            }),
+          });
+          return;
+        }
+      }
+      await recordSpendOverrun(db, options.organizationId, input);
+    },
   });
   const coordinator = await createDurableExecutionCoordinator(db, options.organizationId, {
     slots: parsedSlots.slots,

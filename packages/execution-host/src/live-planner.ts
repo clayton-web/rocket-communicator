@@ -12,12 +12,16 @@ import {
   type Step6BrowseTarget,
 } from '@aicaa/s2-action';
 
+import { priceUsage } from '@aicaa/rocket-core';
+
 import {
   CONVERSATION_ANSWER_CHARS,
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_MAX_MODEL_CALLS,
   CONVERSATION_MAX_WEB_SEARCHES,
+  CONVERSATION_SPEND_WRAP_NANO,
   CONVERSATION_TIMEOUT_MS,
+  CONVERSATION_WRAP_UP_MS,
   CONVERSATION_WEB_SEARCH_NANO,
   conversationInput,
   conversationResponseTools,
@@ -175,6 +179,8 @@ export interface ConversationRequest {
   readonly maxOutputTokens: number;
   readonly nowMs: number;
   readonly webSearch?: boolean;
+  /** Per-task spend cap. The loop wraps up with a text-only answer before this is exceeded. */
+  readonly taskLimitUsd?: number;
 }
 
 export interface LivePlanner {
@@ -269,6 +275,26 @@ export interface LivePlannerOptions {
   readonly browserEnv?: Readonly<Record<string, string | undefined>>;
   /** Test double for the isolated browser. */
   readonly openBrowser?: () => Promise<ConversationBrowser>;
+}
+
+function conversationSpendNano(
+  model: string,
+  usage: Step6TokenUsage | null,
+  searches: number,
+): number | null {
+  try {
+    const tokens = usage
+      ? priceUsage('openai', model, {
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens ?? 0,
+          outputTokens: usage.outputTokens,
+        }).nano
+      : 0;
+    const nano = tokens + searches * CONVERSATION_WEB_SEARCH_NANO;
+    return Number.isSafeInteger(nano) ? nano : null;
+  } catch {
+    return null;
+  }
 }
 
 function clip(value: string, max: number): string {
@@ -909,18 +935,35 @@ async function answerConversation(
     };
     let lastPage: { url: string; host: string; text: string } | null = null;
     let searches = 0;
+    const startedAt = Date.now();
+    const taskLimitNano =
+      typeof conversation.taskLimitUsd === 'number' &&
+      Number.isFinite(conversation.taskLimitUsd) &&
+      conversation.taskLimitUsd > 0
+        ? Math.round(conversation.taskLimitUsd * 1_000_000_000)
+        : null;
     for (let step = 0; step < CONVERSATION_MAX_MODEL_CALLS; step += 1) {
       if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
       const remainingSearches = CONVERSATION_MAX_WEB_SEARCHES - searches;
-      const canSearch = webSearch && remainingSearches > 0;
+      const spentNano = conversationSpendNano(options.model, usage, searches);
+      const nearSpend =
+        taskLimitNano !== null &&
+        spentNano !== null &&
+        spentNano + CONVERSATION_SPEND_WRAP_NANO >= taskLimitNano;
+      const nearTimeout =
+        Date.now() - startedAt >= CONVERSATION_TIMEOUT_MS - CONVERSATION_WRAP_UP_MS;
+      const textOnly = step === CONVERSATION_MAX_MODEL_CALLS - 1 || nearSpend || nearTimeout;
+      const canSearch = !textOnly && webSearch && remainingSearches > 0;
       const call = await conversationCall(
         options,
         {
           ...base,
           input,
-          tools: conversationResponseTools({ webSearch: canSearch, browser: browserAvailable }),
+          tools: textOnly
+            ? []
+            : conversationResponseTools({ webSearch: canSearch, browser: browserAvailable }),
           ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
-          tool_choice: 'auto',
+          tool_choice: textOnly ? 'none' : 'auto',
           parallel_tool_calls: false,
         },
         bound.signal,
@@ -935,13 +978,18 @@ async function answerConversation(
       if (searches > CONVERSATION_MAX_WEB_SEARCHES) {
         return withUsage({ kind: 'refused', reason: 'web-search-limit' }, usage);
       }
-      const approval = call.toolCalls.find((item) => item.name === 'request_owner_approval');
+      if (textOnly && call.toolCalls.length > 0 && call.content.trim().length === 0) {
+        return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage, traceText());
+      }
+      const approval = textOnly
+        ? undefined
+        : call.toolCalls.find((item) => item.name === 'request_owner_approval');
       if (approval) {
         const summary =
           typeof approval.args.summary === 'string' ? clip(approval.args.summary.trim(), 500) : '';
         return withUsage({ kind: 'needs_gate', summary }, usage, traceText());
       }
-      if (call.toolCalls.length === 0) {
+      if (textOnly || call.toolCalls.length === 0) {
         const text = call.content.trim();
         if (text.length === 0) {
           const reason =
@@ -1030,7 +1078,7 @@ async function answerConversation(
     if (toolTrace.length > 0) {
       console.error(`conversation_tool_trace steps=${toolTrace.length}`);
     }
-    return withUsage({ kind: 'refused', reason: 'tool-step-limit' }, usage, traceText());
+    return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage, traceText());
   } catch {
     if (
       (await stopped(options)) ||
