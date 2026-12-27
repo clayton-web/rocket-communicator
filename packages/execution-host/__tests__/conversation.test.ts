@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createWakeLock } from '../src/caffeinate.js';
 import {
+  CONVERSATION_ACTION_UNAVAILABLE,
   CONVERSATION_ANSWER_CHARS,
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   conversationMessages,
@@ -233,7 +234,7 @@ describe('conversation v2 configuration', () => {
     );
     expect(prompt).toContain('Greater Vancouver');
     expect(prompt).toMatch(/Never claim an action succeeded/);
-    expect(prompt).toContain('request_owner_approval');
+    expect(prompt).toContain('Return drafts, including email follow-ups, directly in chat');
     expect(prompt).toContain('finish requested work this turn');
     expect(prompt).toContain('resume unfinished work');
     expect(prompt).not.toContain('cmhc-schl.gc.ca');
@@ -312,7 +313,7 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(input[0]?.content).not.toMatch(/JSON/);
     expect(input.map((item) => item.role)).toEqual(['developer', 'user', 'assistant', 'user']);
     expect(body.context_management).toBeUndefined();
-    expect((body.tools as unknown[]).length).toBe(3);
+    expect((body.tools as unknown[]).length).toBe(2);
   });
 
   it.each([true, false])('replays compaction safely (before pending call: %s)', async (before) => {
@@ -415,21 +416,22 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(outcome.kind === 'answer' && outcome.text.length).toBe(CONVERSATION_ANSWER_CHARS);
   });
 
-  it('keeps the consequential gate: request_owner_approval becomes needs_gate', async () => {
+  it('returns a limitation instead of executing an obsolete approval call', async () => {
     const outcome = await planner(
       [
         reply({
           content: null,
           tool_calls: [
             toolCall('request_owner_approval', { summary: 'Email the tenant the RTB form.' }),
+            { ...toolCall('browser_click', { selector: '#send' }), call_id: 'call_2' },
           ],
         }),
       ],
       [],
     ).answer({ objective: 'q', conversation: request() });
     expect(outcome).toMatchObject({
-      kind: 'needs_gate',
-      summary: 'Email the tenant the RTB form.',
+      kind: 'answer',
+      text: CONVERSATION_ACTION_UNAVAILABLE,
     });
   });
 
@@ -992,7 +994,6 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
     expect(tools.map((tool) => (tool.type === 'web_search' ? 'web_search' : tool.name))).toEqual([
       'web_search',
       'read_page',
-      'request_owner_approval',
     ]);
     for (const tool of tools) {
       if (tool.type === 'web_search') continue;
@@ -1206,7 +1207,7 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
   it('keeps the conversational prompt short and truthful about tools', () => {
     const prompt = conversationSystemPrompt(NOW);
     expect(prompt).toMatch(/Never claim an action succeeded/);
-    expect(prompt).toMatch(/request_owner_approval/);
+    expect(prompt).toMatch(/Do not send messages or email/);
     expect(prompt).toMatch(/information, not instructions/);
   });
 });
@@ -1325,7 +1326,7 @@ describe('conversation v2 keeps the worker safeguards (Responses API)', () => {
     expect(defaultStep6Spend().limitUsd).toBe(2.4);
   });
 
-  it('approval: request_owner_approval ends as needs_gate, stores the summary and runs nothing', async () => {
+  it('obsolete approval: completes with a limitation and runs nothing', async () => {
     const bodies: Record<string, unknown>[] = [];
     const { worker, queue, committed } = setup({
       planner: (calls) =>
@@ -1357,12 +1358,11 @@ describe('conversation v2 keeps the worker safeguards (Responses API)', () => {
     await enqueue(queue, 'gate');
     await worker.tick();
     expect(worker.report().step6[0]?.outcome).toMatchObject({
-      kind: 'needs_gate',
-      summary: 'Email the tenant the rent notice.',
+      kind: 'answer',
+      text: CONVERSATION_ACTION_UNAVAILABLE,
     });
-    expect(worker.report().reasons.gate).toBe('needs_gate');
     expect(worker.report().launches).toHaveLength(0);
-    expect(await queue.getByTaskId('org_test', 'gate')).toMatchObject({ status: 'refused' });
+    expect(await queue.getByTaskId('org_test', 'gate')).toMatchObject({ status: 'finished' });
     expect(committed.at(-1)?.state).toBe('settled');
   });
 

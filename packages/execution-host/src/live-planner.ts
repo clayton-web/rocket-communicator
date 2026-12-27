@@ -15,6 +15,7 @@ import {
 import { priceUsage } from '@aicaa/rocket-core';
 
 import {
+  CONVERSATION_ACTION_UNAVAILABLE,
   CONVERSATION_ANSWER_CHARS,
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_MAX_MODEL_CALLS,
@@ -151,12 +152,6 @@ export type Step6Outcome =
       readonly excerpt: string;
       /** Conversation v2: the synthesized answer that cites the page. Shown instead of the excerpt. */
       readonly answer?: string;
-      readonly usage?: Step6TokenUsage;
-      readonly toolTrace?: string;
-    }
-  | {
-      readonly kind: 'needs_gate';
-      readonly summary: string;
       readonly usage?: Step6TokenUsage;
       readonly toolTrace?: string;
     }
@@ -902,7 +897,7 @@ async function runBrowserTool(
 /**
  * Conversation v2 on the Responses API: natural reply, medium reasoning, real chat
  * history. The model may search, read pages, or use browser tools across several
- * steps. request_owner_approval keeps the consequential gate. Usage is the sum of
+ * steps. External actions are unavailable in these turns. Usage is the sum of
  * the calls, plus web search fees. Nothing is stored at the provider (`store: false`).
  */
 async function answerConversation(
@@ -997,16 +992,16 @@ async function answerConversation(
       }
       usage = addUsage(usage, call.usage);
       searches += call.webSearchCalls;
+      // An obsolete approval call must never create a record or run accompanying tools.
+      if (call.toolCalls.some((item) => item.name === 'request_owner_approval')) {
+        return withUsage(
+          { kind: 'answer', text: CONVERSATION_ACTION_UNAVAILABLE },
+          usage,
+          traceText(),
+        );
+      }
       if (textOnly && call.toolCalls.length > 0 && call.content.trim().length === 0) {
         return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage, traceText());
-      }
-      const approval = textOnly
-        ? undefined
-        : call.toolCalls.find((item) => item.name === 'request_owner_approval');
-      if (approval) {
-        const summary =
-          typeof approval.args.summary === 'string' ? clip(approval.args.summary.trim(), 500) : '';
-        return withUsage({ kind: 'needs_gate', summary }, usage, traceText());
       }
       const text = call.content.trim();
       const searchOnly =

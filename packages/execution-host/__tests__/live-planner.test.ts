@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { CONVERSATION_ACTION_UNAVAILABLE } from '../src/conversation.js';
 import {
   createLivePlanner,
   plannerEnvironment,
@@ -267,8 +268,8 @@ describe('read-only conversation planner', () => {
       },
     });
     expect(await planner.answer({ objective: 'email the client' })).toMatchObject({
-      kind: 'needs_gate',
-      summary: 'send the email',
+      kind: 'answer',
+      text: CONVERSATION_ACTION_UNAVAILABLE,
     });
   });
 

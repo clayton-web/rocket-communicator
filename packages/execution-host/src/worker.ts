@@ -774,11 +774,9 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         ? outcome.text
         : outcome.kind === 'browse'
           ? (outcome.answer ?? outcome.excerpt)
-          : outcome.kind === 'needs_gate'
-            ? outcome.summary
-            : outcome.kind === 'refused'
-              ? outcome.reason
-              : '';
+          : outcome.kind === 'refused'
+            ? outcome.reason
+            : '';
     const neverSent =
       (outcome.kind === 'stopped' && outcome.sent === false) ||
       (outcome.kind === 'refused' && outcome.reason === 'missing-objective');
@@ -816,7 +814,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(row.id, options.workerId, orgStop ? 'refused' : 'cancelled');
       return;
     }
-    const kind = outcome.kind === 'needs_gate' ? 'needs_gate' : outcome.kind;
+    const kind = outcome.kind;
     if (outcome.usage) {
       coordinator.settleStep6(
         row.taskId,
@@ -847,7 +845,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       return;
     }
     await queue.finish(row.id, options.workerId, 'refused');
-    remember(row.taskId, outcome.kind === 'needs_gate' ? 'needs_gate' : outcome.reason);
+    remember(row.taskId, outcome.reason);
   }
 
   async function claimTasks(now: number): Promise<void> {
