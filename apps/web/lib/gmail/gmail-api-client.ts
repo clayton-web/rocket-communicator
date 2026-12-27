@@ -242,14 +242,19 @@ export async function getMessage(input: {
   accessToken: string;
   messageId: string;
   timeoutMs?: number;
+  metadataOnly?: boolean;
 }): Promise<GmailMessage> {
   const params = new URLSearchParams({
-    format: 'full',
+    format: input.metadataOnly ? 'metadata' : 'full',
     // Narrow projection: identity, labels, snippet, dates, and MIME tree for text + attachment metadata.
     // Never request attachment bytes via users.attachments.get.
     fields:
       'id,threadId,labelIds,snippet,internalDate,payload(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,body(size,data,attachmentId)))))',
   });
+  if (input.metadataOnly) {
+    params.set('fields', 'id,threadId,snippet,internalDate,payload(headers(name,value))');
+    for (const name of ['From', 'To', 'Subject']) params.append('metadataHeaders', name);
+  }
   const raw = await gmailFetch<GmailMessage>(
     input.accessToken,
     `/messages/${encodeURIComponent(input.messageId)}?${params.toString()}`,

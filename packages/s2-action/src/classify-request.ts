@@ -116,6 +116,11 @@ export function classifyRequest(input: {
   readonly fromServiceWorker?: boolean;
   readonly resolvedIp?: string | null;
   readonly policy?: AddressPolicy;
+  /**
+   * Conversation page reads may open rental listing hosts. The S2 gate still
+   * denies those hosts through the default prohibited-source check.
+   */
+  readonly ignoreProhibitedSources?: boolean;
 }): Classification {
   const approved = input.approved === true;
   const initiator = input.initiator;
@@ -135,7 +140,7 @@ export function classifyRequest(input: {
     return refuse('refused', 'service-worker');
   }
   const host = parsed.hostname;
-  const source = prohibitedSource(host);
+  const source = input.ignoreProhibitedSources === true ? null : prohibitedSource(host);
   if (source) return refuse('prohibited', 'prohibited', source.id);
   const literal = normalizeIp(host);
   const ipProblem = literal ? addressProblem(literal.ip, input.policy) : null;

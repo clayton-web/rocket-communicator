@@ -18,6 +18,13 @@ import path from 'node:path';
  */
 export const GUEST_FIREWALL_ATTESTATION = '/run/rocket/guest-firewall';
 
+/** Isolated Windows/dev host. Exact `true` skips the Linux guest firewall marker. */
+export function isolatedDevHost(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return env.CORE_ISOLATED_DEV_HOST === 'true';
+}
+
 /** Root-owned rules installed by the guest provision script. */
 export const GUEST_FIREWALL_RULES_DIR = '/usr/local/lib/rocket/guest';
 

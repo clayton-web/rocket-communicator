@@ -138,7 +138,7 @@ export interface TurnPayload {
   executionAvailability?: ExecutionAvailabilityView | null;
 }
 
-export const MESSAGE_MAX = 1_800;
+export const MESSAGE_MAX = 16_000;
 
 export function isActive(phase: TurnPhase): boolean {
   return phase === 'sending' || phase === 'queued' || phase === 'working';

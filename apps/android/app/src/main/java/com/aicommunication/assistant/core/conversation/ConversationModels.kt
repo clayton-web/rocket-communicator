@@ -130,7 +130,7 @@ data class ConversationUiState(
             (activeTurn == null || correctingKey != null)
 
     companion object {
-        const val MESSAGE_MAX = 1_800
+        const val MESSAGE_MAX = 16_000
     }
 }
 
