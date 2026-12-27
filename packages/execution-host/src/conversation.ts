@@ -59,6 +59,8 @@ export interface ConversationConfig {
   readonly maxOutputTokens: number;
   /** Native Responses web_search. Default on; `CORE_CONVERSATION_WEB_SEARCH=false` turns it off. */
   readonly webSearch?: boolean;
+  /** Opt in to native compaction for tool-heavy turns. */
+  readonly compact?: true;
 }
 
 export interface ConversationTurnMessage {
@@ -101,7 +103,12 @@ export function readConversationConfig(
     }
   }
   const webSearch = env.CORE_CONVERSATION_WEB_SEARCH?.trim() !== 'false';
-  return { reasoning, maxOutputTokens, webSearch };
+  return {
+    reasoning,
+    maxOutputTokens,
+    webSearch,
+    ...(env.CORE_CONVERSATION_COMPACTION === 'true' ? { compact: true as const } : {}),
+  };
 }
 
 /** Build a single-turn payload from a queued owner objective when no v2 JSON is present. */
@@ -218,7 +225,7 @@ export function conversationSystemPrompt(
   return lines.join('\n');
 }
 
-/** An input message for the Responses API (`instructions` carries the system prompt). */
+/** A conversation history message for the Responses API. */
 export interface ResponseInputMessage {
   readonly role: 'user' | 'assistant';
   readonly content: string;

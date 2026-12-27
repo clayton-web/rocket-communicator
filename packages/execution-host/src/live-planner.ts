@@ -182,6 +182,7 @@ export interface ConversationRequest {
   readonly maxOutputTokens: number;
   readonly nowMs: number;
   readonly webSearch?: boolean;
+  readonly compact?: true;
   /** Per-task spend cap. The loop wraps up with a text-only answer before this is exceeded. */
   readonly taskLimitUsd?: number;
 }
@@ -925,12 +926,16 @@ async function answerConversation(
     const gmailAvailable = Boolean(
       options.gmailBridge && conversation.requestId && conversation.payload.gmailGrant,
     );
-    const input: unknown[] = [...conversationInput(conversation.payload)];
     const instructions = conversationSystemPrompt(
       conversation.nowMs,
       conversation.payload.instructions,
       { webSearch, browser: browserAvailable, gmail: gmailAvailable },
     );
+    const input: unknown[] = [
+      { role: 'developer', content: instructions },
+      ...conversationInput(conversation.payload),
+    ];
+    const compact = conversation.compact === true && options.model === 'gpt-6.2-sol';
     const base = {
       model: options.model,
       max_output_tokens: conversation.maxOutputTokens,
@@ -962,11 +967,16 @@ async function answerConversation(
         options,
         {
           ...base,
-          instructions: textOnly
-            ? instructions +
-              '\nFinal answer: no further tools. Report verified findings and remaining gaps.'
-            : instructions,
           input,
+          ...(compact && step > 0 && !textOnly
+            ? { context_management: [{ type: 'compaction', compact_threshold: 24_000 }] }
+            : {}),
+          ...(textOnly
+            ? {
+                instructions:
+                  'Final answer: no further tools. Report verified findings and remaining gaps.',
+              }
+            : {}),
           tools: textOnly
             ? []
             : conversationResponseTools({
@@ -1005,7 +1015,20 @@ async function answerConversation(
         (call.finish === 'completed' ||
           call.finish === 'max_tool_calls' ||
           call.finish === 'max_output_tokens');
-      if (textOnly || (call.toolCalls.length === 0 && !searchOnly)) {
+      const compacted = compact
+        ? call.output.findIndex(
+            (item) =>
+              isRecord(item) &&
+              item.type === 'compaction' &&
+              typeof item.encrypted_content === 'string' &&
+              item.encrypted_content.length > 0,
+          )
+        : -1;
+      const compactionOnly =
+        !text &&
+        compacted >= 0 &&
+        (call.finish === 'completed' || call.finish === 'max_output_tokens');
+      if (textOnly || (call.toolCalls.length === 0 && !searchOnly && !compactionOnly)) {
         if (text.length === 0) {
           const reason =
             call.finish && call.finish !== 'completed'
@@ -1035,7 +1058,17 @@ async function answerConversation(
           traceText(),
         );
       }
-      input.push(...call.output);
+      // The provider's compaction item replaces the preceding settled context.
+      // Keep the owner policy and never discard a function call awaiting its output.
+      const pending = call.output.findIndex(
+        (item) => isRecord(item) && item.type === 'function_call',
+      );
+      if (compacted >= 0 && (pending < 0 || compacted < pending)) {
+        input.splice(1);
+        input.push(...call.output.slice(compacted));
+      } else {
+        input.push(...call.output);
+      }
       for (const tool of call.toolCalls) {
         let output: BrowserToolOutput = `Unknown tool ${tool.name}.`;
         if (tool.name === 'read_page') {

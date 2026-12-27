@@ -183,6 +183,10 @@ describe('conversation v2 configuration', () => {
       webSearch: true,
     });
     expect(readConversationConfig({ CORE_CONVERSATION_WEB_SEARCH: 'false' }).webSearch).toBe(false);
+    expect(readConversationConfig({ CORE_CONVERSATION_COMPACTION: 'true' }).compact).toBe(true);
+    expect(
+      readConversationConfig({ CORE_CONVERSATION_COMPACTION: 'false' }).compact,
+    ).toBeUndefined();
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'low' }).reasoning).toBe('low');
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'high' }).reasoning).toBe('high');
     expect(readConversationConfig({ CORE_CONVERSATION_REASONING: 'none' }).reasoning).toBe(
@@ -300,13 +304,67 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(body.store).toBe(false);
     expect(body.response_format).toBeUndefined();
     expect(body.messages).toBeUndefined();
-    expect(body.instructions).toContain(
+    expect(body.instructions).toBeUndefined();
+    const input = body.input as InputItem[];
+    expect(input[0]?.content).toContain(
       "You are Rocket, Clayton Beckler's intelligent personal and professional assistant",
     );
-    expect(body.instructions).not.toMatch(/JSON/);
-    const input = body.input as InputItem[];
-    expect(input.map((item) => item.role)).toEqual(['user', 'assistant', 'user']);
+    expect(input[0]?.content).not.toMatch(/JSON/);
+    expect(input.map((item) => item.role)).toEqual(['developer', 'user', 'assistant', 'user']);
+    expect(body.context_management).toBeUndefined();
     expect((body.tools as unknown[]).length).toBe(3);
+  });
+
+  it.each([true, false])('replays compaction safely (before pending call: %s)', async (before) => {
+    const bodies: Record<string, unknown>[] = [];
+    const old = toolCall('read_page', { url: 'https://example.com/old' });
+    const next = {
+      ...toolCall('read_page', { url: 'https://example.com/new' }),
+      call_id: 'call_2',
+    };
+    const compacted = { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque' };
+    const later = { ...compacted, id: 'cmp_2', encrypted_content: 'opaque-later' };
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [old] }),
+        reply({ tool_calls: before ? [compacted, next, later] : [next, compacted] }),
+        reply({ content: 'Research complete.' }),
+      ],
+      bodies,
+    ).answer({ objective: 'q', conversation: request({ compact: true }) });
+    expect(outcome).toMatchObject({ kind: 'answer', text: 'Research complete.' });
+    expect(bodies[0]?.context_management).toBeUndefined();
+    expect(bodies[1]?.context_management).toEqual([
+      { type: 'compaction', compact_threshold: 24_000 },
+    ]);
+    const replay = bodies[2]?.input as InputItem[];
+    expect(replay[0]).toEqual((bodies[0]?.input as InputItem[])[0]);
+    expect(replay).toContainEqual(next);
+    expect(replay).toContainEqual(compacted);
+    expect(replay.at(-1)).toMatchObject({ type: 'function_call_output', call_id: 'call_2' });
+    if (before) {
+      expect(replay.slice(1, -1)).toEqual([compacted, next, later]);
+      expect(replay).not.toContainEqual(old);
+    } else {
+      expect(replay).toContainEqual(old);
+      expect(replay.slice(-3, -1)).toEqual([next, compacted]);
+    }
+    expect(bodies.every((body) => body.store === false)).toBe(true);
+  });
+
+  it('continues after a compaction-only response, preserving the limit and policy', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const compacted = { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque' };
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [toolCall('read_page', { url: 'https://example.com/old' })] }),
+        reply({ tool_calls: [compacted] }, undefined, 'incomplete'),
+        reply({ content: 'Research complete.' }),
+      ],
+      bodies,
+    ).answer({ objective: 'q', conversation: request({ compact: true }) });
+    expect(outcome).toMatchObject({ kind: 'answer', text: 'Research complete.' });
+    expect(bodies[2]?.input).toEqual([(bodies[0]?.input as InputItem[])[0], compacted]);
   });
 
   it('chains Gmail search and message read without exposing the queued grant to the model', async () => {
@@ -443,6 +501,8 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(bodies[1]?.tool_choice).toBe('none');
     expect(bodies[1]?.tools).toEqual([]);
     expect(bodies[1]?.instructions).toContain('Final answer: no further tools.');
+    expect((bodies[1]?.input as InputItem[])[0]).toEqual((bodies[0]?.input as InputItem[])[0]);
+    expect(bodies[1]?.context_management).toBeUndefined();
   });
 
   it('refuses a private address without fetching, and still answers', async () => {
@@ -664,7 +724,9 @@ describe('conversation v2 planner (mocked provider)', () => {
       },
     ).answer({ objective: 'q', conversation: request() });
     expect(outcome.kind).toBe('answer');
-    expect(bodies[0]?.instructions).toContain('Use screenshots only when text is insufficient');
+    expect((bodies[0]?.input as InputItem[])[0]?.content).toContain(
+      'Use screenshots only when text is insufficient',
+    );
     const tools = bodies[0]?.tools as Record<string, unknown>[];
     expect(tools.some((tool) => tool.name === 'browser_screenshot')).toBe(true);
     const second = bodies[1]?.input as InputItem[];
@@ -925,7 +987,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
     expect(body.reasoning_effort).toBeUndefined();
     expect(body.max_completion_tokens).toBeUndefined();
     expect(body.reasoning).toEqual({ effort: 'medium' });
-    expect(typeof body.instructions).toBe('string');
+    expect((body.input as InputItem[])[0]?.role).toBe('developer');
     const tools = body.tools as Record<string, unknown>[];
     expect(tools.map((tool) => (tool.type === 'web_search' ? 'web_search' : tool.name))).toEqual([
       'web_search',

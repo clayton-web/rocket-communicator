@@ -758,6 +758,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           maxOutputTokens: conversationConfig.maxOutputTokens,
           nowMs: conversationNowMs,
           webSearch: conversationConfig.webSearch !== false,
+          ...(conversationConfig.compact ? { compact: true as const } : {}),
           ...(typeof spend.limits.taskLimitUsd === 'number'
             ? { taskLimitUsd: spend.limits.taskLimitUsd }
             : {}),
