@@ -42,7 +42,7 @@ export const CONVERSATION_WRAP_UP_MS = 20_000;
 export const CONVERSATION_SPEND_WRAP_NANO = 50_000_000;
 /** Calls reserved up front. Extra calls settle on provider usage. */
 export const CONVERSATION_RESERVED_MODEL_CALLS = 8;
-/** Built-in web search calls reserved and capped per turn. */
+/** Requested native search allowance per turn; settle actual provider usage. */
 export const CONVERSATION_MAX_WEB_SEARCHES = 8;
 /** OpenAI web search fee: $10.00 / 1k calls. */
 export const CONVERSATION_WEB_SEARCH_NANO = 10_000_000;
@@ -469,7 +469,7 @@ export function conversationSynthesisReservedInputTokens(
   );
 }
 
-/** Worst-case web search fees reserved for one turn. */
+/** Upfront search fee reservation; provider overages settle at actual usage. */
 export function conversationReservedWebSearchNano(enabled: boolean): number {
   return enabled ? CONVERSATION_MAX_WEB_SEARCHES * CONVERSATION_WEB_SEARCH_NANO : 0;
 }

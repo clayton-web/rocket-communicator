@@ -517,9 +517,9 @@ describe('conversation v2 planner (mocked provider)', () => {
     ).toBe(true);
   });
 
-  it('passes the remaining native search allowance to subsequent model calls', async () => {
+  it.each([8, 9])('keeps the answer and bills all %i searches', async (count) => {
     const bodies: Record<string, unknown>[] = [];
-    const searchCalls = Array.from({ length: 8 }, (_, i) => ({
+    const searchCalls = Array.from({ length: count }, (_, i) => ({
       id: `ws_${i}`,
       type: 'web_search_call',
       action: { type: 'search', query: 'example' },
@@ -547,13 +547,56 @@ describe('conversation v2 planner (mocked provider)', () => {
         }),
       },
     ).answer({ objective: 'q', conversation: request() });
-    expect(outcome.kind).toBe('answer');
+    expect(outcome).toMatchObject({
+      kind: 'answer',
+      text: 'Research complete.',
+      usage: { webSearchCalls: count, toolFeeNano: count * 10_000_000 },
+    });
+    expect(bodies).toHaveLength(2);
     expect(bodies[0]?.max_tool_calls).toBe(8);
     expect(bodies[1]?.max_tool_calls).toBeUndefined();
     expect(
       (bodies[1]?.tools as Array<{ type: string }>).some((tool) => tool.type === 'web_search'),
     ).toBe(false);
   });
+
+  it.each(['answer', 'search-only', 'incomplete'] as const)(
+    'preserves excess search results (%s)',
+    async (mode) => {
+      const hasAnswer = mode === 'answer';
+      const bodies: Record<string, unknown>[] = [];
+      const searchCalls = Array.from({ length: 9 }, (_, i) => ({
+        id: `ws_${i}`,
+        type: 'web_search_call',
+        action: { type: 'search', query: 'example' },
+        status: 'completed',
+      }));
+      const outcome = await planner(
+        [
+          reply(
+            { content: hasAnswer ? 'Research complete.' : null, tool_calls: searchCalls },
+            undefined,
+            mode === 'incomplete' ? 'incomplete' : 'completed',
+          ),
+          reply({ content: 'Research complete.' }),
+        ],
+        bodies,
+      ).answer({ objective: 'q', conversation: request() });
+      expect(outcome).toMatchObject({
+        kind: 'answer',
+        text: 'Research complete.',
+        usage: { webSearchCalls: 9, toolFeeNano: 90_000_000 },
+      });
+      expect(bodies).toHaveLength(hasAnswer ? 1 : 2);
+      if (!hasAnswer) {
+        expect(bodies[1]?.max_tool_calls).toBeUndefined();
+        expect(bodies[1]?.input).toEqual(expect.arrayContaining(searchCalls));
+        expect(
+          (bodies[1]?.tools as Array<{ type: string }>).some((tool) => tool.type === 'web_search'),
+        ).toBe(false);
+      }
+    },
+  );
 
   it('returns a browser tool failure to the model instead of aborting the turn', async () => {
     const bodies: Record<string, unknown>[] = [];

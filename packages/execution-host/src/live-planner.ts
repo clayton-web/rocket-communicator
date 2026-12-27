@@ -987,9 +987,6 @@ async function answerConversation(
       }
       usage = addUsage(usage, call.usage);
       searches += call.webSearchCalls;
-      if (searches > CONVERSATION_MAX_WEB_SEARCHES) {
-        return withUsage({ kind: 'refused', reason: 'web-search-limit' }, usage);
-      }
       if (textOnly && call.toolCalls.length > 0 && call.content.trim().length === 0) {
         return withUsage({ kind: 'refused', reason: 'invalid-model-output' }, usage, traceText());
       }
@@ -1001,8 +998,14 @@ async function answerConversation(
           typeof approval.args.summary === 'string' ? clip(approval.args.summary.trim(), 500) : '';
         return withUsage({ kind: 'needs_gate', summary }, usage, traceText());
       }
-      if (textOnly || call.toolCalls.length === 0) {
-        const text = call.content.trim();
+      const text = call.content.trim();
+      const searchOnly =
+        !text &&
+        call.webSearchCalls > 0 &&
+        (call.finish === 'completed' ||
+          call.finish === 'max_tool_calls' ||
+          call.finish === 'max_output_tokens');
+      if (textOnly || (call.toolCalls.length === 0 && !searchOnly)) {
         if (text.length === 0) {
           const reason =
             call.finish && call.finish !== 'completed'

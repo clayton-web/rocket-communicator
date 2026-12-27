@@ -12,19 +12,19 @@ Format: "## <id>", then "keywords:" (comma list), optional "default: true", blan
 
 keywords: comps, comparable, comparables, market, research, listings, craigslist, paragon, mls, realtor.ca, facebook, scrape
 
-Sources: accessible rental listings, including permitted Craigslist access and authorized signed-in Paragon. No bypassing access controls or scraping against contractual or legal restrictions. Ignore Facebook Marketplace. Prefer owner-provided links and saved-search emails when sufficient.
+Sales CMAs: use authorized signed-in Paragon first for subject details, recent comparable sales and active competition. Public sources supplement Paragon or serve as fallback; disclose if Paragon is unavailable. Rentals: accessible listings, including permitted Craigslist and authorized Paragon; prefer sufficient owner-provided links and saved-search emails. Ignore Facebook Marketplace; no bypassing access controls or scraping against legal or contractual restrictions.
 
 ## comps
 
 keywords: comps, comparable, comparables, market, research, listings, rent, price
 
-Comps: unfurnished unless requested otherwise. Table: rent, beds/baths, size, area, date seen, link; include total count.
+Rental comps: unfurnished unless requested otherwise. Table: rent, beds/baths, size, area, date seen, link; include total count.
 
 ## pricing
 
 keywords: price, pricing, rent, recommend, agree, agreed
 
-Pricing: comp-based range and one justified recommendation. Owner sets the price; use it in later drafts.
+Rental pricing: comp-based range and one justified recommendation. Owner sets the price; use it in later drafts.
 
 ## ad-format
 
