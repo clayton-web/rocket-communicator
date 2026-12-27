@@ -12,6 +12,8 @@ docs/CapabilityConfirmation.md
 docs/CapabilityStatus.md
 docs/CommitmentSummaryPoint.md
 docs/CommunicationProvider.md
+docs/CommunicationsAttentionItem.md
+docs/CommunicationsAttentionListResponse.md
 docs/CompleteCapabilityTaskRequest.md
 docs/CompleteTaskRequest.md
 docs/ConfirmCoreTurnRequest.md
@@ -32,11 +34,13 @@ docs/CoreStateResponse.md
 docs/CoreTurnKind.md
 docs/CoreTurnRequest.md
 docs/CoreTurnResponse.md
+docs/CreateCommunicationsAttentionDecisionRequest.md
 docs/CreateEmailIntelligenceCorrectionRequest.md
 docs/CreateEmailIntelligenceDecisionRequest.md
 docs/CreateGmailReviewRequest.md
 docs/CreateGmailSenderExclusionRequest.md
 docs/CreateManualCaptureRequest.md
+docs/CreateMessagesIntakeRequest.md
 docs/CreateMessagesReviewRequest.md
 docs/CreateRecipientRequest.md
 docs/CreateTaskRequest.md
@@ -91,6 +95,7 @@ docs/ManualCaptureResponse.md
 docs/MarkCapabilityTaskWaitingRequest.md
 docs/MarkTaskWaitingRequest.md
 docs/MergeTaskSuggestionRequest.md
+docs/MessagesIntakeResponse.md
 docs/MessagesReviewResponse.md
 docs/MissingInformationSummaryPoint.md
 docs/NextActionSummaryPoint.md
@@ -161,6 +166,8 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CapabilityConfirm
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CapabilityStatus.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CommitmentSummaryPoint.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CommunicationProvider.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CommunicationsAttentionItem.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CommunicationsAttentionListResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteCapabilityTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CompleteTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/ConfirmCoreTurnRequest.kt
@@ -181,11 +188,13 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreStateResponse
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnKind.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreTurnResponse.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateCommunicationsAttentionDecisionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateEmailIntelligenceCorrectionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateEmailIntelligenceDecisionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailReviewRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateGmailSenderExclusionRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateManualCaptureRequest.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateMessagesIntakeRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateMessagesReviewRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateRecipientRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateTaskRequest.kt
@@ -240,6 +249,7 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/ManualCaptureResp
 src/main/kotlin/com/aicommunication/assistant/contracts/models/MarkCapabilityTaskWaitingRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/MarkTaskWaitingRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/MergeTaskSuggestionRequest.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/MessagesIntakeResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/MessagesReviewResponse.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/MissingInformationSummaryPoint.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/NextActionSummaryPoint.kt

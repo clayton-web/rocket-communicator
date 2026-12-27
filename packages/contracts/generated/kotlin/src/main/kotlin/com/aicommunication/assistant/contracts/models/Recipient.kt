@@ -28,6 +28,7 @@ import java.io.Serializable
  * @param displayName 
  * @param email Email from the Owner-managed Recipient record. Not hard-coded and not an environment-variable default Recipient (D087). 
  * @param active Whether the Owner may select this Recipient for **new** handoffs (D087). Inactive Recipients cannot be selected for new handoffs. Deactivation must not rewrite historical Assignment or audit attribution. 
+ * @param phone Optional Owner-managed phone number used for Messages Intelligence matching. Stored as entered; matching uses a canonical E.164 form. 
  * @param relationshipLabel Optional relationship label (for example administrator, agent, contractor, lawyer, accountant, tenant, client). Not an application role. 
  * @param reminderPreferences 
  * @param assignmentCategories Optional Owner-defined categories for delegation routing — not CRM tags/pipelines.
@@ -52,6 +53,10 @@ data class Recipient (
     /* Whether the Owner may select this Recipient for **new** handoffs (D087). Inactive Recipients cannot be selected for new handoffs. Deactivation must not rewrite historical Assignment or audit attribution.  */
     @Json(name = "active")
     val active: kotlin.Boolean,
+
+    /* Optional Owner-managed phone number used for Messages Intelligence matching. Stored as entered; matching uses a canonical E.164 form.  */
+    @Json(name = "phone")
+    val phone: kotlin.String? = null,
 
     /* Optional relationship label (for example administrator, agent, contractor, lawyer, accountant, tenant, client). Not an application role.  */
     @Json(name = "relationshipLabel")

@@ -16,6 +16,9 @@ export function mapRecipientToDto(recipient: Recipient): RecipientDto {
     email: recipient.email,
     active: recipient.active,
   };
+  if (recipient.phone !== undefined) {
+    dto.phone = recipient.phone;
+  }
   if (recipient.relationshipLabel !== undefined) {
     dto.relationshipLabel = recipient.relationshipLabel;
   }

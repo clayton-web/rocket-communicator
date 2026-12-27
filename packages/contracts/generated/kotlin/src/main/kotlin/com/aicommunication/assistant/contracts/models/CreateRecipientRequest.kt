@@ -25,6 +25,7 @@ import java.io.Serializable
  *
  * @param displayName 
  * @param email 
+ * @param phone 
  * @param relationshipLabel Optional relationship label (for example administrator, agent, contractor, lawyer, accountant, tenant, client). Not an application role. 
  */
 
@@ -36,6 +37,9 @@ data class CreateRecipientRequest (
 
     @Json(name = "email")
     val email: kotlin.String,
+
+    @Json(name = "phone")
+    val phone: kotlin.String? = null,
 
     /* Optional relationship label (for example administrator, agent, contractor, lawyer, accountant, tenant, client). Not an application role.  */
     @Json(name = "relationshipLabel")
