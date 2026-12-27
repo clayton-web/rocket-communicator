@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-import { assessStep6Browse } from './step6-browse.js';
+import { assessStep6Browse, readConversationAuthorizedSourceHosts } from './step6-browse.js';
 import { redactDiagnostic } from './classify-request.js';
 import { startConversationProxy } from './conversation-egress.js';
 
@@ -21,6 +21,7 @@ export interface ConversationBrowserConfig {
   readonly executablePath: string;
   readonly userDataDir: string;
   readonly headless: boolean;
+  readonly authorizedSourceHosts?: readonly string[];
 }
 
 export type ConversationScreenshot =
@@ -130,10 +131,12 @@ export function readConversationBrowserConfig(
   const executablePath = env.CORE_BROWSER_EXECUTABLE?.trim() ?? '';
   const userDataDir = env.CORE_BROWSER_USER_DATA_DIR?.trim() ?? '';
   if (executablePath.length === 0 || userDataDir.length === 0) return null;
+  const authorizedSourceHosts = readConversationAuthorizedSourceHosts(env);
   return {
     executablePath,
     userDataDir,
     headless: env.CORE_BROWSER_HEADLESS !== 'false',
+    ...(authorizedSourceHosts.length > 0 ? { authorizedSourceHosts } : {}),
   };
 }
 
@@ -148,8 +151,8 @@ function loadChromium(): Chromium {
   return loaded.chromium;
 }
 
-function publicUrl(url: string): string | null {
-  return assessStep6Browse(url).ok ? new URL(url).href : null;
+function publicUrl(url: string, authorizedSourceHosts: readonly string[] = []): string | null {
+  return assessStep6Browse(url, authorizedSourceHosts).ok ? new URL(url).href : null;
 }
 
 function errorText(action: string, error: unknown): string {
@@ -397,9 +400,18 @@ async function actionStatus(page: ConversationPage, action: string): Promise<str
     .join('\n');
 }
 
-async function snapshot(page: ConversationPage, allowPrivate: boolean): Promise<string> {
+async function snapshot(
+  page: ConversationPage,
+  allowPrivate: boolean,
+  authorizedSourceHosts: readonly string[],
+): Promise<string> {
   const current = page.url();
-  if (!allowPrivate && current && current !== 'about:blank' && !publicUrl(current)) {
+  if (
+    !allowPrivate &&
+    current &&
+    current !== 'about:blank' &&
+    !publicUrl(current, authorizedSourceHosts)
+  ) {
     return 'The browser landed on a refused address.';
   }
   const title = await page.title().catch(() => '');
@@ -546,7 +558,8 @@ export async function openConversationBrowser(
     throw new Error('browser_executable_missing');
   }
   // Install the destination boundary before launching any browser process.
-  const proxy = await startConversationProxy();
+  const authorizedSourceHosts = config.authorizedSourceHosts ?? [];
+  const proxy = await startConversationProxy({ authorizedSourceHosts });
   let context: PwContext | undefined;
   try {
     context = await loadChromium().launchPersistentContext(config.userDataDir, {
@@ -571,7 +584,10 @@ export async function openConversationBrowser(
     const active = context;
     await active.route('**/*', async (route) => {
       const request = route.request();
-      if (!['GET', 'HEAD'].includes(request.method()) || !assessStep6Browse(request.url()).ok) {
+      if (
+        !['GET', 'HEAD'].includes(request.method()) ||
+        !assessStep6Browse(request.url(), authorizedSourceHosts).ok
+      ) {
         await route.abort();
       } else {
         await route.continue();
@@ -587,6 +603,7 @@ export async function openConversationBrowser(
       if (other !== page) await other.close();
     }
     return attachConversationBrowser(page, {
+      authorizedSourceHosts,
       close: async () => {
         try {
           await proxy.close();
@@ -608,26 +625,31 @@ export async function openConversationBrowser(
 /** Bind conversation tools to an already opened page. Tests may allow a private fixture URL. */
 export function attachConversationBrowser(
   page: ConversationPage,
-  options: { readonly allowPrivate?: boolean; readonly close?: () => Promise<void> } = {},
+  options: {
+    readonly allowPrivate?: boolean;
+    readonly close?: () => Promise<void>;
+    readonly authorizedSourceHosts?: readonly string[];
+  } = {},
 ): ConversationBrowser {
   const allowPrivate = options.allowPrivate === true;
+  const authorizedSourceHosts = options.authorizedSourceHosts ?? [];
 
   const refused = 'The browser landed on a refused address.';
   function allowedCurrent(): boolean {
-    return allowPrivate || publicUrl(page.url()) !== null;
+    return allowPrivate || publicUrl(page.url(), authorizedSourceHosts) !== null;
   }
   async function safeStatus(action: string): Promise<string> {
     return allowedCurrent() ? actionStatus(page, action) : refused;
   }
 
   async function afterAction(): Promise<string> {
-    return snapshot(page, allowPrivate);
+    return snapshot(page, allowPrivate, authorizedSourceHosts);
   }
 
   return {
     async open(url: string) {
       try {
-        const allowed = allowPrivate ? url : publicUrl(url);
+        const allowed = allowPrivate ? url : publicUrl(url, authorizedSourceHosts);
         if (!allowed) return 'That URL is refused.';
         try {
           await page.goto(allowed, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -647,7 +669,7 @@ export function attachConversationBrowser(
       try {
         if (!target?.frameUrl && target?.offset === undefined) return await afterAction();
         const current = page.url();
-        if (!allowPrivate && !publicUrl(current)) return 'The browser landed on a refused address.';
+        if (!allowPrivate && !publicUrl(current, authorizedSourceHosts)) return refused;
         const frame = target?.frameUrl ? findFrame(page, target.frameUrl) : page;
         if (!frame) return 'Frame not found or ambiguous. Read the page to refresh frame URLs.';
         const offset = target?.offset ?? 0;
@@ -726,7 +748,7 @@ export function attachConversationBrowser(
     async scroll(direction, targetUrl) {
       try {
         const current = page.url();
-        if (!allowPrivate && !publicUrl(current)) return 'The browser landed on a refused address.';
+        if (!allowPrivate && !publicUrl(current, authorizedSourceHosts)) return refused;
         const target = targetUrl ? findFrame(page, targetUrl) : null;
         if (targetUrl && !target)
           return 'Frame not found or ambiguous. Read the page to refresh frame URLs.';
@@ -746,7 +768,12 @@ export function attachConversationBrowser(
     async screenshot() {
       try {
         const current = page.url();
-        if (!allowPrivate && current && current !== 'about:blank' && !publicUrl(current)) {
+        if (
+          !allowPrivate &&
+          current &&
+          current !== 'about:blank' &&
+          !publicUrl(current, authorizedSourceHosts)
+        ) {
           return { ok: false, error: 'The browser landed on a refused address.' };
         }
         const title = await page.title().catch(() => '');

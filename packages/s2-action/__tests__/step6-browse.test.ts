@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { assessStep6Browse } from '../src/step6-browse.js';
+import { classifyRequest } from '../src/classify-request.js';
+import { assessStep6Browse, readConversationAuthorizedSourceHosts } from '../src/step6-browse.js';
 
 describe('conversation page reads', () => {
   it('permits public HTTPS pages without a fixed public-host allowlist', () => {
@@ -25,6 +26,59 @@ describe('conversation page reads', () => {
       expect(assessStep6Browse(url), url).toMatchObject({ ok: false, reason: 'prohibited' });
     }
     expect(assessStep6Browse('https://realtor.ca.example.com/').ok).toBe(true);
+  });
+
+  it('admits configured exact restricted hosts only, without changing the S2 gate', () => {
+    const url = 'https://bcres.paragonrels.com/report';
+    const configured = readConversationAuthorizedSourceHosts({
+      CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS: ' Bcres.Paragonrels.COM.,bcres.paragonrels.com ',
+    });
+    expect(configured).toEqual(['bcres.paragonrels.com']);
+    expect(readConversationAuthorizedSourceHosts({})).toEqual([]);
+    expect(assessStep6Browse(url, configured).ok).toBe(true);
+    expect(assessStep6Browse('https://BCRES.paragonrels.com./report', configured).ok).toBe(true);
+    for (const other of [
+      'https://paragonrels.com/',
+      'https://other.paragonrels.com/',
+      'https://sub.bcres.paragonrels.com/',
+      'https://auth.realtor.ca/',
+      'https://vancouver.craigslist.org/',
+      'https://bcres.paragonrels.com:8443/',
+      'http://bcres.paragonrels.com/',
+      'https://user:password@bcres.paragonrels.com/',
+      'https://bcres.paragonrels.com/logout',
+      'https://bcres.paragonrels.com/?access_token=secret',
+    ]) {
+      expect(assessStep6Browse(other, configured).ok, other).toBe(false);
+    }
+    expect(
+      classifyRequest({ method: 'GET', url, initiator: 'navigation', approved: true }),
+    ).toMatchObject({ effect: 'prohibited', forwardable: false });
+    expect(
+      classifyRequest({ method: 'POST', url, initiator: 'navigation' }, configured),
+    ).toMatchObject({ effect: 'consequential', forwardable: false });
+  });
+
+  it('rejects the whole configuration if any entry is not an exact restricted host', () => {
+    for (const invalid of [
+      '*',
+      '*.paragonrels.com',
+      'https://bcres.paragonrels.com',
+      'bcres.paragonrels.com:443',
+      'bcres.paragonrels.com/path',
+      'bcres.paragonrels.com..',
+      'bcres..paragonrels.com',
+      '127.0.0.1',
+      'example.com',
+      '',
+    ]) {
+      expect(
+        readConversationAuthorizedSourceHosts({
+          CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS: 'bcres.paragonrels.com,' + invalid,
+        }),
+        invalid,
+      ).toEqual([]);
+    }
   });
 
   it('refuses a non-read-only URL, a credential URL, and a non-default port', () => {

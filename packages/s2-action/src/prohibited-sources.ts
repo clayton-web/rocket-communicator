@@ -1,6 +1,7 @@
 /**
  * Sources denied on the S2 guest gate and conversation browsing paths.
- * No model, approval, or development-mode override.
+ * Confined S2 always denies these. Conversation may authorize exact hosts
+ * through operator configuration, never through a model, turn, or approval.
  * The gate writer should import this list from `@aicaa/s2-action/classify`
  * instead of copying it.
  */

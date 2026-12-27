@@ -256,6 +256,8 @@ export interface LivePlannerOptions {
   readonly model: string;
   readonly modelFetch: FetchImpl;
   readonly pageFetch: FetchImpl;
+  /** Trusted worker config, never derived from conversation input. */
+  readonly authorizedSourceHosts?: readonly string[];
   /** Database or test latch. Combined with the file latch. No argument skips either. */
   readonly latch: StopLatch;
   readonly fileLatch?: StopLatch;
@@ -384,7 +386,7 @@ async function readPage(
 ): Promise<PageRead> {
   let current = startUrl;
   for (let redirects = 0; ; redirects += 1) {
-    const decision = assessStep6Browse(current);
+    const decision = assessStep6Browse(current, options.authorizedSourceHosts);
     if (!decision.ok) return { ok: false, transport: false, reason: decision.reason };
     const located = options.locatePage ? options.locatePage(current) : current;
     let response: FetchResult;
@@ -417,7 +419,7 @@ async function readPage(
       } catch {
         return { ok: false, transport: false, reason: 'redirect' };
       }
-      const assessed = assessStep6Browse(next.href);
+      const assessed = assessStep6Browse(next.href, options.authorizedSourceHosts);
       if (!assessed.ok) return { ok: false, transport: false, reason: assessed.reason };
       current = next.href;
       continue;
@@ -465,7 +467,7 @@ async function browse(
   signal: AbortSignal,
   maxChars: number = MAX_PAGE_CHARS,
 ): Promise<Step6Outcome> {
-  const decision = assessStep6Browse(url);
+  const decision = assessStep6Browse(url, options.authorizedSourceHosts);
   if (!decision.ok) return { kind: 'refused', reason: decision.reason };
   const first = await readPage(options, url, signal, maxChars);
   if (first.ok)
@@ -476,7 +478,7 @@ async function browse(
   if (!fallback) return { kind: 'refused', reason: first.reason };
   const nextUrl = fallbackUrlFor(url, fallback);
   if (!nextUrl) return { kind: 'refused', reason: first.reason };
-  const again = assessStep6Browse(nextUrl);
+  const again = assessStep6Browse(nextUrl, options.authorizedSourceHosts);
   if (!again.ok) return { kind: 'refused', reason: again.reason };
   const second = await readPage(options, nextUrl, signal, maxChars);
   if (!second.ok) {
@@ -917,7 +919,12 @@ async function answerConversation(
     const instructions = conversationSystemPrompt(
       conversation.nowMs,
       conversation.payload.instructions,
-      { webSearch, browser: browserAvailable, gmail: gmailAvailable },
+      {
+        webSearch,
+        browser: browserAvailable,
+        gmail: gmailAvailable,
+        authorizedSourceHosts: options.authorizedSourceHosts,
+      },
     );
     const input: unknown[] = [
       { role: 'developer', content: instructions },
@@ -1152,7 +1159,7 @@ let warmBrowser: {
 async function borrowWarmBrowser(
   config: NonNullable<ReturnType<typeof readConversationBrowserConfig>>,
 ): Promise<ConversationBrowser> {
-  const key = `${config.executablePath}\n${config.userDataDir}`;
+  const key = JSON.stringify(config);
   if (warmBrowser && warmBrowser.key === key) {
     if (warmBrowser.timer) clearTimeout(warmBrowser.timer);
     warmBrowser.timer = null;

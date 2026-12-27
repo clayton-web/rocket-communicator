@@ -7,7 +7,11 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { attachConversationBrowser, type ConversationPage } from '../src/conversation-browser.js';
+import {
+  attachConversationBrowser,
+  readConversationBrowserConfig,
+  type ConversationPage,
+} from '../src/conversation-browser.js';
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -71,6 +75,36 @@ describe('conversation browser tool errors', () => {
 });
 
 describe('conversation browser refused addresses', () => {
+  it('passes only operator-configured exact hosts to browser entry and landed-page checks', async () => {
+    const config = readConversationBrowserConfig({
+      CORE_BROWSER_EXECUTABLE: 'test',
+      CORE_BROWSER_USER_DATA_DIR: 'test',
+      CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS: 'bcres.paragonrels.com',
+    });
+    expect(config?.authorizedSourceHosts).toEqual(['bcres.paragonrels.com']);
+    let url = 'about:blank';
+    const visited: string[] = [];
+    const browser = attachConversationBrowser(
+      {
+        ...throwingPage(),
+        url: () => url,
+        goto: async (target) => {
+          visited.push(target);
+          url = target;
+        },
+      },
+      { authorizedSourceHosts: config?.authorizedSourceHosts },
+    );
+    expect(await browser.open('https://other.paragonrels.com/')).toBe('That URL is refused.');
+    expect(await browser.open('https://bcres.paragonrels.com/')).not.toContain('refused');
+    expect(visited).toEqual(['https://bcres.paragonrels.com/']);
+    url = 'https://other.paragonrels.com/';
+    expect(await browser.read()).toBe('The browser landed on a refused address.');
+    expect(await browser.click({ selector: 'button' })).toBe(
+      'The browser landed on a refused address.',
+    );
+  });
+
   it('does not act on or expose a denied page', async () => {
     const browser = attachConversationBrowser({
       ...throwingPage(),

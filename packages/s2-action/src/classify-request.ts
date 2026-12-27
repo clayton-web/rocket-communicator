@@ -108,15 +108,19 @@ export interface Classification {
   readonly source?: string;
 }
 
-export function classifyRequest(input: {
-  readonly method: string;
-  readonly url: string;
-  readonly initiator?: RequestInitiator;
-  readonly approved?: boolean;
-  readonly fromServiceWorker?: boolean;
-  readonly resolvedIp?: string | null;
-  readonly policy?: AddressPolicy;
-}): Classification {
+export function classifyRequest(
+  input: {
+    readonly method: string;
+    readonly url: string;
+    readonly initiator?: RequestInitiator;
+    readonly approved?: boolean;
+    readonly fromServiceWorker?: boolean;
+    readonly resolvedIp?: string | null;
+    readonly policy?: AddressPolicy;
+  },
+  // Trusted conversation callers only. Confined S2 never supplies this argument.
+  authorizedSourceHosts: readonly string[] = [],
+): Classification {
   const approved = input.approved === true;
   const initiator = input.initiator;
   let parsed: URL;
@@ -136,7 +140,9 @@ export function classifyRequest(input: {
   }
   const host = parsed.hostname;
   const source = prohibitedSource(host);
-  if (source) return refuse('prohibited', 'prohibited', source.id);
+  if (source && !authorizedSourceHosts.includes(host.toLowerCase().replace(/\.+$/, ''))) {
+    return refuse('prohibited', 'prohibited', source.id);
+  }
   const literal = normalizeIp(host);
   const ipProblem = literal ? addressProblem(literal.ip, input.policy) : null;
   if (ipProblem) return refuse('refused', ipProblem);

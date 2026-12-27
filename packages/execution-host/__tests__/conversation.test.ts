@@ -539,6 +539,37 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(outcome.kind === 'answer' && outcome.text).toContain('could not read that page');
   });
 
+  it('reads an authorized host but refuses redirects to other restricted hosts before fetching', async () => {
+    const authorizedSourceHosts = ['bcres.paragonrels.com'];
+    const url = 'https://bcres.paragonrels.com/report';
+    const fetched: string[] = [];
+    const bodies: Record<string, unknown>[] = [];
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [toolCall('read_page', { url })] }),
+        reply({ content: 'The redirected source is unavailable.' }),
+      ],
+      bodies,
+      {
+        authorizedSourceHosts,
+        pageFetch: async (target: string) => {
+          fetched.push(target);
+          return {
+            status: 302,
+            headers: { get: () => 'https://other.paragonrels.com/' },
+            body: null,
+          };
+        },
+      },
+    ).answer({ objective: 'q', conversation: request() });
+    expect(fetched).toEqual([url]);
+    expect(outcome.kind).toBe('answer');
+    expect((bodies[0]?.input as InputItem[])[0]?.content).toContain(
+      'Authorized restricted-source hosts: bcres.paragonrels.com.',
+    );
+    expect((bodies[1]?.input as InputItem[]).at(-1)?.output).toMatch(/prohibited/);
+  });
+
   it('reads a public host that was outside the old allowlist', async () => {
     await withPage('Public fixture listing: 2 bed in Mount Pleasant.', async (port) => {
       const outcome = await planner(

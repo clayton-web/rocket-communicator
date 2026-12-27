@@ -1,5 +1,6 @@
 import { classifyRequest, credentialUrlProblem } from './classify-request.js';
 import { isLocalName, normalizeIp } from './destinations.js';
+import { prohibitedSource } from './prohibited-sources.js';
 
 /**
  * Public page reads for conversation. Weather fallback hosts stay listed so a
@@ -74,11 +75,37 @@ export function step6TargetForHost(host: string): Step6BrowseTarget | null {
 }
 
 /**
- * Public HTTPS research only. Deny restricted sources, literal IPs,
+ * Operator-maintained exact hosts, after both owner and platform authorization.
+ * Invalid configuration fails closed as a whole. Never read this from a turn.
+ */
+export function readConversationAuthorizedSourceHosts(
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] {
+  const raw = env.CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS?.trim();
+  if (!raw) return [];
+  const hosts = raw.split(',').map((host) => host.trim().toLowerCase().replace(/\.$/, ''));
+  if (
+    hosts.some(
+      (host) =>
+        host.length > 253 ||
+        !host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+        !prohibitedSource(host),
+    )
+  ) {
+    return [];
+  }
+  return Object.freeze([...new Set(hosts)].sort());
+}
+
+/**
+ * HTTPS research only. Deny restricted sources unless explicitly configured, literal IPs,
  * credentials, local destinations, and consequential URLs.
  * A successful URL check still requires a pinned public DNS destination.
  */
-export function assessStep6Browse(url: string): Step6BrowseDecision {
+export function assessStep6Browse(
+  url: string,
+  authorizedSourceHosts: readonly string[] = [],
+): Step6BrowseDecision {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -98,11 +125,10 @@ export function assessStep6Browse(url: string): Step6BrowseDecision {
     return { ok: false, reason: 'not-permitted' };
   }
   if (credentialUrlProblem(url)) return { ok: false, reason: 'not-read-only' };
-  const classified = classifyRequest({
-    method: 'GET',
-    url: parsed.href,
-    initiator: 'navigation',
-  });
+  const classified = classifyRequest(
+    { method: 'GET', url: parsed.href, initiator: 'navigation' },
+    authorizedSourceHosts,
+  );
   if (classified.effect === 'prohibited') {
     return { ok: false, reason: 'prohibited', source: classified.source };
   }

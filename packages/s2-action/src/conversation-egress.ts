@@ -25,8 +25,9 @@ export class ConversationDestinationRefused extends Error {
 export async function resolveConversationDestination(
   url: string,
   resolve: Resolver = resolveHost,
+  authorizedSourceHosts: readonly string[] = [],
 ): Promise<{ host: string; ip: string; family: 4 | 6 }> {
-  if (!assessStep6Browse(url).ok) throw new ConversationDestinationRefused();
+  if (!assessStep6Browse(url, authorizedSourceHosts).ok) throw new ConversationDestinationRefused();
   const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let addresses: readonly string[];
@@ -58,9 +59,10 @@ export async function resolveConversationDestination(
 export async function fetchConversationPage(
   url: string,
   init: { method: string; signal: AbortSignal },
+  authorizedSourceHosts: readonly string[] = [],
 ) {
   if (init.method !== 'GET' || init.signal.aborted) throw new ConversationDestinationRefused();
-  const destination = await resolveConversationDestination(url);
+  const destination = await resolveConversationDestination(url, undefined, authorizedSourceHosts);
   if (init.signal.aborted) throw new ConversationDestinationRefused();
   const parsed = new URL(url);
   return new Promise<{
@@ -117,7 +119,13 @@ export async function fetchConversationPage(
  * This also covers new destination tunnels opened on redirects that Playwright misses.
  * It does not decrypt TLS or claim to classify a redirect's encrypted URL path.
  */
-export async function startConversationProxy(options: { resolve?: Resolver; dial?: Dial } = {}) {
+export async function startConversationProxy(
+  options: {
+    resolve?: Resolver;
+    dial?: Dial;
+    authorizedSourceHosts?: readonly string[];
+  } = {},
+) {
   const username = 'rocket';
   const password = randomBytes(24).toString('hex');
   const authorization = 'Basic ' + Buffer.from(username + ':' + password).toString('base64');
@@ -147,7 +155,11 @@ export async function startConversationProxy(options: { resolve?: Resolver; dial
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
-    void resolveConversationDestination('https://' + authority, options.resolve)
+    void resolveConversationDestination(
+      'https://' + authority,
+      options.resolve,
+      options.authorizedSourceHosts,
+    )
       .then(({ ip, family }) => {
         if (closed || client.destroyed) return;
         const upstream = options.dial

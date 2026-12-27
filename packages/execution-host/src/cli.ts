@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createPrismaClient } from '@aicaa/db';
 import { createTestDatabase } from '@aicaa/db/testing';
 import type { ScriptedTurn } from '@aicaa/rocket-core';
-import { fetchConversationPage } from '@aicaa/s2-action';
+import { fetchConversationPage, readConversationAuthorizedSourceHosts } from '@aicaa/s2-action';
 
 import { parseArgs, type HostArgs } from './args.js';
 import { takeDatabaseUrl } from './env.js';
@@ -159,6 +159,7 @@ export async function runHost(
   const plannerConfig = readLivePlannerConfig(workerEnv);
   const step6Spend = readStep6SpendConfig(workerEnv);
   const conversation = readConversationConfig(workerEnv);
+  const authorizedSourceHosts = readConversationAuthorizedSourceHosts(workerEnv);
   const livePlanner =
     plannerConfig.enabled && plannerConfig.apiKey
       ? createLivePlanner({
@@ -171,7 +172,8 @@ export async function runHost(
             const response = await fetch(url, init);
             return { status: response.status, headers: response.headers, body: response.body };
           },
-          pageFetch: fetchConversationPage,
+          pageFetch: (url, init) => fetchConversationPage(url, init, authorizedSourceHosts),
+          authorizedSourceHosts,
           latch: fileStopLatch(),
           webSearch: conversation.webSearch !== false,
           browserEnv: workerEnv,

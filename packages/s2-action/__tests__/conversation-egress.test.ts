@@ -57,7 +57,29 @@ describe('conversation destination guard', () => {
     expect(lookups).toBe(0);
   });
 
-  it('CONNECT checks authentication and destination before dialing a pinned public IP', async () => {
+  it('checks all DNS answers even for a configured exact host', async () => {
+    const host = 'bcres.paragonrels.com';
+    const url = 'https://' + host + '/report';
+    expect(await resolveConversationDestination(url, async () => [publicIp], [host])).toEqual({
+      host,
+      ip: publicIp,
+      family: 4,
+    });
+    await expect(
+      resolveConversationDestination(url, async () => [publicIp, '10.1.2.3'], [host]),
+    ).rejects.toBeInstanceOf(ConversationDestinationRefused);
+    await expect(
+      resolveConversationDestination(
+        'https://other.paragonrels.com/',
+        async () => {
+          throw new Error('DNS must not run');
+        },
+        [host],
+      ),
+    ).rejects.toBeInstanceOf(ConversationDestinationRefused);
+  });
+
+  it.each([false, true])('CONNECT restrictions (authorized: %s)', async (authorized) => {
     const dials: string[] = [];
     const target = createServer((socket) => {
       socket.end('local test fixture');
@@ -65,6 +87,7 @@ describe('conversation destination guard', () => {
     await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
     const targetPort = (target.address() as AddressInfo).port;
     const proxy = await startConversationProxy({
+      authorizedSourceHosts: authorized ? ['bcres.paragonrels.com'] : [],
       resolve: async (host) => (host === 'mixed.example' ? [publicIp, '192.168.1.1'] : [publicIp]),
       dial: (ip, family) => {
         dials.push(ip + '/' + family);
@@ -103,7 +126,8 @@ describe('conversation destination guard', () => {
     try {
       expect(await tunnel('example.com:443', false)).toMatch(/^HTTP\/1\.1 407/);
       for (const authority of [
-        'bcres.paragonrels.com:443',
+        'other.paragonrels.com:443',
+        'sub.bcres.paragonrels.com:443',
         'www.realtor.ca:443',
         'craigslist.org:443',
         'mixed.example:443',
@@ -118,6 +142,15 @@ describe('conversation destination guard', () => {
         ),
       ).toMatch(/^HTTP\/1\.1 403/);
       expect(dials).toEqual([]);
+      if (authorized) {
+        expect(await tunnel('bcres.paragonrels.com:443', false)).toMatch(/^HTTP\/1\.1 407/);
+        expect(await tunnel('bcres.paragonrels.com:443')).toContain('200 Connection Established');
+        expect(dials).toEqual([publicIp + '/4']);
+        dials.length = 0;
+      } else {
+        expect(await tunnel('bcres.paragonrels.com:443')).toMatch(/^HTTP\/1\.1 403/);
+        expect(dials).toEqual([]);
+      }
       expect(await tunnel('example.com:443')).toContain('200 Connection Established');
       expect(dials).toEqual([publicIp + '/4']);
     } finally {
