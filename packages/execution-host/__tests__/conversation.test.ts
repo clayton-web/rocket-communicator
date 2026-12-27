@@ -507,14 +507,18 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(bodies[1]?.context_management).toBeUndefined();
   });
 
-  it('refuses a private address without fetching, and still answers', async () => {
+  it.each([
+    'https://127.0.0.1/secret',
+    'https://bcres.paragonrels.com/',
+    'https://vancouver.craigslist.org/',
+  ])('refuses %s without fetching, and still answers', async (url) => {
     let fetched = 0;
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(
       [
         reply({
           content: null,
-          tool_calls: [toolCall('read_page', { url: 'https://127.0.0.1/secret' })],
+          tool_calls: [toolCall('read_page', { url })],
         }),
         reply({ content: 'I could not read that page, but generally...' }),
       ],
@@ -536,14 +540,12 @@ describe('conversation v2 planner (mocked provider)', () => {
   });
 
   it('reads a public host that was outside the old allowlist', async () => {
-    await withPage('Craigslist fixture listing: 2 bed in Mount Pleasant.', async (port) => {
+    await withPage('Public fixture listing: 2 bed in Mount Pleasant.', async (port) => {
       const outcome = await planner(
         [
           reply({
             content: null,
-            tool_calls: [
-              toolCall('read_page', { url: 'https://vancouver.craigslist.org/search/apa' }),
-            ],
+            tool_calls: [toolCall('read_page', { url: 'https://example.com/search/apa' })],
           }),
           reply({ content: 'One listing is a 2 bed in Mount Pleasant.' }),
         ],
@@ -558,7 +560,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       ).answer({ objective: 'q', conversation: request() });
       expect(outcome.kind).toBe('browse');
       if (outcome.kind !== 'browse') return;
-      expect(outcome.host).toBe('vancouver.craigslist.org');
+      expect(outcome.host).toBe('example.com');
       expect(outcome.answer).toContain('Mount Pleasant');
     });
   });

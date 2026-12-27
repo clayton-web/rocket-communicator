@@ -3,7 +3,7 @@ import { access } from 'node:fs/promises';
 import {
   assessStep6Browse,
   inspectResponse,
-  isPrivateAddress,
+  ConversationDestinationRefused,
   openConversationBrowser,
   readConversationBrowserConfig,
   step6FallbackTarget,
@@ -311,10 +311,6 @@ async function stopped(options: LivePlannerOptions): Promise<boolean> {
   return options.latch.isSet();
 }
 
-function privateHost(hostname: string): boolean {
-  return isPrivateAddress(hostname) || hostname.toLowerCase() === 'localhost';
-}
-
 async function cancelBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
   if (!body) return;
   try {
@@ -390,9 +386,6 @@ async function readPage(
   for (let redirects = 0; ; redirects += 1) {
     const decision = assessStep6Browse(current);
     if (!decision.ok) return { ok: false, transport: false, reason: decision.reason };
-    if (privateHost(new URL(current).hostname)) {
-      return { ok: false, transport: false, reason: 'private-destination' };
-    }
     const located = options.locatePage ? options.locatePage(current) : current;
     let response: FetchResult;
     try {
@@ -402,9 +395,12 @@ async function readPage(
         redirect: 'manual',
         signal,
       });
-    } catch {
+    } catch (error) {
       if (signal.aborted || (await stopped(options))) {
         return { ok: false, transport: false, reason: 'stopped' };
+      }
+      if (error instanceof ConversationDestinationRefused) {
+        return { ok: false, transport: false, reason: 'not-permitted' };
       }
       return { ok: false, transport: true, reason: 'unreachable' };
     }
@@ -420,9 +416,6 @@ async function readPage(
         next = new URL(location, current);
       } catch {
         return { ok: false, transport: false, reason: 'redirect' };
-      }
-      if (privateHost(next.hostname)) {
-        return { ok: false, transport: false, reason: 'private-destination' };
       }
       const assessed = assessStep6Browse(next.href);
       if (!assessed.ok) return { ok: false, transport: false, reason: assessed.reason };

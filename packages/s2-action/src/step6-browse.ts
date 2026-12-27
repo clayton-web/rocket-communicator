@@ -1,5 +1,5 @@
 import { classifyRequest, credentialUrlProblem } from './classify-request.js';
-import { isLocalName, isPrivateAddress } from './destinations.js';
+import { isLocalName, normalizeIp } from './destinations.js';
 
 /**
  * Public page reads for conversation. Weather fallback hosts stay listed so a
@@ -73,20 +73,10 @@ export function step6TargetForHost(host: string): Step6BrowseTarget | null {
   return null;
 }
 
-function classifyUrl(url: URL): string {
-  if (url.protocol === 'http:') {
-    const rewritten = new URL(url.href);
-    rewritten.protocol = 'https:';
-    if (rewritten.port === '80') rewritten.port = '';
-    return rewritten.href;
-  }
-  return url.href;
-}
-
 /**
- * Public http/https page check for conversation reads. Private, loopback,
- * link-local, credential-bearing, and consequential URLs are refused. Host
- * allowlists and rental-source denials are not applied here.
+ * Public HTTPS research only. Deny restricted sources, literal IPs,
+ * credentials, local destinations, and consequential URLs.
+ * A successful URL check still requires a pinned public DNS destination.
  */
 export function assessStep6Browse(url: string): Step6BrowseDecision {
   let parsed: URL;
@@ -95,25 +85,23 @@ export function assessStep6Browse(url: string): Step6BrowseDecision {
   } catch {
     return { ok: false, reason: 'not-read-only' };
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  if (parsed.protocol !== 'https:') {
     return { ok: false, reason: 'not-read-only' };
   }
-  const defaultPort = parsed.protocol === 'https:' ? '443' : '80';
-  if (parsed.port !== '' && parsed.port !== defaultPort) {
+  if (parsed.port !== '' && parsed.port !== '443') {
     return { ok: false, reason: 'not-permitted' };
   }
   if (parsed.username !== '' || parsed.password !== '') {
     return { ok: false, reason: 'not-read-only' };
   }
-  if (isLocalName(parsed.hostname) || isPrivateAddress(parsed.hostname)) {
+  if (isLocalName(parsed.hostname) || normalizeIp(parsed.hostname) !== null) {
     return { ok: false, reason: 'not-permitted' };
   }
   if (credentialUrlProblem(url)) return { ok: false, reason: 'not-read-only' };
   const classified = classifyRequest({
     method: 'GET',
-    url: classifyUrl(parsed),
+    url: parsed.href,
     initiator: 'navigation',
-    ignoreProhibitedSources: true,
   });
   if (classified.effect === 'prohibited') {
     return { ok: false, reason: 'prohibited', source: classified.source };

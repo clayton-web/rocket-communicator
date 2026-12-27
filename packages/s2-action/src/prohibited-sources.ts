@@ -1,8 +1,6 @@
 /**
- * Sources denied on the confined S2 guest gate, with no approval path.
- * Conversation page reads and the isolated RS01 browser do not use this list:
- * those paths keep SSRF, credential, and access-control checks, and they do
- * not bypass a login or a site's access controls.
+ * Sources denied on the S2 guest gate and conversation browsing paths.
+ * No model, approval, or development-mode override.
  * The gate writer should import this list from `@aicaa/s2-action/classify`
  * instead of copying it.
  */

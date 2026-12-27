@@ -70,6 +70,30 @@ describe('conversation browser tool errors', () => {
   });
 });
 
+describe('conversation browser refused addresses', () => {
+  it('does not act on or expose a denied page', async () => {
+    const browser = attachConversationBrowser({
+      ...throwingPage(),
+      url: () => 'https://bcres.paragonrels.com/',
+    });
+    await expect(browser.open('https://realtor.ca/')).resolves.toBe('That URL is refused.');
+    for (const output of [
+      await browser.read(),
+      await browser.read({ offset: 0 }),
+      await browser.click({ selector: '#button' }),
+      await browser.fill('#field', 'value'),
+      await browser.wait(1),
+      await browser.scroll('down'),
+    ]) {
+      expect(output).toBe('The browser landed on a refused address.');
+    }
+    await expect(browser.screenshot()).resolves.toEqual({
+      ok: false,
+      error: 'The browser landed on a refused address.',
+    });
+  });
+});
+
 describe('conversation browser frames and controls', () => {
   const roots: string[] = [];
 
