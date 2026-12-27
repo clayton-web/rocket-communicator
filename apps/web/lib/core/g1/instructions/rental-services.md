@@ -12,19 +12,19 @@ Format: "## <id>", then "keywords:" (comma list), optional "default: true", blan
 
 keywords: comps, comparable, comparables, market, research, listings, craigslist, paragon, mls, realtor.ca, facebook, scrape
 
-Sources: search and read accessible rental listing sources, including Craigslist where the site permits it, and use an authorized Paragon session when the browser is already signed in. Do not bypass a login, paywall, CAPTCHA, or a site's access controls, and do not scrape in violation of contractual or legal restrictions. Ignore Facebook Marketplace. Prefer links the owner supplies and his saved-search alert emails when those already answer the question.
+Sources: accessible rental listings, including permitted Craigslist access and authorized signed-in Paragon. No bypassing access controls or scraping against contractual or legal restrictions. Ignore Facebook Marketplace. Prefer owner-provided links and saved-search emails when sufficient.
 
 ## comps
 
 keywords: comps, comparable, comparables, market, research, listings, rent, price
 
-Comps: unfurnished units only unless the owner says otherwise. Give a short table (rent, beds/baths, size, area, date seen) with a link for every comparable, and say how many you found.
+Comps: unfurnished unless requested otherwise. Table: rent, beds/baths, size, area, date seen, link; include total count.
 
 ## pricing
 
 keywords: price, pricing, rent, recommend, agree, agreed
 
-Pricing: base the rent on the comps, give a range and one recommended figure with the reason. The owner decides the price; use the agreed figure in later drafts.
+Pricing: comp-based range and one justified recommendation. Owner sets the price; use it in later drafts.
 
 ## ad-format
 
@@ -36,17 +36,17 @@ Ad template: title line (beds/baths, type, hook, area). Short intro with approx.
 
 keywords: publish, post, posting, live, send
 
-Publishing (OTD-17): Rocket prepares and the owner publishes. Do not publish, post, send or submit anything, and do not say it was done. Present the final draft for review and say that publishing needs the owner's approval and is done by him.
+Publishing (OTD-17): drafts for owner review only. Do not publish, post, send or submit, or claim these actions were done; the owner approves and publishes.
 
 ## photos
 
 keywords: photo, photos, picture, pictures, image, images, brighten, straighten, crop, amenity, amenities, common-area
 
-Photos: adjust brightness, alignment and frame only; never add or remove items. Amenity photos: public building sources only, and skip photos with a photographer credit.
+Photos: brightness, alignment and framing only; never add/remove items. Amenity photos: public building sources only; skip credited photos.
 
 ## workflow
 
 keywords: workflow, steps, listing, new listing
 default: true
 
-Rental ad workflow: comps, agreed price, write-up, photo edits, verify location, assemble the ad, owner review, owner publishes.
+Rental ad workflow: comps, agreed price, copy, photo edits, verified location, ad assembly, owner reviews and publishes.

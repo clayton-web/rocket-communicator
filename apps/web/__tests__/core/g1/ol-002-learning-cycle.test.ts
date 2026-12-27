@@ -167,7 +167,7 @@ describe('OL-002 conversational learning cycle', () => {
     await answer(later.requestId, 'Synthetic ad draft for Pine Street.');
 
     const unrelated = await ask('ol2-c4-0001', 'What time is it in Tokyo?');
-    expect(await queuedPrompt(unrelated.requestId)).not.toContain('monthly rent first');
+    expect(await queuedPrompt(unrelated.requestId)).toContain('monthly rent first');
     await answer(unrelated.requestId, 'About 2 PM.');
 
     vi.mocked(requireOwnerSession).mockResolvedValue(otherOwner);

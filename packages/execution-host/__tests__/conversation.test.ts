@@ -230,7 +230,8 @@ describe('conversation v2 configuration', () => {
     expect(prompt).toContain('Greater Vancouver');
     expect(prompt).toMatch(/Never claim an action succeeded/);
     expect(prompt).toContain('request_owner_approval');
-    expect(prompt).toContain('read_page');
+    expect(prompt).toContain('finish requested work this turn');
+    expect(prompt).toContain('resume unfinished work');
     expect(prompt).not.toContain('cmhc-schl.gc.ca');
     expect(prompt).toContain('Thursday, December 17, 2026');
     expect(prompt).not.toMatch(/JSON/);
@@ -441,6 +442,7 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(bodies).toHaveLength(2);
     expect(bodies[1]?.tool_choice).toBe('none');
     expect(bodies[1]?.tools).toEqual([]);
+    expect(bodies[1]?.instructions).toContain('Final answer: no further tools.');
   });
 
   it('refuses a private address without fetching, and still answers', async () => {
@@ -619,7 +621,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       },
     ).answer({ objective: 'q', conversation: request() });
     expect(outcome.kind).toBe('answer');
-    expect(bodies[0]?.instructions).toContain('take a screenshot');
+    expect(bodies[0]?.instructions).toContain('Use screenshots only when text is insufficient');
     const tools = bodies[0]?.tools as Record<string, unknown>[];
     expect(tools.some((tool) => tool.name === 'browser_screenshot')).toBe(true);
     const second = bodies[1]?.input as InputItem[];
@@ -1011,7 +1013,7 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
       expect(sent).toContain('three full months notice');
       expect(sent).not.toMatch(/<script|<div|<a\s|function\s*\(/);
       expect(sent).not.toContain('Skip to main content');
-      expect(sent).toMatch(/Separate what the page states from what you infer/);
+      expect(sent).toContain('distinguish inference and note missing information');
       if (outcome.kind === 'browse') {
         // Cited either by the model itself or by the appended source line.
         expect(outcome.answer).toContain(rentUrl);

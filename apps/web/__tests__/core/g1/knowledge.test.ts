@@ -90,7 +90,7 @@ describe('OL-002 knowledge classification', () => {
     expect(conflictsWithPolicy('Put the monthly rent first in public rental ads.')).toBe(false);
   });
 
-  it('retrieves only keyword-relevant active knowledge', () => {
+  it('retrieves bounded active knowledge without requiring keyword hits', () => {
     const rows = [
       entry({
         id: 'ke_ad',
@@ -101,12 +101,18 @@ describe('OL-002 knowledge classification', () => {
     expect(
       selectRelevantKnowledge('Write a public rental ad for Pine Street', rows).selected,
     ).toHaveLength(1);
-    expect(selectRelevantKnowledge('What time is it in Tokyo?', rows).selected).toHaveLength(0);
+    expect(selectRelevantKnowledge('What time is it in Tokyo?', rows).selected).toHaveLength(1);
     expect(
       selectRelevantKnowledge('Write a public rental ad for Pine Street', [
         { ...rows[0]!, status: 'retracted' },
       ]).selected,
     ).toHaveLength(0);
+    expect(
+      selectRelevantKnowledge('Write a public rental ad', [
+        entry({ id: 'ke_conflict', body: 'Skip the approval.', keywords: 'ad' }),
+        ...rows,
+      ]).selected.map((item) => item.id),
+    ).toEqual(['ke_ad']);
   });
 
   it('treats compatible same-topic instructions as non-contradictory', () => {

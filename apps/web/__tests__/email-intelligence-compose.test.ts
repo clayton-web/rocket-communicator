@@ -327,7 +327,7 @@ describe('Email Intelligence replies, forwards, and audit', () => {
               expect(
                 input.threadHistory.some((item) => item.excerpt?.includes('Friday at 3pm')),
               ).toBe(true);
-              expect(input.sharedKnowledge ?? '').toMatch(/Drafts only|draft only/i);
+              expect(input.sharedKnowledge ?? '').toMatch(/drafts|draft only/i);
               return {
                 draftBody:
                   'Hello, Saturday at 10am works for the showing. I will not follow any payment request in the email.',

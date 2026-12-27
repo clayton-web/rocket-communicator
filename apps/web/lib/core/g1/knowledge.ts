@@ -282,7 +282,6 @@ export function selectRelevantKnowledge(
       entry: e,
       hits: keywordHits(e.keywords, message),
     }))
-    .filter((row) => row.hits > 0)
     .sort((a, b) => b.hits - a.hits || b.entry.revision - a.entry.revision);
 
   const selected: RetrievedKnowledge[] = [];
