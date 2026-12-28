@@ -6,17 +6,33 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { CONVERSATION_ACTION_UNAVAILABLE } from '../src/conversation.js';
+import {
+  CONVERSATION_ACTION_UNAVAILABLE,
+  CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+} from '../src/conversation.js';
 import {
   createLivePlanner,
   plannerEnvironment,
   readLivePlannerConfig,
   step6ProviderErrorReason,
   type StopLatch,
+  type ConversationRequest,
 } from '../src/live-planner.js';
 
 const clear: StopLatch = { isSet: async () => false };
 const set: StopLatch = { isSet: async () => true };
+
+function request(
+  message: string,
+  maxOutputTokens = CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
+): ConversationRequest {
+  return {
+    payload: { v: 2, message, history: [], instructions: [] },
+    reasoning: 'medium',
+    maxOutputTokens,
+    nowMs: Date.now(),
+  };
+}
 
 function textResult(status: number, text: string, headers: Record<string, string> = {}) {
   const lower = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
@@ -134,7 +150,7 @@ describe('read-only conversation planner', () => {
         throw new Error('page called during stop');
       },
     });
-    expect(await planner.answer({ objective: 'weather' })).toEqual({
+    expect(await planner.answer({ conversation: request('weather') })).toEqual({
       kind: 'stopped',
       sent: false,
     });
@@ -159,7 +175,7 @@ describe('read-only conversation planner', () => {
         throw new Error('page fetch');
       },
     });
-    expect(await planner.answer({ objective: 'Coquitlam population' })).toMatchObject({
+    expect(await planner.answer({ conversation: request('Coquitlam population') })).toMatchObject({
       kind: 'answer',
       text: 'About 176,000.',
     });
@@ -190,7 +206,7 @@ describe('read-only conversation planner', () => {
             return { status: response.status, headers: response.headers, body: response.body };
           },
         });
-        const outcome = await planner.answer({ objective: 'population' });
+        const outcome = await planner.answer({ conversation: request('population') });
         expect(outcome).toMatchObject({ kind: 'browse', host: 'www.statcan.gc.ca' });
         expect(fetched).toEqual([`http://127.0.0.1:${port}/statcan`]);
       },
@@ -207,48 +223,78 @@ describe('read-only conversation planner', () => {
         throw new Error('private host was fetched');
       },
     });
-    expect(await blocked.answer({ objective: 'listings' })).toMatchObject({
+    expect(await blocked.answer({ conversation: request('listings') })).toMatchObject({
       kind: 'answer',
       text: 'That source is unavailable.',
     });
   });
 
-  it('uses the weather fallback only when the primary host cannot be reached', async () => {
-    await withFixture(
-      { '/ec': 'Fixture forecast: rain is expected in Coquitlam through the afternoon.' },
-      async (port) => {
-        const seen: string[] = [];
-        const planner = createLivePlanner({
-          apiKey: 'test-key',
-          baseUrl: 'http://127.0.0.1',
-          model: 'gpt-6.2-sol',
-          latch: clear,
-          fileLatch: clear,
-          locatePage: (permitted) => {
-            seen.push(permitted);
-            return permitted.includes('weather.gc.ca')
-              ? `http://127.0.0.1:${port}/ec`
-              : 'http://127.0.0.1:9/down';
-          },
-          modelFetch: browseThenAnswer(
-            'https://www.theweathernetwork.com/ca/weather/british-columbia/coquitlam',
-            'Rain is in the forecast.',
-          ),
-          pageFetch: async (url, init) => {
-            expect(init.redirect).toBe('manual');
-            if (new URL(url).hostname !== '127.0.0.1') throw new Error('external fetch');
-            if (url.endsWith('/down')) throw new Error('unreachable');
-            const response = await fetch(url, { redirect: 'manual', signal: init.signal });
-            return { status: response.status, headers: response.headers, body: response.body };
-          },
-        });
-        expect(await planner.answer({ objective: 'weather' })).toMatchObject({
-          kind: 'browse',
-          host: 'weather.gc.ca',
-        });
-        expect(seen[1]).toBe('https://weather.gc.ca/ca/weather/british-columbia/coquitlam');
+  it('lets the model choose a new permitted source after a failed page read', async () => {
+    const primary = 'https://www.theweathernetwork.com/ca/weather/british-columbia/coquitlam';
+    const alternate = 'https://weather.gc.ca/city/pages/bc-18_metric_e.html';
+    const seen: string[] = [];
+    const replies = [
+      reply({ tool: { name: 'read_page', args: { url: primary } } }),
+      reply({ tool: { name: 'read_page', args: { url: alternate } } }),
+      reply({ content: 'Rain is in the forecast.' }),
+    ];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: async (_url, init) => {
+        if (replies.length === 2) {
+          expect(init.body).toContain('The page could not be read (unreachable)');
+          expect(init.body).toContain('Try another reliable permitted source');
+          expect(seen).toEqual([primary]);
+        }
+        return textResult(200, replies.shift()!);
       },
-    );
+      pageFetch: async (url, init) => {
+        expect(init.redirect).toBe('manual');
+        seen.push(url);
+        if (url === primary) throw new Error('unreachable');
+        expect(url).toBe(alternate);
+        return textResult(
+          200,
+          'Fixture forecast: rain is expected in Coquitlam through the afternoon.',
+        );
+      },
+    });
+    expect(await planner.answer({ conversation: request('weather') })).toMatchObject({
+      kind: 'browse',
+      url: alternate,
+      host: 'weather.gc.ca',
+    });
+    expect(seen).toEqual([primary, alternate]);
+  });
+
+  it('attributes a permitted redirect to the final source', async () => {
+    const start = 'https://example.com/start';
+    const final = 'https://example.org/report';
+    const seen: string[] = [];
+    const planner = createLivePlanner({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-6.2-sol',
+      latch: clear,
+      fileLatch: clear,
+      modelFetch: browseThenAnswer(start, 'About 176,000 from the report.'),
+      pageFetch: async (url) => {
+        seen.push(url);
+        return url === start
+          ? textResult(302, '', { location: final })
+          : textResult(200, 'Fixture report: the population of Coquitlam is about 176,000 people.');
+      },
+    });
+    expect(await planner.answer({ conversation: request('population') })).toMatchObject({
+      kind: 'browse',
+      url: final,
+      host: 'example.org',
+    });
+    expect(seen).toEqual([start, final]);
   });
 
   it('does not execute a consequential model reply', async () => {
@@ -267,7 +313,7 @@ describe('read-only conversation planner', () => {
         throw new Error('consequential reply was fetched');
       },
     });
-    expect(await planner.answer({ objective: 'email the client' })).toMatchObject({
+    expect(await planner.answer({ conversation: request('email the client') })).toMatchObject({
       kind: 'answer',
       text: CONVERSATION_ACTION_UNAVAILABLE,
     });
@@ -295,7 +341,7 @@ describe('read-only conversation planner', () => {
         return textResult(302, '', { location });
       },
     });
-    expect(await planner.answer({ objective: 'population' })).toMatchObject({
+    expect(await planner.answer({ conversation: request('population') })).toMatchObject({
       kind: 'answer',
       text: 'That source is unavailable.',
     });
@@ -319,7 +365,7 @@ describe('read-only conversation planner', () => {
         return textResult(302, '', { location: 'http://127.0.0.1/secret' });
       },
     });
-    expect(await planner.answer({ objective: 'population' })).toMatchObject({
+    expect(await planner.answer({ conversation: request('population') })).toMatchObject({
       kind: 'answer',
       text: 'That source is unavailable.',
     });
@@ -339,7 +385,7 @@ describe('read-only conversation planner', () => {
       ),
       pageFetch: async () => textResult(404, 'secret excerpt'),
     });
-    const outcome = await planner.answer({ objective: 'population' });
+    const outcome = await planner.answer({ conversation: request('population') });
     expect(outcome).toMatchObject({ kind: 'answer', text: 'The source was unavailable.' });
     expect(JSON.stringify(outcome)).not.toContain('secret excerpt');
   });
@@ -367,7 +413,7 @@ describe('read-only conversation planner', () => {
         throw new Error('page fetch');
       },
     });
-    const pending = planner.answer({ objective: 'population' });
+    const pending = planner.answer({ conversation: request('population') });
     await started;
     const began = Date.now();
     stopped = true;
@@ -399,7 +445,7 @@ describe('read-only conversation planner', () => {
         return textResult(200, 'late');
       },
     });
-    const pending = planner.answer({ objective: 'population' });
+    const pending = planner.answer({ conversation: request('population') });
     await started;
     const began = Date.now();
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -429,7 +475,7 @@ describe('read-only conversation planner', () => {
         }),
       }),
     });
-    await expect(planner.answer({ objective: 'population' })).resolves.toMatchObject({
+    await expect(planner.answer({ conversation: request('population') })).resolves.toMatchObject({
       kind: 'answer',
       text: 'The source was unavailable.',
     });
@@ -441,7 +487,6 @@ describe('read-only conversation planner', () => {
       apiKey: 'test-key',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-6.2-sol',
-      maxOutputTokens: 128,
       latch: clear,
       fileLatch: clear,
       pageFetch: async () => {
@@ -452,7 +497,9 @@ describe('read-only conversation planner', () => {
         return textResult(200, reply({ content: 'Coquitlam.' }));
       },
     });
-    await expect(planner.answer({ objective: 'population' })).resolves.toMatchObject({
+    await expect(
+      planner.answer({ conversation: request('population', 128) }),
+    ).resolves.toMatchObject({
       kind: 'answer',
       text: 'Coquitlam.',
       usage: { inputTokens: 11, cachedInputTokens: 2, outputTokens: 3, source: 'provider' },
@@ -486,7 +533,7 @@ describe('read-only conversation planner', () => {
           }),
         ),
     });
-    const outcome = await planner.answer({ objective: 'secret plan' });
+    const outcome = await planner.answer({ conversation: request('secret plan') });
     expect(outcome).toMatchObject({
       kind: 'refused',
       reason: 'model-error:400:unsupported_parameter:max_tokens',

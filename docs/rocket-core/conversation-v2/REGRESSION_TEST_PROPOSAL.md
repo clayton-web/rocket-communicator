@@ -1,5 +1,7 @@
 # Proposed Conversation v2 real-model regression test (NOT RUN; needs Owner authorization)
 
+**R4:** The historical comparison runner was retired; use the native execution-host regression tests and isolated-dev acceptance turns instead. Historical commands below refer to the R3 checkpoint.
+
 Prepared Dec 16, 2026 for the Architecture Director's PR #85 Verification Ruling. **Nothing in
 this proposal has been run.** No paid call may be made until the Owner approves it.
 

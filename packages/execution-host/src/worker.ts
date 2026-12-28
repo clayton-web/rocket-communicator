@@ -631,7 +631,6 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       await queue.finish(row.id, options.workerId, 'refused');
       return;
     }
-    const objective = step6Objective(row);
     const model = options.livePlanner.model ?? 'gpt-6.2-sol';
     const conversation = conversationPayloadOf(row);
     if (!conversation) {
@@ -749,7 +748,6 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
     let outcome: Step6Outcome;
     try {
       outcome = await options.livePlanner.answer({
-        objective,
         signal: stop.signal,
         conversation: {
           payload: conversation,

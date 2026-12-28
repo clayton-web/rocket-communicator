@@ -9,10 +9,8 @@ import {
   readMessagesBrowserConfig,
   type MessagesBrowser,
   readConversationBrowserConfig,
-  step6FallbackTarget,
   type ConversationBrowser,
   type ConversationScreenshot,
-  type Step6BrowseTarget,
 } from '@aicaa/s2-action';
 
 import { encodeConversationEmailDraft, priceUsage } from '@aicaa/rocket-core';
@@ -20,7 +18,6 @@ import { encodeConversationEmailDraft, priceUsage } from '@aicaa/rocket-core';
 import {
   CONVERSATION_ACTION_UNAVAILABLE,
   CONVERSATION_ANSWER_CHARS,
-  CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
   CONVERSATION_MAX_MODEL_CALLS,
   CONVERSATION_MAX_WEB_SEARCHES,
   CONVERSATION_SPEND_WRAP_NANO,
@@ -30,8 +27,6 @@ import {
   conversationInput,
   conversationResponseTools,
   conversationSystemPrompt,
-  payloadFromObjective,
-  type ResponseInputMessage,
   type ConversationPayload,
   type ConversationReasoning,
 } from './conversation.js';
@@ -58,13 +53,6 @@ const DEFAULT_MODEL = 'gpt-6.2-sol';
 const DEFAULT_BASE = 'https://api.openai.com/v1';
 const MAX_PAGE_CHARS = 4_000;
 const MAX_MODEL_CHARS = 32_000;
-/**
- * Whole-answer deadline: the model call plus at most one page read. Reasoning
- * models think before they write, so 20 s was too short for a 4096-token cap.
- * Kept well under LIVENESS_STALE_MS (90 s): the tick does not heartbeat while
- * it waits, and a stale host would have its running task interrupted.
- */
-const FETCH_TIMEOUT_MS = 60_000;
 /** Provider error bodies are read only this far, to pull the type and code. */
 const MAX_ERROR_CHARS = 4_000;
 const MAX_REDIRECTS = 3;
@@ -190,9 +178,8 @@ export interface LivePlanner {
   /** Catalog model id this planner calls. Absent on a test double. */
   readonly model?: string;
   answer(input: {
-    readonly objective: string;
     readonly signal?: AbortSignal;
-    readonly conversation?: ConversationRequest;
+    readonly conversation: ConversationRequest;
   }): Promise<Step6Outcome>;
 }
 
@@ -267,11 +254,6 @@ export interface LivePlannerOptions {
   readonly fileLatch?: StopLatch;
   /** Host stop signal. Combined with the latch and the fetch timeout. */
   readonly signal?: AbortSignal;
-  /**
-   * Output cap sent as max_completion_tokens (visible plus reasoning tokens).
-   * The spend reservation uses the same number.
-   */
-  readonly maxOutputTokens?: number;
   /** Test-only map from a public URL to a local fixture URL. */
   readonly locatePage?: (permittedUrl: string) => string;
   /** Native web search. Default on. */
@@ -357,7 +339,7 @@ async function readCapped(
 function bindSignal(
   options: LivePlannerOptions,
   outer: AbortSignal | undefined,
-  timeoutMs: number = FETCH_TIMEOUT_MS,
+  timeoutMs: number,
 ): { signal: AbortSignal; close: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -382,19 +364,23 @@ function bindSignal(
 }
 
 type PageRead =
-  | { readonly ok: true; readonly excerpt: string; readonly finalUrl: string }
-  | { readonly ok: false; readonly transport: boolean; readonly reason: string };
+  | {
+      readonly ok: true;
+      readonly excerpt: string;
+      readonly finalUrl: string;
+      readonly host: string;
+    }
+  | { readonly ok: false; readonly reason: string };
 
 async function readPage(
   options: LivePlannerOptions,
   startUrl: string,
   signal: AbortSignal,
-  maxChars: number = MAX_PAGE_CHARS,
 ): Promise<PageRead> {
   let current = startUrl;
   for (let redirects = 0; ; redirects += 1) {
     const decision = assessStep6Browse(current, options.authorizedSourceHosts);
-    if (!decision.ok) return { ok: false, transport: false, reason: decision.reason };
+    if (!decision.ok) return { ok: false, reason: decision.reason };
     const located = options.locatePage ? options.locatePage(current) : current;
     let response: FetchResult;
     try {
@@ -406,44 +392,43 @@ async function readPage(
       });
     } catch (error) {
       if (signal.aborted || (await stopped(options))) {
-        return { ok: false, transport: false, reason: 'stopped' };
+        return { ok: false, reason: 'stopped' };
       }
       if (error instanceof ConversationDestinationRefused) {
-        return { ok: false, transport: false, reason: 'not-permitted' };
+        return { ok: false, reason: 'not-permitted' };
       }
-      return { ok: false, transport: true, reason: 'unreachable' };
+      return { ok: false, reason: 'unreachable' };
     }
     if (response.status >= 300 && response.status < 400) {
       await cancelBody(response.body);
       if (redirects >= MAX_REDIRECTS) {
-        return { ok: false, transport: false, reason: 'redirect-limit' };
+        return { ok: false, reason: 'redirect-limit' };
       }
       const location = response.headers.get('location');
-      if (!location) return { ok: false, transport: false, reason: 'redirect' };
+      if (!location) return { ok: false, reason: 'redirect' };
       let next: URL;
       try {
         next = new URL(location, current);
       } catch {
-        return { ok: false, transport: false, reason: 'redirect' };
+        return { ok: false, reason: 'redirect' };
       }
       const assessed = assessStep6Browse(next.href, options.authorizedSourceHosts);
-      if (!assessed.ok) return { ok: false, transport: false, reason: assessed.reason };
+      if (!assessed.ok) return { ok: false, reason: assessed.reason };
       current = next.href;
       continue;
     }
     if (response.status >= 400) {
       await cancelBody(response.body);
-      const blocked = response.status === 401 || response.status === 403 || response.status === 429;
-      return { ok: false, transport: !blocked, reason: 'http-status' };
+      return { ok: false, reason: 'http-status' };
     }
     let excerpt: string;
     try {
-      excerpt = await readCapped(response.body, maxChars, signal);
+      excerpt = await readCapped(response.body, PAGE_HTML_MAX_CHARS, signal);
     } catch {
       if (signal.aborted || (await stopped(options))) {
-        return { ok: false, transport: false, reason: 'stopped' };
+        return { ok: false, reason: 'stopped' };
       }
-      return { ok: false, transport: false, reason: 'read-failed' };
+      return { ok: false, reason: 'read-failed' };
     }
     // Response policy sees the same leading 4,000 characters as before, whatever is read.
     const inspected = inspectResponse({
@@ -451,48 +436,10 @@ async function readPage(
       body: excerpt.slice(0, MAX_PAGE_CHARS),
     });
     if (inspected.action === 'stop') {
-      return { ok: false, transport: false, reason: inspected.reason };
+      return { ok: false, reason: inspected.reason };
     }
-    return { ok: true, excerpt, finalUrl: current };
+    return { ok: true, excerpt, finalUrl: current, host: decision.host };
   }
-}
-
-/**
- * Replace the weather host and keep the requested path. A site root would drop
- * the page the model asked for; the fallback host is checked again before fetch.
- */
-function fallbackUrlFor(current: string, fallback: Step6BrowseTarget): string | null {
-  const host = fallback.hosts[0];
-  if (!host) return null;
-  const parsed = new URL(current);
-  return `https://${host}${parsed.pathname}${parsed.search}`;
-}
-
-async function browse(
-  options: LivePlannerOptions,
-  url: string,
-  signal: AbortSignal,
-  maxChars: number = MAX_PAGE_CHARS,
-): Promise<Step6Outcome> {
-  const decision = assessStep6Browse(url, options.authorizedSourceHosts);
-  if (!decision.ok) return { kind: 'refused', reason: decision.reason };
-  const first = await readPage(options, url, signal, maxChars);
-  if (first.ok)
-    return { kind: 'browse', url: first.finalUrl, host: decision.host, excerpt: first.excerpt };
-  if (first.reason === 'stopped') return { kind: 'stopped' };
-  if (!first.transport) return { kind: 'refused', reason: first.reason };
-  const fallback: Step6BrowseTarget | null = step6FallbackTarget(decision.targetId);
-  if (!fallback) return { kind: 'refused', reason: first.reason };
-  const nextUrl = fallbackUrlFor(url, fallback);
-  if (!nextUrl) return { kind: 'refused', reason: first.reason };
-  const again = assessStep6Browse(nextUrl, options.authorizedSourceHosts);
-  if (!again.ok) return { kind: 'refused', reason: again.reason };
-  const second = await readPage(options, nextUrl, signal, maxChars);
-  if (!second.ok) {
-    if (second.reason === 'stopped') return { kind: 'stopped' };
-    return { kind: 'refused', reason: second.reason };
-  }
-  return { kind: 'browse', url: second.finalUrl, host: again.host, excerpt: second.excerpt };
 }
 
 function withUsage<T extends Step6Outcome>(
@@ -752,25 +699,16 @@ type PageForModel =
     }
   | { readonly ok: false; readonly stopped: boolean; readonly reason: string };
 
-/**
- * v2 page read: the same allowlist, redirect, private-address and fallback checks as the
- * legacy browse, but the page is read further and reduced to readable text relevant to
- * the question (see page-text.ts). A page with no readable text counts as unavailable.
- */
+/** Read permitted page text; the model chooses alternatives if it is unavailable. */
 async function readPageForConversation(
   options: LivePlannerOptions,
   url: string,
   signal: AbortSignal,
   question: string,
 ): Promise<PageForModel> {
-  const page = await browse(options, url, signal, PAGE_HTML_MAX_CHARS);
-  if (page.kind === 'stopped') return { ok: false, stopped: true, reason: 'stopped' };
-  if (page.kind !== 'browse') {
-    return {
-      ok: false,
-      stopped: false,
-      reason: page.kind === 'refused' ? page.reason : 'unavailable',
-    };
+  const page = await readPage(options, url, signal);
+  if (!page.ok) {
+    return { ok: false, stopped: page.reason === 'stopped', reason: page.reason };
   }
   let readable = '';
   try {
@@ -784,7 +722,7 @@ async function readPageForConversation(
   const selected = selectRelevantText(readable, question);
   return {
     ok: true,
-    url: page.url,
+    url: page.finalUrl,
     host: page.host,
     text: selected.text,
     excerpted: selected.excerpted,
@@ -794,7 +732,8 @@ async function readPageForConversation(
 function unavailableNote(reason: string): string {
   return (
     `The page could not be read (${reason}); no source text is available from it. ` +
-    'Say clearly that the source was unavailable. If you answer from general knowledge, ' +
+    'Try another reliable permitted source when needed. Say clearly that the source was unavailable; ' +
+    'if you answer from general knowledge, ' +
     'label that as unverified, and do not present it as confirmed by the page.'
   );
 }
@@ -920,10 +859,7 @@ async function answerConversation(
         messagesUnavailable: conversation.payload.messagesAccess === true && !messagesAvailable,
       },
     );
-    const input: unknown[] = [
-      { role: 'developer', content: instructions },
-      ...conversationInput(conversation.payload),
-    ];
+    const input: unknown[] = conversationInput(conversation.payload, instructions);
     const compact = conversation.compact === true && options.model === 'gpt-6.2-sol';
     const base = {
       model: options.model,
@@ -1214,19 +1150,7 @@ export function createLivePlanner(options: LivePlannerOptions): LivePlanner {
   return {
     model: options.model,
     async answer(input) {
-      if (input.conversation) return answerConversation(options, input.conversation, input.signal);
-      const payload = payloadFromObjective(input.objective);
-      if (!payload) return { kind: 'refused', reason: 'missing-objective' };
-      return answerConversation(
-        options,
-        {
-          payload,
-          reasoning: 'medium',
-          maxOutputTokens: options.maxOutputTokens ?? CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
-          nowMs: Date.now(),
-        },
-        input.signal,
-      );
+      return answerConversation(options, input.conversation, input.signal);
     },
   };
 }
