@@ -20,6 +20,10 @@ model Recipient {
   email                String   @db.VarChar(320)
   /// Lowercased trimmed email for uniqueness/lookup (D087).
   emailNormalized      String   @map("email_normalized") @db.VarChar(320)
+  /// Optional Owner-managed phone as entered. Matching uses phoneNormalized.
+  phone                String?  @db.VarChar(32)
+  /// Canonical E.164 phone for Messages Intelligence matching. Null when unset.
+  phoneNormalized      String?  @map("phone_normalized") @db.VarChar(16)
   relationshipLabel    String?  @map("relationship_label") @db.VarChar(64)
   active               Boolean  @default(true)
   reminderPreferences  Json?    @map("reminder_preferences")
@@ -36,6 +40,7 @@ model Recipient {
 
   @@index([organizationId])
   @@index([organizationId, emailNormalized])
+  @@index([organizationId, phoneNormalized])
   @@map("recipients")
 }
 

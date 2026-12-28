@@ -59,6 +59,17 @@ describe('conversation page reads', () => {
     ).toMatchObject({ effect: 'consequential', forwardable: false });
   });
 
+  it('never allows the paired Messages app through generic browsing, even with a configured host', () => {
+    const authorized = ['bcres.paragonrels.com', 'messages.google.com'];
+    for (const host of ['messages.google.com', 'messages.google.com.', 'sub.messages.google.com']) {
+      expect(assessStep6Browse('https://' + host + '/', authorized)).toMatchObject({
+        ok: false,
+        reason: 'prohibited',
+        source: 'messages',
+      });
+    }
+  });
+
   it('rejects the whole configuration if any entry is not an exact restricted host', () => {
     for (const invalid of [
       '*',

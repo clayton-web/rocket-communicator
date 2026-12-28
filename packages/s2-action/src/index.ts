@@ -81,3 +81,10 @@ export {
   parseDerEcdsa,
   replayFileName,
 } from './owner-signature.js';
+export {
+  openMessagesBrowser,
+  readMessagesBrowserConfig,
+  type MessagesBrowser,
+  type MessagesThread,
+  type MessagesHistory,
+} from './messages-browser.js';

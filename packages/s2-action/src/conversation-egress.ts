@@ -21,35 +21,53 @@ export class ConversationDestinationRefused extends Error {
   }
 }
 
-/** Check every DNS answer, then connect to the selected IP without resolving again. */
+type PinnedDestination = { host: string; ip: string; family: 4 | 6 };
+
+/** Check every DNS answer before dialing any address, once per lookup. */
+async function resolveConversationAddresses(
+  url: string,
+  resolve: Resolver = resolveHost,
+  authorizedSourceHosts: readonly string[] = [],
+) {
+  if (!assessStep6Browse(url, authorizedSourceHosts).ok) throw new ConversationDestinationRefused();
+  return resolvePinnedAddresses(new URL(url).hostname.toLowerCase().replace(/\.+$/, ''), resolve);
+}
+
 export async function resolveConversationDestination(
   url: string,
   resolve: Resolver = resolveHost,
   authorizedSourceHosts: readonly string[] = [],
-): Promise<{ host: string; ip: string; family: 4 | 6 }> {
-  if (!assessStep6Browse(url, authorizedSourceHosts).ok) throw new ConversationDestinationRefused();
-  const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '');
+): Promise<PinnedDestination> {
+  return (await resolveConversationAddresses(url, resolve, authorizedSourceHosts))[0]!;
+}
+
+async function resolvePinnedAddresses(
+  host: string,
+  resolve: Resolver,
+): Promise<PinnedDestination[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let addresses: readonly string[];
   try {
     addresses = await Promise.race([
       resolve(host),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ConversationDestinationRefused()), 5_000);
+        timer = setTimeout(() => reject(new Error('conversation-dns-timeout')), 5_000);
       }),
     ]);
-  } catch {
-    throw new ConversationDestinationRefused();
   } finally {
     clearTimeout(timer);
   }
   const policy = loadNetworkDeny();
   const answers = addresses.map(normalizeIp);
+  // Never fall back to a subset of mixed allowed/refused DNS answers.
   if (!answers.length || answers.some((answer) => !answer || addressProblem(answer.ip, policy))) {
     throw new ConversationDestinationRefused();
   }
-  const selected = answers[0]!;
-  return { host, ip: selected.ip, family: selected.family === 'ipv4' ? 4 : 6 };
+  return answers.map((answer) => ({
+    host,
+    ip: answer!.ip,
+    family: answer!.family === 'ipv4' ? 4 : 6,
+  }));
 }
 
 /**
@@ -62,9 +80,28 @@ export async function fetchConversationPage(
   authorizedSourceHosts: readonly string[] = [],
 ) {
   if (init.method !== 'GET' || init.signal.aborted) throw new ConversationDestinationRefused();
-  const destination = await resolveConversationDestination(url, undefined, authorizedSourceHosts);
-  if (init.signal.aborted) throw new ConversationDestinationRefused();
+  const destinations = await resolveConversationAddresses(url, undefined, authorizedSourceHosts);
   const parsed = new URL(url);
+  let lastError: unknown;
+  for (const destination of destinations) {
+    if (init.signal.aborted) throw new ConversationDestinationRefused();
+    try {
+      return await requestPinnedPage(parsed, destination, init.signal);
+    } catch (error) {
+      if (
+        init.signal.aborted ||
+        error instanceof ConversationDestinationRefused ||
+        (error instanceof Error &&
+          ['invalid-response-headers', 'unsupported-content-encoding'].includes(error.message))
+      )
+        throw error;
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('conversation-unreachable');
+}
+
+function requestPinnedPage(parsed: URL, destination: PinnedDestination, signal: AbortSignal) {
   return new Promise<{
     status: number;
     headers: Headers;
@@ -80,9 +117,13 @@ export async function fetchConversationPage(
         rejectUnauthorized: true,
         path: parsed.pathname + parsed.search,
         method: 'GET',
-        headers: { Host: destination.host, 'Accept-Encoding': 'identity' },
+        headers: {
+          Host: destination.host,
+          'Accept-Encoding': 'identity',
+          'User-Agent': 'RocketCore/1.0',
+        },
         agent: false,
-        signal: init.signal,
+        signal,
       },
       (response) => {
         const headers = new Headers();
@@ -108,6 +149,7 @@ export async function fetchConversationPage(
         });
       },
     );
+    req.setTimeout(5_000, () => req.destroy(new Error('conversation-connect-timeout')));
     req.on('error', reject);
     req.end();
   });
@@ -119,12 +161,85 @@ export async function fetchConversationPage(
  * This also covers new destination tunnels opened on redirects that Playwright misses.
  * It does not decrypt TLS or claim to classify a redirect's encrypted URL path.
  */
-export async function startConversationProxy(
-  options: {
-    resolve?: Resolver;
-    dial?: Dial;
-    authorizedSourceHosts?: readonly string[];
-  } = {},
+type ProxyDependencies = { resolve?: Resolver; dial?: Dial };
+
+export function startConversationProxy(
+  options: ProxyDependencies & { authorizedSourceHosts?: readonly string[] } = {},
+) {
+  return startPinnedProxy(
+    (url) => resolveConversationAddresses(url, options.resolve, options.authorizedSourceHosts),
+    options.dial,
+  );
+}
+
+const MESSAGES_BASE_HOSTS = [
+  'messages.google.com',
+  'www.gstatic.com',
+  'ssl.gstatic.com',
+  'instantmessaging-pa.clients6.google.com',
+  'instantmessaging-pa.googleapis.com',
+  'instantmessaging-pa-jms-us.clients6.google.com',
+  'people-pa.clients6.google.com',
+] as const;
+
+/** Only the fixed, verified/reviewed exact transport and static hosts. */
+export function messagesNetworkHosts(value: string | undefined): ReadonlySet<string> | null {
+  const hosts = new Set<string>(MESSAGES_BASE_HOSTS);
+  for (const raw of (value ?? '').split(',')) {
+    const host = raw.trim().toLowerCase();
+    if (!host) continue;
+    if (!hosts.has(host)) return null;
+  }
+  return hosts;
+}
+
+export function messagesNetworkUrl(url: string, hosts: ReadonlySet<string>): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'wss:') &&
+      !parsed.port &&
+      !parsed.username &&
+      !parsed.password &&
+      hosts.has(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function messagesBlockedHostLogger() {
+  const seen = new Set<string>();
+  return (url: string) => {
+    try {
+      const host = new URL(url).hostname;
+      if (!/^[a-z0-9.-]{1,253}$/.test(host) || seen.has(host) || seen.size >= 16) return;
+      seen.add(host);
+      // Host only; never URL, path, query, credentials, cookies, message or page data.
+      console.warn('messages-network-host-blocked: ' + host);
+    } catch {
+      /* malformed URL: do not log it */
+    }
+  };
+}
+
+export function startMessagesProxy(hosts: ReadonlySet<string>, options: ProxyDependencies = {}) {
+  // Re-validate at the transport boundary; an arbitrary callback cannot disable the deny rules.
+  const allowed = messagesNetworkHosts([...hosts].join(','));
+  if (!allowed) throw new ConversationDestinationRefused();
+  const logBlocked = messagesBlockedHostLogger();
+  return startPinnedProxy(async (url) => {
+    if (!messagesNetworkUrl(url, allowed)) {
+      logBlocked(url);
+      throw new ConversationDestinationRefused();
+    }
+    return resolvePinnedAddresses(new URL(url).hostname, options.resolve ?? resolveHost);
+  }, options.dial);
+}
+
+async function startPinnedProxy(
+  resolveDestination: (url: string) => Promise<readonly PinnedDestination[]>,
+  dial?: Dial,
 ) {
   const username = 'rocket';
   const password = randomBytes(24).toString('hex');
@@ -155,37 +270,53 @@ export async function startConversationProxy(
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
-    void resolveConversationDestination(
-      'https://' + authority,
-      options.resolve,
-      options.authorizedSourceHosts,
-    )
-      .then(({ ip, family }) => {
-        if (closed || client.destroyed) return;
-        const upstream = options.dial
-          ? options.dial(ip, family)
-          : connect({ host: ip, port: 443, family });
-        sockets.add(upstream);
-        upstream.once('close', () => {
-          sockets.delete(upstream);
-          client.destroy();
-        });
-        client.once('close', () => upstream.destroy());
-        upstream.on('error', () => {
-          upstream.destroy();
-          client.destroy();
-        });
-        upstream.setTimeout(60_000, () => upstream.destroy());
-        upstream.once('connect', () => {
-          if (closed || client.destroyed) {
-            upstream.destroy();
+    void resolveDestination('https://' + authority)
+      .then((destinations) => {
+        let index = 0;
+        function attempt() {
+          if (closed || client.destroyed) return;
+          const destination = destinations[index++];
+          if (!destination) {
+            client.end(
+              'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+            );
             return;
           }
-          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-          if (head.length) upstream.write(head);
-          client.pipe(upstream);
-          upstream.pipe(client);
-        });
+          const { ip, family } = destination;
+          let upstream: Socket;
+          try {
+            upstream = dial ? dial(ip, family) : connect({ host: ip, port: 443, family });
+          } catch {
+            attempt();
+            return;
+          }
+          sockets.add(upstream);
+          let established = false;
+          const closeUpstream = () => upstream.destroy();
+          client.once('close', closeUpstream);
+          upstream.once('close', () => {
+            sockets.delete(upstream);
+            client.removeListener('close', closeUpstream);
+            if (established) client.destroy();
+            else attempt();
+          });
+          upstream.on('error', () => upstream.destroy());
+          // Fall back only before giving Chromium a successful CONNECT.
+          upstream.setTimeout(5_000, () => upstream.destroy());
+          upstream.once('connect', () => {
+            if (closed || client.destroyed) {
+              upstream.destroy();
+              return;
+            }
+            established = true;
+            upstream.setTimeout(60_000);
+            client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            if (head.length) upstream.write(head);
+            client.pipe(upstream);
+            upstream.pipe(client);
+          });
+        }
+        attempt();
       })
       .catch(() => {
         if (!client.destroyed)

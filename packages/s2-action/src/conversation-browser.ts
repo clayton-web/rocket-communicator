@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { join, resolve as resolvePath } from 'node:path';
 import { createRequire } from 'node:module';
 
 import { assessStep6Browse, readConversationAuthorizedSourceHosts } from './step6-browse.js';
@@ -16,6 +17,37 @@ const MAIN_MATCH_MS = 1_500;
 const ACTION_MS = 8_000;
 const SCREENSHOT_QUALITY = 75;
 const SCREENSHOT_MAX_BYTES = 1_500_000;
+
+export const PINNED_BROWSER_ARGS = [
+  '--disable-quic',
+  '--disable-http2',
+  '--disable-extensions',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+];
+
+function canonicalProfile(value: string): string {
+  const absolute = resolvePath(value);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+export function sameBrowserProfile(a: string, b: string): boolean {
+  return canonicalProfile(a).toLowerCase() === canonicalProfile(b).toLowerCase();
+}
+
+/** Designation survives flag changes and accidental environment-variable reuse. */
+export function isMessagesProfile(value: string): boolean {
+  const path = canonicalProfile(value);
+  return (
+    /(?:^|[\\/])brave-profile-mi003(?:[\\/]|$)/i.test(value) ||
+    /(?:^|[\\/])brave-profile-mi003(?:[\\/]|$)/i.test(path) ||
+    existsSync(join(path, '.rocket-messages-profile'))
+  );
+}
 
 export interface ConversationBrowserConfig {
   readonly executablePath: string;
@@ -131,6 +163,13 @@ export function readConversationBrowserConfig(
   const executablePath = env.CORE_BROWSER_EXECUTABLE?.trim() ?? '';
   const userDataDir = env.CORE_BROWSER_USER_DATA_DIR?.trim() ?? '';
   if (executablePath.length === 0 || userDataDir.length === 0) return null;
+  const messagesProfile = env.CORE_MESSAGES_BROWSER_USER_DATA_DIR?.trim();
+  if (env.CORE_MESSAGES_WEB_ENABLED === 'true' && !messagesProfile) return null;
+  if (
+    isMessagesProfile(userDataDir) ||
+    (messagesProfile && sameBrowserProfile(userDataDir, messagesProfile))
+  )
+    return null;
   const authorizedSourceHosts = readConversationAuthorizedSourceHosts(env);
   return {
     executablePath,
@@ -554,6 +593,7 @@ function scrollDocument(delta: number): boolean {
 export async function openConversationBrowser(
   config: ConversationBrowserConfig,
 ): Promise<ConversationBrowser> {
+  if (isMessagesProfile(config.userDataDir)) throw new Error('browser_messages_profile_refused');
   if (!existsSync(config.executablePath)) {
     throw new Error('browser_executable_missing');
   }
@@ -573,13 +613,7 @@ export async function openConversationBrowser(
       },
       serviceWorkers: 'block',
       acceptDownloads: false,
-      args: [
-        '--disable-quic',
-        '--disable-http2',
-        '--disable-extensions',
-        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-      ],
+      args: PINNED_BROWSER_ARGS,
     });
     const active = context;
     await active.route('**/*', async (route) => {

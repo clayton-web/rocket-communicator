@@ -17,6 +17,7 @@ import com.aicommunication.assistant.core.conversation.ConversationViewModel
 import com.aicommunication.assistant.core.conversation.CoreConversationBackend
 import com.aicommunication.assistant.core.conversation.PreferencesConversationThreadStore
 import com.aicommunication.assistant.messages.AndroidMessagesNotificationAccess
+import com.aicommunication.assistant.messages.CommunicationsAttentionViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
 import com.aicommunication.assistant.tasks.TaskDetailViewModel
@@ -77,7 +78,16 @@ class MainActivity : ComponentActivity() {
             access = AndroidMessagesNotificationAccess(app),
             shapeProbe = app.messagesShapeProbe,
             repository = app.messagesOwnerRepository,
-            onSessionInvalidated = authViewModel::notifySessionInvalidated
+            onSessionInvalidated = authViewModel::notifySessionInvalidated,
+            automaticIntake = app.messagesAutomaticIntake
+        )
+    }
+
+    private val communicationsAttentionViewModel: CommunicationsAttentionViewModel by viewModels {
+        val app = application as AicaaApplication
+        CommunicationsAttentionViewModel.Factory(
+            application = app,
+            repository = app.messagesOwnerRepository
         )
     }
 
@@ -144,6 +154,7 @@ class MainActivity : ComponentActivity() {
                     authViewModel = authViewModel,
                     captureViewModel = captureViewModel,
                     messagesIntakeViewModel = messagesIntakeViewModel,
+                    communicationsAttentionViewModel = communicationsAttentionViewModel,
                     gmailIntakeViewModel = gmailIntakeViewModel,
                     taskListViewModel = taskListViewModel,
                     taskDetailViewModel = taskDetailViewModel,

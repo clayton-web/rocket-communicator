@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,6 +51,7 @@ fun MessagesIntakeScreen(
     onRefreshAccess: () -> Unit,
     onSelect: (String) -> Unit,
     onReview: () -> Unit,
+    onAutomaticIntakeChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -119,7 +121,8 @@ fun MessagesIntakeScreen(
                 ReadyMessagesContent(
                     state = state,
                     onSelect = onSelect,
-                    onReview = onReview
+                    onReview = onReview,
+                    onAutomaticIntakeChanged = onAutomaticIntakeChanged
                 )
         }
 
@@ -133,8 +136,19 @@ fun MessagesIntakeScreen(
 private fun ColumnScope.ReadyMessagesContent(
     state: MessagesIntakeUiState.Ready,
     onSelect: (String) -> Unit,
-    onReview: () -> Unit
+    onReview: () -> Unit,
+    onAutomaticIntakeChanged: (Boolean) -> Unit
 ) {
+    Text(
+        text = stringResource(R.string.messages_intake_automatic_body),
+        color = AicaaColors.muted,
+        modifier = Modifier.testTag("messages_intake_automatic_body")
+    )
+    Switch(
+        checked = state.automaticIntakeEnabled,
+        onCheckedChange = onAutomaticIntakeChanged,
+        modifier = Modifier.testTag("messages_intake_automatic_toggle")
+    )
     if (state.listenerError) {
         Text(
             text = stringResource(R.string.messages_intake_listener_error),

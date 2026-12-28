@@ -124,6 +124,10 @@ export function assessStep6Browse(
   if (isLocalName(parsed.hostname) || normalizeIp(parsed.hostname) !== null) {
     return { ok: false, reason: 'not-permitted' };
   }
+  // The paired app is never a generic conversation/browser target.
+  if (hostMatches(parsed.hostname.toLowerCase().replace(/\.+$/, ''), 'messages.google.com')) {
+    return { ok: false, reason: 'prohibited', source: 'messages' };
+  }
   if (credentialUrlProblem(url)) return { ok: false, reason: 'not-read-only' };
   const classified = classifyRequest(
     { method: 'GET', url: parsed.href, initiator: 'navigation' },

@@ -115,3 +115,54 @@ The `limactl` commands above are an installation. List foreseeable unrelated sys
 The shared source exclusions apply by default to conversation tools and always to confined S2. Only the operator's `CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS` worker setting can admit exact restricted DNS hostnames to conversation browser/read_page (comma-separated, empty by default; invalid entries reject the whole list). No wildcard, parent-domain inheritance, user prompt, approval, or dev-mode override. Add a host only after documenting both owner and platform authorization for the specific read-only access. Restart the worker to change or revoke the list; never put it in a model payload. It does not grant login access or authorize any write. Only DNS-named HTTPS destinations on port 443 are permitted. The conversation browser uses an authenticated ephemeral loopback CONNECT proxy that checks all DNS answers and connects to a checked address. Playwright routes normal requests and closes WebSockets, blocks service workers, and discards extra tabs. The proxy enforces destination restrictions, not encrypted path/method classification on redirect hops. Native provider web search is a separate capability; browser network enforcement does not govern it.
 
 Before enabling the conversation browser on a host, independently verify that Chromium can reach the network only through the pinned proxy (including startup, redirects, subresources, popups, DNS, WebRTC, and WebSockets), with a host-level egress boundary that does not touch other users or production workers. Keep the authorized-source list empty until the platform authorizes the intended access. In particular, a member login alone does not establish automated-access permission. This change does not relax POST, WebSocket, credential URL, or consequential URL restrictions; a permitted host may still be incompatible with the read-only browser. If verification is incomplete, leave the browser environment variables unset; permitted read_page and normal conversation remain available. Never test these controls by transmitting a request to a restricted service or a real private-network service.
+
+### MI-003 — paired Google Messages (dev, read-only)
+
+This phase extends MI-002; it does not change Android notification intake. No outbound
+tool or permission, new schema, API, or APK is introduced. In the isolated web project set
+`CORE_MESSAGES_WEB_ENABLED=true` and `CORE_ISOLATED_DEV_HOST=true` only for the configured
+owner. In the isolated worker set both flags and `CORE_MESSAGES_BROWSER_USER_DATA_DIR` to
+the dedicated paired profile, optionally `CORE_MESSAGES_BROWSER_HEADLESS=false`.
+**Remove the paired profile from `CORE_BROWSER_USER_DATA_DIR` before restarting the worker**;
+that variable is for a separate general browser. Leave it unset if there is no separate
+profile. General browsing always refuses the paired Messages host, regardless of the authorized-source list. Place an empty `.rocket-messages-profile` marker file inside the paired profile
+directory before worker startup. The general browser refuses the designated
+`brave-profile-mi003` path and marked profiles even if the Messages flag is off or the
+Messages profile variable is missing.
+
+First verify the NVI-001 host egress boundary. Messages uses the same DNS-pinned proxy,
+a fixed exact Google-host policy, and fixed read selectors. The base host set contains
+messages.google.com, www.gstatic.com, ssl.gstatic.com, instantmessaging-pa.googleapis.com,
+instantmessaging-pa.clients6.google.com, instantmessaging-pa-jms-us.clients6.google.com,
+and people-pa.clients6.google.com. A supplied `CORE_MESSAGES_NETWORK_HOSTS` value may
+only name members of that set. Review any additional host using host-only bounded blocked
+host diagnostics; do not broaden the policy or restore unrestricted navigation. App
+transport may need POST and WebSocket; those capabilities are not exposed to the model
+as general browser tools. Block service workers and downloads, close duplicate tabs,
+and close the paired context after each turn. Sign-in or a conflicting active tab
+requires owner intervention; do not automate pairing, credentials or the Use here action.
+
+The owner can request a bounded recent inbox overview, search by displayed recipient
+name/full phone number or topic in recent safe snippets, read selected relevant
+threads, and draft or revise a reply in ordinary chat. Snippets are not necessarily
+incoming; verify direction and time from thread rows. Timestamps are site labels,
+nullable when missing. Ask the owner to distinguish ambiguous named recipients
+before selecting a thread or drafting. Opening a thread may mark it read. Search is
+not exhaustive or full-history topic search; older history is bounded; non-text
+content and OTP/financial alerts are filtered using the existing MI-002 domain rule.
+A deliberate on-demand inbox review may include nonprofessional conversations;
+do not treat it as authorization for background collection or transmission to other tools.
+Returned tool output is turn-local; ordinary assistant answers follow existing conversation
+retention. After a Messages lookup, only Messages tools remain available for that turn.
+No bulk synchronization or background read.
+
+Acceptance on PR #114: disabled by default; paired profile cannot be generic browser;
+NVI network tests pass; synthetic duplicate names, account slot, direction, alert exclusion,
+pagination, no compose/send touched, and auth failure handled. On dev only, verify inbox
+overview, recent incoming messages, important-message review, topic/recipient search,
+ambiguity, status accuracy, and draft/revision for a named synthetic contact. Check that
+MI-002, Gmail and normal conversation still work, no outbound events occur, and the profile
+unlocks. Verify live timestamp and snippet selectors and bounded coverage. Before enabling
+any owner-approved sending, separately implement and validate exact recipient/body
+binding, durable one-shot claim, explicit UI authorization and outcome verification;
+uncertain outcomes must never retry automatically.

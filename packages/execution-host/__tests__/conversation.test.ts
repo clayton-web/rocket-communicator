@@ -445,6 +445,83 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(JSON.stringify(bodies[0]?.tools)).not.toContain('gmail_search');
   });
 
+  it('exposes dedicated Messages reads only with a queued owner grant, never a send tool', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const thread = {
+      path: '/web/u/7/conversations/a',
+      name: 'Alex Example',
+      group: false,
+      unread: false,
+    };
+    let closes = 0;
+    const openMessagesBrowser = async () => ({
+      search: async () => ({ threads: [thread], more: false }),
+      read: async () => ({
+        thread,
+        nextOffset: null,
+        mayHaveOlder: false,
+        rows: [{ outgoing: false, text: 'Viewing booked', when: null, participant: null }],
+      }),
+      close: async () => {
+        closes += 1;
+      },
+    });
+    await planner([reply({ content: 'Hello' })], bodies, { openMessagesBrowser }).answer({
+      objective: 'Hello',
+      conversation: request(),
+    });
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_search');
+    bodies.length = 0;
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [toolCall('messages_search', { query: 'Alex' })] }),
+        reply({ tool_calls: [toolCall('messages_read_thread', { thread_ref: 'm1' })] }),
+        reply({
+          tool_calls: [
+            toolCall('draft_email', {
+              to: ['test@example.com'],
+              cc: [],
+              bcc: [],
+              subject: 'Test',
+              body: 'Private message content',
+              replyToMessageId: null,
+            }),
+          ],
+        }),
+        reply({ content: 'Draft: Thanks for confirming.' }),
+      ],
+      bodies,
+      { openMessagesBrowser, emailDraft: true, authorizedSourceHosts: ['bcres.paragonrels.com'] },
+    ).answer({
+      objective: 'Draft a reply to Alex',
+      conversation: request({ payload: { ...payload, messagesAccess: true } }),
+    });
+    expect(outcome).toMatchObject({ kind: 'answer', text: 'Draft: Thanks for confirming.' });
+    expect(JSON.stringify(bodies[3]?.input)).toContain(
+      'Other network tools are unavailable after private Messages research',
+    );
+    expect(JSON.stringify(bodies[0]?.tools)).toContain('messages_search');
+    expect(JSON.stringify(bodies[0]?.tools)).toContain('draft_email');
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_send');
+    expect(JSON.stringify(bodies[2]?.input)).toContain('Viewing booked');
+    expect(JSON.stringify(bodies[1]?.tools)).not.toContain('web_search');
+    expect(JSON.stringify(bodies[1]?.tools)).not.toContain('read_page');
+    expect(JSON.stringify(bodies[1]?.tools)).not.toContain('draft_email');
+    expect(closes).toBe(1);
+  });
+
+  it('tells the model when queued Messages access has no configured worker', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    await planner([reply({ content: 'Messages unavailable' })], bodies).answer({
+      objective: 'Review my texts',
+      conversation: request({ payload: { ...payload, messagesAccess: true } }),
+    });
+    expect(JSON.stringify(bodies[0]?.input)).toContain(
+      'dedicated development browser is not configured',
+    );
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_search');
+  });
+
   it('caps a very long answer at 8,000 characters', async () => {
     const outcome = await planner([reply({ content: 'x'.repeat(12_000) })], []).answer({
       objective: 'q',
