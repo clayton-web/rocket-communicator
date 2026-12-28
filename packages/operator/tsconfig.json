@@ -1,8 +1,0 @@
-{
-  "extends": "@aicaa/typescript-config/base.json",
-  "compilerOptions": {
-    "types": ["node"]
-  },
-  "include": ["src/**/*.ts", "vitest.config.ts", "__tests__/**/*.ts"],
-  "exclude": ["dist"]
-}

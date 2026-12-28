@@ -260,7 +260,6 @@ jobs:
           fi
           pnpm build:domain
           pnpm --filter @aicaa/ai build
-          pnpm --filter @aicaa/operator build
           pnpm --filter @aicaa/db generate
           pnpm db:migrate:local
           pnpm --filter @aicaa/db exec vitest run --config vitest.harness.config.ts --reporter=verbose | tee /tmp/s2-history-import.txt
@@ -269,7 +268,7 @@ jobs:
             echo "S2 history import of a harness run did not run"
             exit 1
           fi
-          if ! grep -q "drives the S2 cycle through the scripted adapter" /tmp/s2-history-import-plain.txt; then
+          if ! grep -q "drives the S2 cycle through the fixture adapter" /tmp/s2-history-import-plain.txt; then
             echo "S2 cycle integration did not run"
             exit 1
           fi
