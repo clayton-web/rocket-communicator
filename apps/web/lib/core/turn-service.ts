@@ -27,7 +27,7 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
-import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import { confirmRecordedApproval, rejectAndStop } from './approval-turn';
 import {
   ASK_MODEL,
   OWNER_PREFIX,
@@ -353,18 +353,7 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
-  planner?: (prompt: string) => Promise<unknown> | unknown;
-  sessionFor?: (
-    targetUrl: string,
-  ) =>
-    | import('./ai-browser-adapter').BrowserSession
-    | Promise<import('./ai-browser-adapter').BrowserSession>;
-  prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
-  modelProvider?: string;
-  modelId?: string;
-  approvalTtlMs?: number;
   now?: () => Date;
-  liveEndpoint?: string | null;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -437,6 +426,7 @@ async function recordSelectionRefusal(
   command: TurnCommand,
   failure: string,
   correlationId: string | null,
+  attemptedId = capabilityIdFor(command.kind),
 ): Promise<TurnPresentation> {
   const {
     createCoreAuditEvent,
@@ -446,12 +436,15 @@ async function recordSelectionRefusal(
     finishCoreExecution,
     markCoreRequestStatus,
   } = runtime;
-  const attemptedId = capabilityIdFor(command.kind);
+  const description = `${attemptedId} v1; selection ${failure}`;
   const created = await createCoreRequest(db, {
     organizationId: command.organizationId,
     actorId: command.actorId,
     source: 'owner',
-    derivedDescription: `${attemptedId} v1; selection ${failure}`,
+    derivedDescription:
+      attemptedId === 'synthetic-ai-browse'
+        ? `${description}; command ${sha256Hex(JSON.stringify(command))}`
+        : description,
     workflowId: attemptedId,
     workflowVersion: '1',
     idempotencyKey: command.idempotencyKey,
@@ -461,64 +454,66 @@ async function recordSelectionRefusal(
   if (!created.created) {
     return present(db, command.organizationId, created.record.id, false, null);
   }
-  const startedAt = new Date();
-  const execution = await createCoreExecution(db, {
-    requestId: created.record.id,
-    organizationId: command.organizationId,
-    method: 'browser-deterministic',
-    engine: 'none',
-    status: 'running',
-    attempt: 1,
-    isRetry: false,
-    startedAt,
-  });
-  const finished = await finishCoreExecution(db, {
-    organizationId: command.organizationId,
-    executionId: execution.id,
-    status: 'failed',
-    completedAt: startedAt,
-    durationMs: 0,
-    outcomeKind: failure,
-    verificationReference: null,
-    errorClass: failure,
-    stepCount: 0,
-    attempt: 1,
-    isRetry: false,
-  });
-  const usage = buildUsageRows({
-    requestId: created.record.id,
-    capabilityId: attemptedId,
-    capabilityVersion: '1',
-    organizationId: command.organizationId,
-    actorId: command.actorId,
-    durationMs: 0,
-    steps: 0,
-  });
-  await createCoreUsageRecords(
-    db,
-    usage.map((row) => ({
+  await db.$transaction(async (tx) => {
+    const startedAt = new Date();
+    const execution = await createCoreExecution(tx, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-deterministic',
+      engine: 'none',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+    });
+    const finished = await finishCoreExecution(tx, {
+      organizationId: command.organizationId,
+      executionId: execution.id,
+      status: 'failed',
+      completedAt: startedAt,
+      durationMs: 0,
+      outcomeKind: failure,
+      verificationReference: null,
+      errorClass: failure,
+      stepCount: 0,
+      attempt: 1,
+      isRetry: false,
+    });
+    const usage = buildUsageRows({
+      requestId: created.record.id,
+      capabilityId: attemptedId,
+      capabilityVersion: '1',
+      organizationId: command.organizationId,
+      actorId: command.actorId,
+      durationMs: 0,
+      steps: 0,
+    });
+    await createCoreUsageRecords(
+      tx,
+      usage.map((row) => ({
+        executionId: finished.id,
+        organizationId: row.organizationId,
+        kind: row.kind,
+        quantity: row.quantity,
+        unit: row.unit,
+        costAmount: row.costAmount,
+        currency: row.currency,
+        pricingVersion: row.pricingVersion,
+        measurementClass: row.measurementClass,
+      })),
+    );
+    await markCoreRequestStatus(tx, command.organizationId, created.record.id, 'failed');
+    await createCoreAuditEvent(tx, {
+      organizationId: command.organizationId,
+      actorKind: 'system',
+      ownerId: command.actorId,
+      action: 'execution_finished',
+      outcome: 'failed',
+      requestId: created.record.id,
       executionId: finished.id,
-      organizationId: row.organizationId,
-      kind: row.kind,
-      quantity: row.quantity,
-      unit: row.unit,
-      costAmount: row.costAmount,
-      currency: row.currency,
-      pricingVersion: row.pricingVersion,
-      measurementClass: row.measurementClass,
-    })),
-  );
-  await markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed');
-  await createCoreAuditEvent(db, {
-    organizationId: command.organizationId,
-    actorKind: 'system',
-    ownerId: command.actorId,
-    action: 'execution_finished',
-    outcome: 'failed',
-    requestId: created.record.id,
-    executionId: finished.id,
-    correlationId,
-    note: `Coordinator refused before delegation: ${failure}. No browser was launched.`,
+      correlationId,
+      note: `Coordinator refused before delegation: ${failure}. No browser was launched.`,
+    });
   });
   return present(db, command.organizationId, created.record.id, true, {
     verificationReference: null,
@@ -576,24 +571,15 @@ export async function performTurn(
     (command.objective !== undefined && command.capabilityId === undefined) ||
     (command.capabilityId !== undefined && command.capabilityId !== capabilityIdFor(command.kind))
   ) {
-    return runObjectiveTurn(
-      // Ask turns returned above; this path sees run, report and cancel only.
-      { ...command, kind: command.kind as Exclude<TurnKind, 'ask'> },
-      {
-        db,
-        planner: options?.planner,
-        sessionFor: options?.sessionFor,
-        prices: options?.prices,
-        modelProvider: options?.modelProvider,
-        modelId: options?.modelId,
-        approvalTtlMs: options?.approvalTtlMs,
-        now: options?.now,
-        registry: options?.registry,
-        liveEndpoint: options?.liveEndpoint,
-      },
-      (requestId, created, result) =>
-        present(db, command.organizationId, requestId, created, result),
+    // Older clients may still submit Run objective. Record a deterministic refusal;
+    // never translate an explicit synthetic command into a live conversational action.
+    return recordSelectionRefusal(
+      db,
+      runtime,
+      command,
+      'synthetic_objective_retired',
       correlationId,
+      'synthetic-ai-browse',
     );
   }
   const selected = selectCapability(
@@ -1128,22 +1114,12 @@ export async function confirmTurn(
   options?: TurnPorts,
 ): Promise<TurnPresentation | { conflict: true }> {
   const db = options?.db ?? (await getDb());
-  const result = await confirmAndContinue({
+  const result = await confirmRecordedApproval({
     db,
     organizationId: actor.organizationId,
     actorId: actor.actorId,
     approvalId: body.approvalId,
     actionHash: body.actionHash,
-    ports: {
-      db,
-      planner: options?.planner,
-      sessionFor: options?.sessionFor,
-      prices: options?.prices,
-      modelProvider: options?.modelProvider,
-      modelId: options?.modelId,
-      registry: options?.registry,
-      now: options?.now,
-    },
     now: options?.now,
   });
   if (result.outcome === 'conflict') return { conflict: true };

@@ -23,32 +23,6 @@ object CoreTurnBodies {
         append("}")
     }
 
-    fun runObjective(
-        idempotencyKey: String,
-        targetUrl: String,
-        capabilityId: String?,
-        objective: String?,
-        parentRequestId: String? = null
-    ): String = buildString {
-        append("{\"idempotencyKey\":")
-        append(json(idempotencyKey))
-        append(",\"kind\":\"run\",\"targetUrl\":")
-        append(json(targetUrl))
-        if (capabilityId != null) {
-            append(",\"capabilityId\":")
-            append(json(capabilityId))
-        }
-        if (objective != null) {
-            append(",\"objective\":")
-            append(json(objective))
-        }
-        if (parentRequestId != null) {
-            append(",\"parentRequestId\":")
-            append(json(parentRequestId))
-        }
-        append("}")
-    }
-
     /** Longest owner message the ask contract accepts. */
     const val ASK_MESSAGE_MAX = 16_000
 

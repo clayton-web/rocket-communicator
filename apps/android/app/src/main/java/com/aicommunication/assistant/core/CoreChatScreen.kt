@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +37,6 @@ fun CoreChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     var fixtureUrl by remember { mutableStateOf("http://127.0.0.1:9/synthetic") }
-    var objective by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var requestId by remember { mutableStateOf("") }
     var approvalId by remember { mutableStateOf("") }
@@ -47,12 +45,6 @@ fun CoreChatScreen(
     var history by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
-    var attemptKey by remember { mutableStateOf<String?>(null) }
-    var attemptObjective by remember { mutableStateOf<String?>(null) }
-    var followId by remember { mutableStateOf<String?>(null) }
-    var followToken by remember { mutableStateOf(0) }
-    var following by remember { mutableStateOf(false) }
-    var followTimedOut by remember { mutableStateOf(false) }
     fun apply(result: OwnerApiResult<CoreTurnPayload>) {
         val payload = (result as? OwnerApiResult.Success)?.value
         approvalId = payload?.pendingApproval?.approvalId.orEmpty()
@@ -62,38 +54,6 @@ fun CoreChatScreen(
         val presented = payload?.let { presentCoreVisibility(it) }
         waiting = presented?.showApprovalActions == true
         status = renderCoreResult(result)
-    }
-
-    // PR72 F1: a new action replaces the active follow, so a stale follow cannot overwrite it.
-    fun supersedeFollow() {
-        followId = null
-        followToken += 1
-    }
-
-    // Follows the request after Run objective. Leaving the screen cancels this.
-    LaunchedEffect(followToken) {
-        val id = followId ?: return@LaunchedEffect
-        following = true
-        followTimedOut = false
-        try {
-            val end = CoreTurnPolling.follow(
-                read = { repository.readState(id) },
-                onUpdate = { update ->
-                    if (!followUpdateApplies(id, followId)) return@follow
-                    if (update is OwnerApiResult.Success) {
-                        apply(update)
-                    } else {
-                        status = renderCoreResult(update)
-                    }
-                }
-            )
-            followTimedOut = end == CoreTurnPolling.End.TimedOut
-            // Settled, not replaced (that cancels before here): same text is a new question.
-            attemptKey = null
-            attemptObjective = null
-        } finally {
-            following = false
-        }
     }
 
     Column(
@@ -108,59 +68,8 @@ fun CoreChatScreen(
             modifier = Modifier.fillMaxWidth().testTag("core_fixture_url"),
             label = { Text(stringResource(R.string.core_chat_url_label)) }
         )
-        OutlinedTextField(
-            value = objective,
-            onValueChange = {
-                objective = it
-                val held = heldObjectiveAttempt(attemptKey, attemptObjective, it)
-                attemptKey = held.first
-                attemptObjective = held.second
-            },
-            modifier = Modifier.fillMaxWidth().testTag("core_objective"),
-            label = { Text(stringResource(R.string.core_objective_label)) }
-        )
         AicaaFilledButton(
             onClick = {
-                val text = objective
-                val key = step6ObjectiveAttemptKey(
-                    attemptKey,
-                    attemptObjective,
-                    text,
-                    "android-objective-${System.nanoTime()}"
-                )
-                attemptKey = key
-                attemptObjective = text
-                supersedeFollow()
-                busy = true
-                scope.launch {
-                    val sent = repository.sendObjective(
-                        key,
-                        fixtureUrl,
-                        "step6.readonly",
-                        text.ifBlank { null },
-                        requestId.ifBlank { null }
-                    )
-                    apply(sent)
-                    val started = (sent as? OwnerApiResult.Success)?.value
-                    if (started?.requestId != null && !CoreTurnPolling.shouldStop(started.status)) {
-                        // The key stays held while following, so a repeat tap maps to this request.
-                        followId = started.requestId
-                        followToken += 1
-                    } else if (started != null) {
-                        attemptKey = null
-                        attemptObjective = null
-                    }
-                    busy = false
-                }
-            },
-            enabled = objectiveSubmitEnabled(busy, following, objective),
-            modifier = Modifier.fillMaxWidth().testTag("core_objective_button")
-        ) {
-            Text(stringResource(R.string.core_objective_send))
-        }
-        AicaaFilledButton(
-            onClick = {
-                supersedeFollow()
                 busy = true
                 scope.launch {
                     val sent = repository.sendRun(
@@ -179,7 +88,6 @@ fun CoreChatScreen(
         if (requestId.isNotEmpty()) {
             AicaaTextButton(
                 onClick = {
-                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.sendCancel("android-cancel-$requestId", requestId))
@@ -194,7 +102,6 @@ fun CoreChatScreen(
         }
         AicaaTextButton(
             onClick = {
-                supersedeFollow()
                 busy = true
                 scope.launch {
                     status = renderCoreResult(
@@ -214,7 +121,6 @@ fun CoreChatScreen(
         }
         AicaaTextButton(
             onClick = {
-                supersedeFollow()
                 busy = true
                 scope.launch {
                     val state = repository.readState(requestId)
@@ -236,7 +142,6 @@ fun CoreChatScreen(
                 confirmEnabled = !busy && signer != null,
                 onConfirm = {
                     val payloadSigner = signer ?: return@OwnerApprovalScreen
-                    supersedeFollow()
                     busy = true
                     val payload = S2OwnerMessage.canonical(
                         bound.actionId,
@@ -268,7 +173,6 @@ fun CoreChatScreen(
                     )
                 },
                 onReject = {
-                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.reject(approvalId, actionHash))
@@ -290,7 +194,6 @@ fun CoreChatScreen(
             )
             AicaaTextButton(
                 onClick = {
-                    supersedeFollow()
                     busy = true
                     scope.launch {
                         apply(repository.reject(approvalId, actionHash))
@@ -303,19 +206,6 @@ fun CoreChatScreen(
                 Text(stringResource(R.string.core_reject))
             }
         }
-        if (following) {
-            Text(
-                text = stringResource(R.string.core_following),
-                modifier = Modifier.testTag("core_following"),
-                color = AicaaColors.muted
-            )
-        } else if (followTimedOut) {
-            Text(
-                text = stringResource(R.string.core_follow_timed_out),
-                modifier = Modifier.testTag("core_follow_timed_out"),
-                color = AicaaColors.muted
-            )
-        }
         Text(text = status, modifier = Modifier.testTag("core_status"), color = AicaaColors.ink)
         Text(text = history, modifier = Modifier.testTag("core_history"), color = AicaaColors.ink)
         AicaaTextButton(onClick = onBack, modifier = Modifier.testTag("core_back_button")) {
@@ -323,42 +213,6 @@ fun CoreChatScreen(
         }
     }
 }
-
-/**
- * A new tap gets a new idempotency key. A retry of that same tap, with the same
- * text, reuses the key. A different question does not.
- */
-internal fun step6ObjectiveAttemptKey(
-    heldKey: String?,
-    heldObjective: String?,
-    objective: String,
-    freshKey: String
-): String {
-    if (heldKey != null && heldObjective == objective) return heldKey
-    return freshKey
-}
-
-/**
- * TEMPORARY UX CORRECTION (Director ruling Dec 13, 2026, pt246u), not an architectural limit:
- * Run objective is disabled while a question is being sent or followed, so repeated taps cannot
- * create duplicate requests. The server accepts concurrent requests and keeps idempotency per
- * key. To re-enable concurrent interaction later, drop the [following] term here; nothing else
- * depends on it.
- */
-internal fun objectiveSubmitEnabled(busy: Boolean, following: Boolean, objective: String): Boolean =
-    !busy && !following && objective.isNotBlank()
-
-/** Editing the text releases the held key; the same text keeps it (PR72 F2, defect 3). */
-internal fun heldObjectiveAttempt(
-    heldKey: String?,
-    heldObjective: String?,
-    objective: String
-): Pair<String?, String?> =
-    if (heldKey != null && heldObjective == objective) heldKey to heldObjective else null to null
-
-/** A follow only applies updates while it is still the active follow (PR72 F1). */
-internal fun followUpdateApplies(followedId: String, activeFollowId: String?): Boolean =
-    followedId == activeFollowId
 
 internal fun renderCoreResult(result: OwnerApiResult<CoreTurnPayload>): String = when (result) {
     is OwnerApiResult.Success -> {
