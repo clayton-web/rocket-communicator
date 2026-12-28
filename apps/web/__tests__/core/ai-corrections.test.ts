@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dbRuntime from '@aicaa/db/runtime';
 import * as dbIndex from '@aicaa/db';
@@ -10,12 +9,12 @@ import { setCoreIndexForTests } from '@/lib/core/core-db';
 import {
   confirmTurn,
   CoreRequestFinishedError,
+  rejectTurn,
   performTurn,
   type TurnPresentation,
 } from '@/lib/core/turn-service';
-import { FixtureWorld, type FixturePage } from '@/lib/core/fixture-session';
 import { buildCoreReport } from '@/lib/core/rules';
-import { SYNTHETIC_AI_BROWSE_CAPABILITY } from '@/lib/core/rules';
+import { POST as turnRoute } from '@/app/api/v1/core/turns/route';
 import { GET as stateRoute } from '@/app/api/v1/core/state/route';
 
 vi.mock('@/lib/auth/require-owner', () => ({
@@ -28,41 +27,8 @@ vi.mock('@/lib/auth/require-owner', () => ({
 }));
 
 const owner = { organizationId: 'org_ai', actorId: 'owner-1' };
-const prices = { 'mock-planner': { inputUsdPerToken: 1e-8, outputUsdPerToken: 1e-8 } };
-const origin = 'http://127.0.0.1';
 
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
-}
-
-function formPages(token: string): FixturePage[] {
-  return [
-    {
-      path: '/form',
-      untrustedText: 'form',
-      verificationText: null,
-      elements: [
-        {
-          selector: '#submit',
-          role: 'button',
-          accessibleName: 'Submit',
-          identity: 'submit-1',
-          formAction: '/done',
-          formMethod: 'post',
-          consequential: false,
-        },
-      ],
-    },
-    {
-      path: '/done',
-      untrustedText: 'done',
-      verificationText: token,
-      elements: [],
-    },
-  ];
-}
-
-describe('WP-AGENT-1 corrected lifecycle', () => {
+describe('Retired objective and recorded approval lifecycle', () => {
   let db: TestDatabase;
 
   beforeEach(async () => {
@@ -81,29 +47,6 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     await db.close();
   });
 
-  function run(key: string, world: FixtureWorld, script: unknown[]) {
-    let index = 0;
-    return performTurn(
-      {
-        ...owner,
-        idempotencyKey: key,
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'synthetic-ai-browse',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => world.open(),
-        planner: async () => {
-          const action = script[index++];
-          if (!action) throw new Error('planner exhausted');
-          return action;
-        },
-      },
-    );
-  }
-
   async function rows(requestId: string) {
     const request = await db.prisma.coreRequest.findFirst({ where: { id: requestId } });
     const execution = await db.prisma.coreExecution.findFirst({ where: { requestId } });
@@ -112,117 +55,155 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     return { request, execution, approval, audits };
   }
 
-  it('refuses an unknown capability before any planner call and does not call it unresolved', async () => {
-    const calls = { n: 0 };
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('nope') });
-    const result = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'refuse-1',
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'not-a-real-capability',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => world.open(),
-        planner: async () => {
-          calls.n += 1;
-          return { type: 'finish', claim: 'x' };
-        },
-      },
-    );
-    expect(calls.n).toBe(0);
-    expect(result.status).toBe('failed');
-    expect(result.visibility.unresolved).toBe(false);
-    expect(result.visibility.externalAction).toBe('none_recorded');
-    const stored = await rows(result.requestId);
-    expect(stored.execution?.status).toBe('failed');
-    expect(stored.request?.status).toBe('failed');
-    const state = await stateRoute(
-      new Request(`http://127.0.0.1/api/v1/core/state?requestId=${result.requestId}`),
-    );
-    const body = (await state.json()) as TurnPresentation;
-    expect(body.visibility.unresolved).toBe(false);
-    expect(Object.keys(body.visibility).sort()).toEqual([
-      'detail',
-      'externalAction',
-      'unresolved',
-      'waitingForApproval',
-    ]);
-  });
-
-  it('stops an off-origin objective before the planner runs', async () => {
-    const calls = { n: 0 };
-    const result = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'policy-1',
-        kind: 'run',
-        targetUrl: 'https://evil.example/phish',
-        capabilityId: 'synthetic-ai-browse',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => {
-          throw new Error('browser');
-        },
-        planner: async () => {
-          calls.n += 1;
-          return { type: 'finish', claim: 'x' };
-        },
-      },
-    );
-    expect(calls.n).toBe(0);
-    expect(result.outcomeKind).toBe('origin_denied');
-    const stored = await rows(result.requestId);
-    expect(stored.request?.status).toBe('failed');
-    expect(stored.execution?.status).toBe('failed');
-  });
-
-  it('keeps request and execution uncertain together when the planner throws', async () => {
-    const world = new FixtureWorld({
-      origin,
-      startPath: '/read',
-      pages: [
-        {
-          path: '/read',
-          untrustedText: 'value',
-          verificationText: 'alpha',
-          elements: [],
-        },
-      ],
+  async function pending(key: string, conversation = false) {
+    const now = new Date();
+    const { record } = await dbIndex.createCoreRequest(db.prisma, {
+      ...owner,
+      source: 'owner',
+      derivedDescription: 'Historical request',
+      workflowId: conversation ? 'step6.readonly' : 'synthetic-ai-browse',
+      workflowVersion: '1',
+      idempotencyKey: key,
     });
-    const result = await performTurn(
-      {
+    const execution = await dbIndex.createCoreExecution(db.prisma, {
+      requestId: record.id,
+      organizationId: owner.organizationId,
+      method: 'browser-ai',
+      engine: 'none',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt: now,
+    });
+    await db.prisma.coreRequest.update({
+      where: { id: record.id },
+      data: { status: 'awaiting_approval' },
+    });
+    await db.prisma.coreExecution.update({
+      where: { id: execution.id },
+      data: { status: 'awaiting_approval' },
+    });
+    const approval = await db.prisma.coreApproval.create({
+      data: {
+        id: 'ap_' + key,
         ...owner,
-        idempotencyKey: 'throw-1',
+        requestId: record.id,
+        executionId: execution.id,
+        stepIndex: 0,
+        actionHash: 'a'.repeat(64),
+        permissionsHash: 'b'.repeat(64),
+        actionType: conversation ? 'conversation' : 'click',
+        targetOrigin: 'https://example.invalid',
+        targetPath: '/post',
+        payloadHash: 'c'.repeat(64),
+        summary: 'Historical approval.',
+        decision: 'pending',
+        expiresAt: new Date(now.getTime() + 600_000),
+      },
+    });
+    return {
+      requestId: record.id,
+      pendingApproval: { approvalId: approval.id, actionHash: approval.actionHash },
+    };
+  }
+
+  it.each(['synthetic-ai-browse', 'step6.readonly', 'unknown', undefined])(
+    'refuses retired objective requests (%s) before any execution',
+    async (capabilityId) => {
+      const body = {
+        idempotencyKey: 'retired-objective',
         kind: 'run',
-        targetUrl: `${origin}/read`,
-        capabilityId: 'synthetic-ai-browse',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => world.open(),
-        planner: async () => {
-          throw new Error('injected');
-        },
-      },
-    );
-    const stored = await rows(result.requestId);
-    expect(stored.request?.status).toBe(stored.execution?.status);
-    expect(stored.request?.status).toBe('outcome_uncertain');
-    expect(result.visibility.unresolved).toBe(false);
-    expect(result.visibility.externalAction).toBe('unknown');
+        targetUrl: 'https://example.invalid',
+        capabilityId,
+        objective: 'Read a page',
+      };
+      const submit = (objective = body.objective) =>
+        turnRoute(
+          new Request('http://127.0.0.1/api/v1/core/turns', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...body, objective }),
+          }),
+        );
+      const response = await submit();
+      expect(response.status).toBe(201);
+      const result = (await response.json()) as TurnPresentation;
+      expect(result.status).toBe('failed');
+      expect(result.outcomeKind).toBe('synthetic_objective_retired');
+      expect(result.visibility.unresolved).toBe(false);
+      expect(result.visibility.externalAction).toBe('none_recorded');
+      const stored = await rows(result.requestId);
+      expect(stored.execution?.status).toBe('failed');
+      expect(stored.execution?.engine).toBe('none');
+      expect(stored.execution?.stepCount).toBe(0);
+      expect(stored.approval).toBeNull();
+      expect(stored.request?.status).toBe('failed');
+      const retry = await submit();
+      expect(retry.status).toBe(200);
+      expect(((await retry.json()) as TurnPresentation).requestId).toBe(result.requestId);
+      expect(await db.prisma.coreExecution.count({ where: { requestId: result.requestId } })).toBe(
+        1,
+      );
+      expect((await submit('A different objective')).status).toBe(409);
+    },
+  );
+
+  it.each([false, true])(
+    'records historical approval without acting (conversation=%s)',
+    async (conversation) => {
+      const paused = await pending('approve-once', conversation);
+      const approved = await confirmTurn(owner, paused.pendingApproval, { db: db.prisma });
+      expect(approved).toMatchObject({
+        status: conversation ? 'completed' : 'outcome_uncertain',
+        outcomeKind: conversation ? 'approval_confirmed' : 'outcome_uncertain',
+      });
+      const stored = await rows(paused.requestId);
+      expect(stored.request?.status).toBe(stored.execution?.status);
+      expect(stored.approval?.decision).toBe('approved');
+      expect(stored.approval?.consumedAt).not.toBeNull();
+      expect(stored.audits.filter((a) => a.action === 'step6_answer')).toHaveLength(
+        conversation ? 1 : 0,
+      );
+      if (!conversation) expect(stored.execution?.errorClass).toBe('session_missing');
+      expect(await confirmTurn(owner, paused.pendingApproval, { db: db.prisma })).toEqual({
+        conflict: true,
+      });
+      await expect(
+        performTurn(
+          {
+            ...owner,
+            idempotencyKey: 'too-late-cancel',
+            kind: 'cancel',
+            parentRequestId: paused.requestId,
+          },
+          { db: db.prisma },
+        ),
+      ).rejects.toBeInstanceOf(CoreRequestFinishedError);
+    },
+  );
+
+  it('refuses another owner, mismatched action hash, and rejected approval', async () => {
+    const paused = await pending('bound-owner');
+    const ports = { db: db.prisma };
+    expect(
+      await confirmTurn({ ...owner, actorId: 'another' }, paused.pendingApproval, ports),
+    ).toEqual({
+      conflict: true,
+    });
+    expect(
+      await confirmTurn(owner, { ...paused.pendingApproval, actionHash: 'd'.repeat(64) }, ports),
+    ).toEqual({
+      conflict: true,
+    });
+    expect(await rejectTurn(owner, paused.pendingApproval, ports)).toMatchObject({
+      status: 'cancelled',
+    });
+    expect(await confirmTurn(owner, paused.pendingApproval, ports)).toEqual({ conflict: true });
   });
 
   it('closes the approval, execution and request together when cancelled while waiting', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('cancel-wait', world, [{ type: 'click', selector: '#submit' }]);
-    expect(paused.status).toBe('awaiting_approval');
+    const paused = await pending('cancel-wait');
+    expect((await rows(paused.requestId)).request?.status).toBe('awaiting_approval');
     const cancelled = await performTurn(
       {
         ...owner,
@@ -230,19 +211,20 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
         kind: 'cancel',
         parentRequestId: paused.requestId,
       },
-      { db: db.prisma, prices },
+      { db: db.prisma },
     );
     expect(cancelled.status).toBe('completed');
     const stored = await rows(paused.requestId);
     expect(stored.request?.status).toBe('cancelled');
     expect(stored.execution?.status).toBe('cancelled');
     expect(stored.approval?.decision).not.toBe('pending');
-    expect(world.submitCount).toBe(0);
+    expect(await confirmTurn(owner, paused.pendingApproval, { db: db.prisma })).toEqual({
+      conflict: true,
+    });
   });
 
   it('does not click when confirm arrives after the approval expired', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('expired', world, [{ type: 'click', selector: '#submit' }]);
+    const paused = await pending('expired');
     await db.prisma.coreApproval.updateMany({
       where: { requestId: paused.requestId },
       data: { expiresAt: new Date(Date.now() - 60_000) },
@@ -253,55 +235,10 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
         approvalId: paused.pendingApproval?.approvalId ?? '',
         actionHash: paused.pendingApproval?.actionHash ?? '',
       },
-      { db: db.prisma, sessionFor: () => world.open() },
+      { db: db.prisma },
     );
     expect(confirmed).toEqual({ conflict: true });
-    expect(world.submitCount).toBe(0);
-  });
-
-  it('fails closed for a non-click approved action and does not execute it', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('nonclick', world, [{ type: 'click', selector: '#submit' }]);
-    await db.prisma.coreApproval.updateMany({
-      where: { requestId: paused.requestId },
-      data: { actionType: 'type' },
-    });
-    const confirmed = await confirmTurn(
-      owner,
-      {
-        approvalId: paused.pendingApproval?.approvalId ?? '',
-        actionHash: paused.pendingApproval?.actionHash ?? '',
-      },
-      { db: db.prisma, sessionFor: () => world.open() },
-    );
-    expect('conflict' in confirmed).toBe(false);
-    if ('conflict' in confirmed) return;
-    expect(confirmed.outcomeKind).toBe('outcome_uncertain');
-    expect(world.submitCount).toBe(0);
-    const stored = await rows(paused.requestId);
-    expect(stored.execution?.errorClass).toBe('unsupported_consequential_action');
-    expect(stored.audits.some((row) => row.action === 'approval_consumed')).toBe(true);
-  });
-
-  it('reports unknown external action when the fixture outcome does not match', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('expected') });
-    const original = world.trustedOutcome.bind(world);
-    world.trustedOutcome = () => 'other-token';
-    void original;
-    const paused = await run('mismatch', world, [{ type: 'click', selector: '#submit' }]);
-    const confirmed = await confirmTurn(
-      owner,
-      {
-        approvalId: paused.pendingApproval?.approvalId ?? '',
-        actionHash: paused.pendingApproval?.actionHash ?? '',
-      },
-      { db: db.prisma, sessionFor: () => world.open() },
-    );
-    expect('conflict' in confirmed).toBe(false);
-    if ('conflict' in confirmed) return;
-    expect(confirmed.outcomeKind).toBe('outcome_uncertain');
-    expect(confirmed.visibility.externalAction).toBe('unknown');
-    expect(confirmed.status).not.toBe('failed');
+    expect((await rows(paused.requestId)).approval?.consumedAt).toBeNull();
   });
 
   it('reports commitments separately from calculated cost', () => {
@@ -350,8 +287,7 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
   });
 
   it('does not cancel an execution when the request was already consumed', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('race-close', world, [{ type: 'click', selector: '#submit' }]);
+    const paused = await pending('race-close');
     await db.prisma.coreRequest.update({
       where: { id: paused.requestId },
       data: { status: 'running' },
@@ -377,296 +313,8 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(stored.execution?.status).toBe('cancelled');
   });
 
-  async function expectTogether(result: TurnPresentation) {
-    const stored = await rows(result.requestId);
-    expect(stored.execution).not.toBeNull();
-    expect(stored.request?.status).toBe(stored.execution?.status);
-    expect(stored.request?.status).not.toBe('completed');
-    expect(['pending', 'running', 'awaiting_approval']).not.toContain(stored.execution?.status);
-    expect(result.status).not.toBe('completed');
-    return stored;
-  }
-
-  it('keeps request and execution together when an awaited step throws', async () => {
-    const calls = { planner: 0, session: 0 };
-    const observe = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const observeResult = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'inject-observe',
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'synthetic-ai-browse',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => {
-          calls.session += 1;
-          const session = observe.open();
-          return {
-            origin: session.origin,
-            trustedOutcome: () => session.trustedOutcome!(),
-            observe: () => Promise.reject(new Error('injected observe')),
-            act: (action) => session.act(action),
-            close: () => session.close(),
-          };
-        },
-        planner: async () => {
-          calls.planner += 1;
-          return { type: 'finish', claim: 'x' };
-        },
-      },
-    );
-    await expectTogether(observeResult);
-    expect(calls.planner).toBe(0);
-
-    await expect(
-      performTurn(
-        {
-          ...owner,
-          idempotencyKey: 'inject-session',
-          kind: 'run',
-          targetUrl: `${origin}/form`,
-          capabilityId: 'synthetic-ai-browse',
-        },
-        {
-          db: db.prisma,
-          prices,
-          sessionFor: () => {
-            throw new Error('injected session');
-          },
-          planner: async () => ({ type: 'finish', claim: 'x' }),
-        },
-      ),
-    ).rejects.toThrow('injected session');
-    const sessionRequest = await db.prisma.coreRequest.findFirst({
-      where: { idempotencyKey: 'inject-session' },
-    });
-    expect(sessionRequest?.status).toBe('outcome_uncertain');
-    const sessionExecution = await db.prisma.coreExecution.findFirst({
-      where: { requestId: sessionRequest?.id },
-    });
-    expect(sessionExecution?.status).toBe('outcome_uncertain');
-
-    const read = new FixtureWorld({
-      origin,
-      startPath: '/form',
-      pages: [
-        {
-          path: '/form',
-          untrustedText: 'form',
-          verificationText: null,
-          elements: [
-            {
-              selector: '#read',
-              role: 'link',
-              accessibleName: 'Read',
-              identity: 'read-1',
-              formAction: null,
-              formMethod: null,
-              consequential: true,
-            },
-          ],
-        },
-      ],
-    });
-    const wrapped = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'inject-act-2',
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'synthetic-ai-browse',
-      },
-      {
-        db: db.prisma,
-        prices,
-        sessionFor: () => {
-          const session = read.open();
-          return {
-            origin: session.origin,
-            trustedOutcome: () => session.trustedOutcome!(),
-            observe: () => session.observe(),
-            act: () => Promise.reject(new Error('injected act')),
-            close: () => session.close(),
-          };
-        },
-        planner: async () => ({ type: 'click', selector: '#read' }),
-      },
-    );
-    await expectTogether(wrapped);
-    expect(read.submitCount).toBe(0);
-
-    let openedSessions = 0;
-    const verify = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    await expect(
-      performTurn(
-        {
-          ...owner,
-          idempotencyKey: 'inject-verify',
-          kind: 'run',
-          targetUrl: `${origin}/form`,
-          capabilityId: 'synthetic-ai-browse',
-        },
-        {
-          db: db.prisma,
-          prices,
-          sessionFor: () => {
-            openedSessions += 1;
-            if (openedSessions > 1) throw new Error('injected verification');
-            return verify.open();
-          },
-          planner: async () => ({ type: 'finish', claim: sha256('tok') }),
-        },
-      ),
-    ).rejects.toThrow('injected verification');
-    const verifyRequest = await db.prisma.coreRequest.findFirst({
-      where: { idempotencyKey: 'inject-verify' },
-    });
-    expect(verifyRequest?.status).toBe('outcome_uncertain');
-    const verifyExecution = await db.prisma.coreExecution.findFirst({
-      where: { requestId: verifyRequest?.id },
-    });
-    expect(verifyExecution?.status).toBe('outcome_uncertain');
-  });
-
-  it('refuses an instruction-check failure before any planner or browser call', async () => {
-    const calls = { planner: 0, session: 0 };
-    const result = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'instruction-missing',
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'unpinned-ai',
-      },
-      {
-        db: db.prisma,
-        prices,
-        registry: [
-          {
-            ...SYNTHETIC_AI_BROWSE_CAPABILITY,
-            id: 'unpinned-ai',
-            instructions: 'This text is not a catalog instruction.',
-          },
-        ],
-        sessionFor: () => {
-          calls.session += 1;
-          throw new Error('browser');
-        },
-        planner: async () => {
-          calls.planner += 1;
-          return { type: 'finish', claim: 'x' };
-        },
-      },
-    );
-    expect(calls.planner).toBe(0);
-    expect(calls.session).toBe(0);
-    expect(result.outcomeKind).toBe('missing');
-    const stored = await expectTogether(result);
-    expect(stored.request?.status).toBe('failed');
-    expect(stored.execution?.status).toBe('failed');
-  });
-
-  it('fails each pre-delegation site without leaving the rows disagreed', async () => {
-    const budget = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-budget',
-        kind: 'run',
-        objective: 'classify this objective',
-      },
-      {
-        db: db.prisma,
-        planner: async () => {
-          throw new Error('planner should not run');
-        },
-      },
-    );
-    expect(budget.outcomeKind).toBe('budget_breach');
-    await expectTogether(budget);
-
-    const unconfigured = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-unconfigured',
-        kind: 'run',
-        objective: 'classify this objective',
-      },
-      { db: db.prisma, prices },
-    );
-    expect(unconfigured.outcomeKind).toBe('planner_unconfigured');
-    await expectTogether(unconfigured);
-
-    const thrown = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-throw',
-        kind: 'run',
-        objective: 'classify this objective',
-      },
-      {
-        db: db.prisma,
-        prices,
-        planner: async () => {
-          throw new Error('injected classification');
-        },
-      },
-    );
-    expect(thrown.outcomeKind).toBe('outcome_uncertain');
-    await expectTogether(thrown);
-
-    const clarification = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-clarify',
-        kind: 'run',
-        objective: 'classify this objective',
-      },
-      {
-        db: db.prisma,
-        prices,
-        planner: async () => ({ capabilityId: 'not-registered' }),
-      },
-    );
-    expect(clarification.outcomeKind).toBe('clarification');
-    await expectTogether(clarification);
-
-    const unsupported = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-deterministic',
-        kind: 'cancel',
-        capabilityId: 'synthetic-page-read',
-        targetUrl: `${origin}/form`,
-      },
-      {
-        db: db.prisma,
-        prices,
-        planner: async () => ({ type: 'finish', claim: 'x' }),
-      },
-    );
-    expect(unsupported.outcomeKind).toBe('unsupported-capability');
-    await expectTogether(unsupported);
-
-    const noPlanner = await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'pre-no-planner',
-        kind: 'run',
-        targetUrl: `${origin}/form`,
-        capabilityId: 'synthetic-ai-browse',
-      },
-      { db: db.prisma, prices },
-    );
-    expect(noPlanner.outcomeKind).toBe('planner_unconfigured');
-    await expectTogether(noPlanner);
-  });
-
   it('reports an expired approval, an open execution, and a missing execution as unresolved', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('state-expired', world, [{ type: 'click', selector: '#submit' }]);
+    const paused = await pending('state-expired');
     await db.prisma.coreApproval.updateMany({
       where: { requestId: paused.requestId },
       data: { expiresAt: new Date(Date.now() - 60_000) },
@@ -714,112 +362,8 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(missingBody.status).not.toBe('completed');
   });
 
-  it('does not click when cancel and confirm are interleaved', async () => {
-    const first = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('interleave-cancel', first, [{ type: 'click', selector: '#submit' }]);
-    await performTurn(
-      {
-        ...owner,
-        idempotencyKey: 'interleave-cancel-turn',
-        kind: 'cancel',
-        parentRequestId: paused.requestId,
-      },
-      { db: db.prisma },
-    );
-    const afterCancel = await confirmTurn(
-      owner,
-      {
-        approvalId: paused.pendingApproval?.approvalId ?? '',
-        actionHash: paused.pendingApproval?.actionHash ?? '',
-      },
-      { db: db.prisma, sessionFor: () => first.open() },
-    );
-    expect(afterCancel).toEqual({ conflict: true });
-    expect(first.submitCount).toBe(0);
-
-    const second = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const live = await run('interleave-confirm', second, [{ type: 'click', selector: '#submit' }]);
-    const confirmed = await confirmTurn(
-      owner,
-      {
-        approvalId: live.pendingApproval?.approvalId ?? '',
-        actionHash: live.pendingApproval?.actionHash ?? '',
-      },
-      { db: db.prisma, sessionFor: () => second.open() },
-    );
-    expect('conflict' in confirmed).toBe(false);
-    // A cancel that arrives after the run completed is refused, not recorded (G4 follow-up 1).
-    await expect(
-      performTurn(
-        {
-          ...owner,
-          idempotencyKey: 'interleave-late-cancel',
-          kind: 'cancel',
-          parentRequestId: live.requestId,
-        },
-        { db: db.prisma },
-      ),
-    ).rejects.toBeInstanceOf(CoreRequestFinishedError);
-    const stored = await rows(live.requestId);
-    expect(stored.request?.status).toBe('completed');
-    expect(
-      await db.prisma.coreRequest.count({ where: { idempotencyKey: 'interleave-late-cancel' } }),
-    ).toBe(0);
-  });
-
-  it('reports unknown external action when verification is missing after the click', async () => {
-    const pages = formPages('ignored');
-    pages[1] = { ...pages[1]!, verificationText: null };
-    const missing = new FixtureWorld({ origin, startPath: '/form', pages });
-    const paused = await run('missing-verify', missing, [{ type: 'click', selector: '#submit' }]);
-    const confirmed = await confirmTurn(
-      owner,
-      {
-        approvalId: paused.pendingApproval?.approvalId ?? '',
-        actionHash: paused.pendingApproval?.actionHash ?? '',
-      },
-      { db: db.prisma, sessionFor: () => missing.open() },
-    );
-    expect('conflict' in confirmed).toBe(false);
-    if ('conflict' in confirmed) return;
-    expect(confirmed.outcomeKind).toBe('outcome_uncertain');
-    expect(confirmed.status).not.toBe('failed');
-    expect(confirmed.visibility.externalAction).toBe('unknown');
-    const stored = await rows(paused.requestId);
-    expect(stored.execution?.errorClass).toBe('verification_uncertain');
-    expect(stored.audits.some((row) => row.action === 'approval_consumed')).toBe(true);
-  });
-
-  it('settles a session failure after consume inside the recovery try', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('consume-gap', world, [{ type: 'click', selector: '#submit' }]);
-    const confirmed = await confirmTurn(
-      owner,
-      {
-        approvalId: paused.pendingApproval?.approvalId ?? '',
-        actionHash: paused.pendingApproval?.actionHash ?? '',
-      },
-      {
-        db: db.prisma,
-        sessionFor: () => {
-          throw new Error('injected after consume');
-        },
-      },
-    );
-    expect('conflict' in confirmed).toBe(false);
-    if ('conflict' in confirmed) return;
-    expect(confirmed.outcomeKind).toBe('outcome_uncertain');
-    const stored = await rows(paused.requestId);
-    expect(stored.request?.status).toBe('outcome_uncertain');
-    expect(stored.execution?.status).toBe('outcome_uncertain');
-    expect(stored.execution?.errorClass).toBe('interrupted_after_approval');
-    expect(world.submitCount).toBe(0);
-    expect(stored.audits.some((row) => row.action === 'approval_consumed')).toBe(true);
-  });
-
   it('leaves the execution open when the cancel write loses the request', async () => {
-    const world = new FixtureWorld({ origin, startPath: '/form', pages: formPages('tok') });
-    const paused = await run('count-zero', world, [{ type: 'click', selector: '#submit' }]);
+    const paused = await pending('count-zero');
     await db.prisma.coreRequest.update({
       where: { id: paused.requestId },
       data: { status: 'completed' },
@@ -836,5 +380,3 @@ describe('WP-AGENT-1 corrected lifecycle', () => {
     expect(stored.approval?.decision).toBe('pending');
   });
 });
-
-void SYNTHETIC_AI_BROWSE_CAPABILITY;

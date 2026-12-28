@@ -194,20 +194,6 @@ export {
 } from './runtime.js';
 
 export {
-  DEFAULT_APPROVAL_TTL_MS,
-  actionHash,
-  approvalSummary,
-  parseStepAuditNote,
-  permissionsHash,
-  reconstructionDecision,
-  sameMaterialEffect,
-  stepAuditNote,
-  type DerivedStep,
-  type MaterialEffect,
-  type Reconstruction,
-} from './approval-continuation.js';
-
-export {
   INSTRUCTION_SOURCE_HOMES,
   INSTRUCTION_SOURCE_PINS,
   capabilityInstructionText,
@@ -218,38 +204,7 @@ export {
   type SourceCheck,
 } from './instruction-source.js';
 
-export {
-  PLANNER_ACTION_TYPES,
-  PROMPT_ASSEMBLY_VERSION,
-  implementationRevision,
-  assemblePlannerPrompt,
-  buildContextManifest,
-  classifyAction,
-  manifestDigest,
-  promptCarriesInstruction,
-  sameFixtureOrigin,
-  selectDeterministicCapability,
-  validateClassification,
-  validatePlannerAction,
-  verifyInstructionSet,
-  type ActionClass,
-  type ContextReferenceManifest,
-  type DeterministicSelection,
-  type PlannerAction,
-  type PlannerActionType,
-  type PlannerElement,
-  type VerifiedInstructionText,
-} from './ai-planner.js';
-
 export { deriveRunVisibility, type ApprovalVisibility, type RunVisibility } from './visibility.js';
-
-export {
-  EVALUATION_ARM,
-  MOCK_EVALUATION_LABEL,
-  buildEvaluationScorecard,
-  type EvaluationExecution,
-  type EvaluationScorecard,
-} from './evaluation.js';
 
 export {
   COORDINATOR_PHASES,

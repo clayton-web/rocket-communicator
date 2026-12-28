@@ -757,8 +757,6 @@ jobs:
       - name: Chromium suites
         run: |
           pnpm --filter @aicaa/web exec vitest run \
-            __tests__/core/ai-chromium-continuation.test.ts \
-            __tests__/core/ai-loop-chromium.test.ts \
             __tests__/core/playwright-adapter.test.ts \
             --reporter=default --reporter=json --outputFile.json=/tmp/chromium.json
           node scripts/ci/assert-vitest-executed.mjs /tmp/chromium.json

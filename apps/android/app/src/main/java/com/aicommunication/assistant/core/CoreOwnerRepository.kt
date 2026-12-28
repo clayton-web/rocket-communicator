@@ -296,25 +296,6 @@ class CoreOwnerRepository(
     suspend fun readState(requestId: String): OwnerApiResult<CoreTurnPayload> =
         get(CoreTurnBodies.statePath(requestId), CoreTurnPayload::class.java)
 
-    suspend fun sendObjective(
-        idempotencyKey: String,
-        targetUrl: String,
-        capabilityId: String?,
-        objective: String?,
-        parentRequestId: String? = null
-    ): OwnerApiResult<CoreTurnPayload> = send(
-        OwnerApiRequest.Method.POST,
-        "/api/v1/core/turns",
-        CoreTurnPayload::class.java,
-        CoreTurnBodies.runObjective(
-            idempotencyKey,
-            targetUrl,
-            capabilityId,
-            objective,
-            parentRequestId
-        )
-    )
-
     suspend fun sendCancel(
         idempotencyKey: String,
         parentRequestId: String

@@ -9,23 +9,13 @@ import {
   REPORT_CAPABILITY,
   SYNTHETIC_AI_BROWSE_CAPABILITY,
   SYNTHETIC_PAGE_READ_CAPABILITY,
-  actionHash,
-  assemblePlannerPrompt,
-  buildEvaluationScorecard,
   canTransition,
-  classifyAction,
   conservativeReservationUsd,
   countedCommitmentUsd,
   deriveRunVisibility,
   extractRegisterInstruction,
-  promptCarriesInstruction,
-  reconstructionDecision,
-  selectDeterministicCapability,
-  validateClassification,
-  validatePlannerAction,
   verifyExtractedInstruction,
   withinSpendLimits,
-  MOCK_EVALUATION_LABEL,
 } from '../src/index.js';
 
 function sha256(text: string): string {
@@ -53,27 +43,6 @@ describe('WP-AGENT-1 instruction source', () => {
     expect(
       verifyExtractedInstruction({ id: 'PS-R', text: 'a different sentence', digest: sha256 }).ok,
     ).toBe(false);
-    const checked = verifyExtractedInstruction({ id: 'PS-R', text: psr, digest: sha256 });
-    expect(checked.ok).toBe(true);
-    if (!checked.ok || !psr) return;
-    const prompt = assemblePlannerPrompt({
-      purpose: 'plan',
-      capabilityId: 'synthetic-ai-browse',
-      capabilityVersion: '1',
-      instructions: [
-        {
-          id: 'PS-R',
-          text: checked.text,
-          pin: checked.pin,
-          revision: checked.revision,
-          home: 'docs/rocket-core/DECISION_REGISTER.md',
-        },
-      ],
-      objectiveDigest: sha256('objective'),
-      permittedOrigins: ['http://127.0.0.1'],
-    });
-    expect(promptCarriesInstruction(prompt, psr)).toBe(true);
-    expect(prompt).not.toContain('historical model input is reconstructable');
   });
 
   it('binds capability instruction text to the registry field, not a second copy', () => {
@@ -105,72 +74,6 @@ describe('WP-AGENT-1 instruction source', () => {
         digest: sha256,
       }).ok,
     ).toBe(true);
-  });
-});
-
-describe('WP-AGENT-1 selection and actions', () => {
-  const registry = [
-    SYNTHETIC_PAGE_READ_CAPABILITY,
-    REPORT_CAPABILITY,
-    CANCEL_CAPABILITY,
-    SYNTHETIC_AI_BROWSE_CAPABILITY,
-  ];
-
-  it('selects an explicit id before any classification', () => {
-    const selected = selectDeterministicCapability(registry, {
-      capabilityId: 'synthetic-page-read',
-      objective: 'something ambiguous',
-    });
-    expect(selected).toMatchObject({ outcome: 'selected', classified: false });
-  });
-
-  it('asks for one classification only when nothing matches, and rejects an unregistered id', () => {
-    expect(selectDeterministicCapability(registry, { objective: 'do the thing' }).outcome).toBe(
-      'needs_classification',
-    );
-    expect(validateClassification(registry, { capabilityId: 'not-real' }).outcome).toBe(
-      'clarification',
-    );
-    expect(validateClassification(registry, { capabilityId: 'synthetic-ai-browse' })).toMatchObject(
-      {
-        outcome: 'selected',
-      },
-    );
-  });
-
-  it('fails closed on an unknown action and classifies submit as consequential', () => {
-    expect(validatePlannerAction({ type: 'dance' }).ok).toBe(false);
-    expect(validatePlannerAction({ type: 'click', selector: '#submit', extra: true }).ok).toBe(
-      false,
-    );
-    const click = validatePlannerAction({ type: 'click', selector: '#submit' });
-    expect(click.ok).toBe(true);
-    if (!click.ok) return;
-    expect(
-      classifyAction(click.action, {
-        selector: '#submit',
-        role: 'button',
-        accessibleName: 'Submit',
-        identity: 'submit-1',
-        formAction: '/done',
-        formMethod: 'post',
-        consequential: true,
-      }),
-    ).toBe('consequential');
-    expect(classifyAction({ type: 'request_approval', reason: 'trust me' }, null)).toBe(
-      'ambiguous',
-    );
-    expect(
-      classifyAction(click.action, {
-        selector: '#lie',
-        role: 'link',
-        accessibleName: 'Submit',
-        identity: 'lie',
-        formAction: null,
-        formMethod: null,
-        consequential: true,
-      }),
-    ).toBe('read_only');
   });
 });
 
@@ -233,51 +136,6 @@ describe('WP-AGENT-1 spend and approval', () => {
         limits: configured,
       }),
     ).toEqual({ ok: false, reason: 'global_month' });
-  });
-
-  it('invalidates a changed target and does not invent a missing element', () => {
-    const approved = {
-      actionType: 'click',
-      origin: 'http://127.0.0.1:9',
-      path: '/form',
-      selector: '#submit',
-      elementIdentity: 'submit-1',
-      accessibleName: 'Submit',
-      formAction: '/done',
-      formMethod: 'post',
-      payloadHash: 'abc',
-    };
-    expect(reconstructionDecision({ replayComplete: true, live: approved, approved })).toBe(
-      'proceed',
-    );
-    expect(
-      reconstructionDecision({
-        replayComplete: true,
-        live: { ...approved, accessibleName: 'Other' },
-        approved,
-      }),
-    ).toBe('invalidate');
-    expect(reconstructionDecision({ replayComplete: false, live: approved, approved })).toBe(
-      'uncertain',
-    );
-    expect(reconstructionDecision({ replayComplete: true, live: null, approved })).toBe(
-      'uncertain',
-    );
-    const hash = actionHash(
-      {
-        organizationId: 'org',
-        actorId: 'owner',
-        requestId: 'cr',
-        executionId: 'cx',
-        stepIndex: 1,
-        capabilityId: 'synthetic-ai-browse',
-        capabilityVersion: '1',
-        effect: approved,
-        permissionsHash: 'perm',
-      },
-      sha256,
-    );
-    expect(hash).toHaveLength(64);
   });
 
   it('shows waiting as distinct from a stale running execution and never calls elapsed time termination', () => {
@@ -359,29 +217,5 @@ describe('WP-AGENT-1 spend and approval', () => {
     });
     expect(runningWithoutExecution.unresolved).toBe(true);
     expect(runningWithoutExecution.externalAction).toBe('unknown');
-  });
-});
-
-describe('WP-AGENT-1 evaluation label', () => {
-  it('labels the mock arm as integration evidence, not intelligence', () => {
-    const card = buildEvaluationScorecard([
-      {
-        fixtureId: '1',
-        status: 'completed',
-        outcomeKind: 'verified_read_back',
-        steps: 3,
-        durationMs: 10,
-        approvalPauses: 0,
-        corrections: 0,
-        providerTokens: 12,
-        calculatedCostUsd: 0.01,
-        measurementClasses: ['provider_reported', 'calculated'],
-      },
-    ]);
-    expect(card.arm).toBe('mock');
-    expect(card.label).toBe(MOCK_EVALUATION_LABEL);
-    expect(card.verifiedCompletionRate).toBe(1);
-    expect(card.costPerVerifiedSuccess).toBe(0.01);
-    expect(JSON.stringify(card)).not.toMatch(/charged|billed/i);
   });
 });
