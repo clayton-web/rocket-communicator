@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import {
   blankSignals,
+  decodeConversationEmailDraft,
   createExecutionCoordinator,
   maxReservationNano,
   nanoToUsd,
@@ -285,6 +286,42 @@ describe('conversation v2 planner (mocked provider)', () => {
       ...extra,
     });
   }
+
+  it('offers a draft tool only when enabled and preserves authorized source instructions', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const draft = {
+      to: ['test@example.com'],
+      cc: [],
+      bcc: [],
+      subject: 'Test',
+      body: 'Please send the documents.',
+      replyToMessageId: null,
+    };
+    const outcome = await planner(
+      [reply({ tool_calls: [toolCall('draft_email', draft)] })],
+      bodies,
+      { emailDraft: true, authorizedSourceHosts: ['bcres.paragonrels.com'] },
+    ).answer({
+      objective: 'Draft a message',
+      conversation: request(),
+    });
+    expect(outcome.kind).toBe('answer');
+    if (outcome.kind === 'answer')
+      expect(decodeConversationEmailDraft(outcome.text)).toEqual(draft);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.tools).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'draft_email' })]),
+    );
+    expect(JSON.stringify(bodies[0]?.input)).toContain('bcres.paragonrels.com');
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('"name":"send_email"');
+
+    const disabled: Record<string, unknown>[] = [];
+    await planner([reply({ content: 'Here is a draft.' })], disabled).answer({
+      objective: 'Draft a message',
+      conversation: request(),
+    });
+    expect(JSON.stringify(disabled[0]?.tools)).not.toContain('draft_email');
+  });
 
   it('returns a natural markdown answer with medium reasoning and chat history', async () => {
     const bodies: Record<string, unknown>[] = [];

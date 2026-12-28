@@ -451,3 +451,15 @@ export const defaultGmailApiClient: GmailApiClient = {
   getAttachment,
   sendRawMessage,
 };
+
+/** Primary send-as identity only; no settings modification or extra OAuth scope. */
+export async function getPrimaryGmailSignature(
+  accessToken: string,
+  email: string,
+): Promise<string> {
+  const response = await gmailFetch<{ signature?: string; sendAsEmail?: string }>(
+    accessToken,
+    '/settings/sendAs/' + encodeURIComponent(email),
+  );
+  return response.signature ?? '';
+}

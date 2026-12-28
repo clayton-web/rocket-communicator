@@ -178,6 +178,7 @@ export async function runHost(
           webSearch: conversation.webSearch !== false,
           browserEnv: workerEnv,
           gmailBridge: readGmailBridge(workerEnv),
+          emailDraft: workerEnv.CORE_EMAIL_DRAFT_CARD === 'true',
         })
       : undefined;
   delete env.OPENAI_API_KEY;

@@ -13,6 +13,7 @@
 | **parentRequestId** | **kotlin.String** |  |  [optional] |
 | **message** | **kotlin.String** | The owner&#39;s message while its queued turn is retained, checked against the stored digest. |  [optional] |
 | **answer** | **kotlin.String** |  |  [optional] |
+| **hasEmailDraft** | **kotlin.Boolean** |  |  [optional] |
 | **outcomeKind** | **kotlin.String** |  |  [optional] |
 | **errorClass** | **kotlin.String** |  |  [optional] |
 | **attachments** | [**kotlin.collections.List&lt;CoreAttachment&gt;**](CoreAttachment.md) | Attachments sent with this turn. Omitted when there are none. |  [optional] |

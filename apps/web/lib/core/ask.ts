@@ -1,5 +1,11 @@
 import type { DbClient } from '@aicaa/db';
-import { conversationTextRetained, GPT_62_SOL_PRICING } from '@aicaa/rocket-core';
+import {
+  conversationTextRetained,
+  GPT_62_SOL_PRICING,
+  decodeConversationEmailDraft,
+  conversationEmailDraftText,
+  conversationEmailDraftHistory,
+} from '@aicaa/rocket-core';
 
 import { sha256Hex } from './digest';
 import { STEP6_CONVERSATION_CAPABILITY, STEP6_OBJECTIVE_CAP } from './step6-queue';
@@ -326,11 +332,27 @@ export async function recentConversationTurns(
     queuedPrompts(db, owner.organizationId, ids),
     latestAnswers(db, owner.organizationId, ids),
   ]);
-  return turns.map((record) => ({
-    requestId: record.id,
-    message: ownerMessageFrom(prompts.get(record.id) ?? null, record.derivedDescription),
-    answer: answers.get(record.id) ?? null,
-  }));
+  const draftIds = ids.filter((id) => decodeConversationEmailDraft(answers.get(id) ?? null));
+  const deliveries = draftIds.length
+    ? await db.emailIntelligenceSend.findMany({
+        where: {
+          organizationId: owner.organizationId,
+          kind: 'conversation',
+          conversationRequestId: { in: draftIds },
+        },
+        select: { conversationRequestId: true, status: true },
+      })
+    : [];
+  const statuses = new Map(deliveries.map((row) => [row.conversationRequestId, row.status]));
+  return turns.map((record) => {
+    const answer = answers.get(record.id) ?? null;
+    const draft = decodeConversationEmailDraft(answer);
+    return {
+      requestId: record.id,
+      message: ownerMessageFrom(prompts.get(record.id) ?? null, record.derivedDescription),
+      answer: draft ? conversationEmailDraftHistory(draft, statuses.get(record.id)) : answer,
+    };
+  });
 }
 
 export interface ConversationItem {
@@ -343,6 +365,7 @@ export interface ConversationItem {
   /** The owner's message while its queued turn is retained; otherwise null. */
   message: string | null;
   answer: string | null;
+  hasEmailDraft?: boolean;
   /** False once the turn is past the 90-day retention period and not on hold. */
   textRetained: boolean;
   outcomeKind: string | null;
@@ -398,6 +421,8 @@ export async function readConversation(
       const kind = turnKindOf(record);
       const execution = latestExecution.get(record.id);
       const textRetained = conversationTextRetained(record, held.has(record.id), now);
+      const answer = textRetained ? (answers.get(record.id) ?? null) : null;
+      const draft = decodeConversationEmailDraft(answer);
       return {
         requestId: record.id,
         parentRequestId: record.parentId,
@@ -409,7 +434,8 @@ export async function readConversation(
           textRetained && (kind === 'ask' || kind === 'objective')
             ? ownerMessageFrom(prompts.get(record.id) ?? null, record.derivedDescription)
             : null,
-        answer: textRetained ? (answers.get(record.id) ?? null) : null,
+        answer: draft ? conversationEmailDraftText(draft) : answer,
+        ...(draft && process.env.CORE_EMAIL_DRAFT_CARD === 'true' ? { hasEmailDraft: true } : {}),
         textRetained,
         outcomeKind: execution?.outcomeKind ?? null,
         errorClass: execution?.errorClass ?? null,

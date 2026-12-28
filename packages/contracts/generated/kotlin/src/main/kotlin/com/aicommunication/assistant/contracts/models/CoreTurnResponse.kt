@@ -42,6 +42,7 @@ import java.io.Serializable
  * @param spend 
  * @param visibility 
  * @param answer Worker answer text, once recorded (step6.readonly and ask turns).
+ * @param hasEmailDraft Owner may open the editable email draft card.
  * @param parentRequestId Ask turns only. The parent after cancelled turns were passed over.
  */
 
@@ -98,6 +99,10 @@ data class CoreTurnResponse (
     /* Worker answer text, once recorded (step6.readonly and ask turns). */
     @Json(name = "answer")
     val answer: kotlin.String? = null,
+
+    /* Owner may open the editable email draft card. */
+    @Json(name = "hasEmailDraft")
+    val hasEmailDraft: kotlin.Boolean? = null,
 
     /* Ask turns only. The parent after cancelled turns were passed over. */
     @Json(name = "parentRequestId")

@@ -322,3 +322,13 @@ export {
   conversationRetentionCutoff,
   conversationTextRetained,
 } from './retention.js';
+
+export {
+  parseConversationEmailDraft,
+  encodeConversationEmailDraft,
+  decodeConversationEmailDraft,
+  conversationEmailDraftText,
+  conversationEmailDraftHistory,
+  conversationEmailEditMetrics,
+  type ConversationEmailDraft,
+} from './email-draft.js';

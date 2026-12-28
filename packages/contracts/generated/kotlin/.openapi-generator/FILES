@@ -24,6 +24,9 @@ docs/CoreConversationItem.md
 docs/CoreConversationList.md
 docs/CoreConversationPage.md
 docs/CoreConversationSummary.md
+docs/CoreEmailDraft.md
+docs/CoreEmailDraftState.md
+docs/CoreEmailDraftStateLearningProposal.md
 docs/CorePendingApproval.md
 docs/CoreRunVisibility.md
 docs/CoreS2ActionCopy.md
@@ -42,6 +45,7 @@ docs/CreateRecipientRequest.md
 docs/CreateTaskRequest.md
 docs/CursorPage.md
 docs/DeadlineSummaryPoint.md
+docs/DecideCoreEmailDraftRequest.md
 docs/DerivedTaskUrgency.md
 docs/DismissTaskRequest.md
 docs/DismissTaskSuggestionRequest.md
@@ -173,6 +177,9 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationI
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationList.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationPage.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreConversationSummary.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreEmailDraft.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreEmailDraftState.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreEmailDraftStateLearningProposal.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CorePendingApproval.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreRunVisibility.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CoreS2ActionCopy.kt
@@ -191,6 +198,7 @@ src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateRecipientRe
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CreateTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/CursorPage.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DeadlineSummaryPoint.kt
+src/main/kotlin/com/aicommunication/assistant/contracts/models/DecideCoreEmailDraftRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DerivedTaskUrgency.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DismissTaskRequest.kt
 src/main/kotlin/com/aicommunication/assistant/contracts/models/DismissTaskSuggestionRequest.kt

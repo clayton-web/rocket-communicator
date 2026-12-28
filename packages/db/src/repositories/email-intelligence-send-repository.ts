@@ -11,10 +11,15 @@ import { persistenceValidation } from '../errors/persistence-errors.js';
 
 type Client = DbClient | DbTransaction;
 
+type SendSource =
+  | { communicationEventId: string; conversationRequestId?: never }
+  | { conversationRequestId: string; communicationEventId?: never };
+
 export interface EmailIntelligenceSendRecord {
   id: string;
   organizationId: string;
-  communicationEventId: string;
+  communicationEventId: string | null;
+  conversationRequestId: string | null;
   communicationAccountId: string;
   kind: EmailIntelligenceSendKind;
   status: EmailIntelligenceSendStatus;
@@ -30,7 +35,8 @@ export interface EmailIntelligenceSendRecord {
 function mapSend(row: {
   id: string;
   organizationId: string;
-  communicationEventId: string;
+  communicationEventId: string | null;
+  conversationRequestId: string | null;
   communicationAccountId: string;
   kind: string;
   status: string;
@@ -49,6 +55,7 @@ function mapSend(row: {
     id: row.id,
     organizationId: row.organizationId,
     communicationEventId: row.communicationEventId,
+    conversationRequestId: row.conversationRequestId,
     communicationAccountId: row.communicationAccountId,
     kind: row.kind,
     status: row.status,
@@ -80,11 +87,7 @@ export async function getEmailIntelligenceSendByIdempotencyKey(
 
 export async function findUnresolvedEmailIntelligenceSend(
   db: Client,
-  input: {
-    organizationId: string;
-    communicationEventId: string;
-    kind: EmailIntelligenceSendKind;
-  },
+  input: SendSource & { organizationId: string; kind: EmailIntelligenceSendKind },
 ): Promise<EmailIntelligenceSendRecord | null> {
   if (!isEmailIntelligenceSendKind(input.kind)) {
     throw persistenceValidation('EmailIntelligenceSend kind is invalid.');
@@ -92,7 +95,8 @@ export async function findUnresolvedEmailIntelligenceSend(
   const row = await db.emailIntelligenceSend.findFirst({
     where: {
       organizationId: input.organizationId,
-      communicationEventId: input.communicationEventId,
+      communicationEventId: input.communicationEventId ?? null,
+      conversationRequestId: input.conversationRequestId ?? null,
       kind: input.kind,
       status: { in: ['pending', 'ambiguous'] },
     },
@@ -113,10 +117,9 @@ export type EmailIntelligenceSendClaim =
  */
 export async function claimEmailIntelligenceSend(
   db: DbClient,
-  input: {
+  input: SendSource & {
     id: string;
     organizationId: string;
-    communicationEventId: string;
     communicationAccountId: string;
     kind: EmailIntelligenceSendKind;
     idempotencyKey: string;
@@ -126,11 +129,13 @@ export async function claimEmailIntelligenceSend(
 ): Promise<EmailIntelligenceSendClaim> {
   return db.$transaction(async (tx) => {
     await tx.$executeRaw(
-      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${`${input.communicationEventId}:${input.kind}`}))`,
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${input.organizationId}), hashtext(${`${input.communicationEventId ?? input.conversationRequestId}:${input.kind}`}))`,
     );
     const unresolved = await findUnresolvedEmailIntelligenceSend(tx, {
       organizationId: input.organizationId,
-      communicationEventId: input.communicationEventId,
+      ...(input.conversationRequestId !== undefined
+        ? { conversationRequestId: input.conversationRequestId }
+        : { communicationEventId: input.communicationEventId! }),
       kind: input.kind,
     });
     if (unresolved) {
@@ -151,10 +156,9 @@ export async function claimEmailIntelligenceSend(
 
 export async function createEmailIntelligenceSend(
   db: Client,
-  input: {
+  input: SendSource & {
     id: string;
     organizationId: string;
-    communicationEventId: string;
     communicationAccountId: string;
     kind: EmailIntelligenceSendKind;
     idempotencyKey: string;
@@ -173,7 +177,8 @@ export async function createEmailIntelligenceSend(
     data: {
       id: input.id,
       organizationId: input.organizationId,
-      communicationEventId: input.communicationEventId,
+      communicationEventId: input.communicationEventId ?? null,
+      conversationRequestId: input.conversationRequestId ?? null,
       communicationAccountId: input.communicationAccountId,
       kind: input.kind,
       status: 'pending',

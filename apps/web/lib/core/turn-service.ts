@@ -1,3 +1,4 @@
+import { decodeConversationEmailDraft, conversationEmailDraftText } from '@aicaa/rocket-core';
 import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
@@ -138,6 +139,7 @@ export interface TurnPresentation {
   };
   /** Step 6 answer text, once the worker has recorded it. */
   answer?: string;
+  hasEmailDraft?: boolean;
   /**
    * Present only while an execution-host request is waiting because the worker is
    * unavailable or intentionally stopped. Relay turns never carry this field.
@@ -222,6 +224,7 @@ async function present(
     (await requestTextRetained(db, organizationId, request))
       ? await latestStep6Answer(db, organizationId, requestId)
       : null;
+  const emailDraft = decodeConversationEmailDraft(answer);
   const executionAvailability = await readExecutionAvailability(db, {
     organizationId,
     requestId,
@@ -242,7 +245,8 @@ async function present(
     result,
     visibility,
     history: await historyFor(db, organizationId),
-    ...(answer ? { answer } : {}),
+    ...(answer ? { answer: emailDraft ? conversationEmailDraftText(emailDraft) : answer } : {}),
+    ...(emailDraft && process.env.CORE_EMAIL_DRAFT_CARD === 'true' ? { hasEmailDraft: true } : {}),
     ...(executionAvailability ? { executionAvailability } : {}),
   };
   if (isAskDescription(request.derivedDescription)) {

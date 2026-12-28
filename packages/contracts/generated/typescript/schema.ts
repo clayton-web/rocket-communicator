@@ -72,6 +72,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/core/email-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an owned retained conversation email draft and its delivery state */
+        get: operations["getCoreEmailDraft"];
+        put?: never;
+        /** Explicit owner send or discard of one conversation draft */
+        post: operations["decideCoreEmailDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/core/conversations": {
         parameters: {
             query?: never;
@@ -1797,6 +1815,8 @@ export interface components {
             visibility?: components["schemas"]["CoreRunVisibility"];
             /** @description Worker answer text, once recorded (step6.readonly and ask turns). */
             answer?: string;
+            /** @description Owner may open the editable email draft card. */
+            hasEmailDraft?: boolean;
             /** @description Ask turns only. The parent after cancelled turns were passed over. */
             parentRequestId?: string | null;
         };
@@ -1810,6 +1830,28 @@ export interface components {
             pendingApproval?: components["schemas"]["CorePendingApproval"];
             spend?: components["schemas"]["CoreSpend"];
             visibility?: components["schemas"]["CoreRunVisibility"];
+            hasEmailDraft?: boolean;
+        };
+        CoreEmailDraft: {
+            to: string[];
+            cc: string[];
+            bcc: string[];
+            subject: string;
+            body: string;
+            replyToMessageId: string | null;
+        };
+        CoreEmailDraftState: {
+            draft: components["schemas"]["CoreEmailDraft"];
+            from: string;
+            /** @enum {string} */
+            status: "draft" | "pending" | "accepted" | "ambiguous" | "failed" | "discarded";
+            updatedAt: string | null;
+            signatureAvailable: boolean;
+            sendEnabled: boolean;
+            learningProposal?: {
+                id?: string;
+                body?: string;
+            } | null;
         };
         CoreConversationPage: {
             /** @description Newest first. */
@@ -3242,6 +3284,7 @@ export interface components {
             /** @description The owner's message while its queued turn is retained, checked against the stored digest. */
             message?: string | null;
             answer?: string | null;
+            hasEmailDraft?: boolean;
             /** @description False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text. */
             textRetained: boolean;
             outcomeKind?: string | null;
@@ -3677,6 +3720,65 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getCoreEmailDraft: {
+        parameters: {
+            query: {
+                requestId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Draft, sender, signature availability and send state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreEmailDraftState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    decideCoreEmailDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    requestId: string;
+                    /** @enum {string} */
+                    action: "send" | "discard";
+                    from: string;
+                    draft: components["schemas"]["CoreEmailDraft"];
+                };
+            };
+        };
+        responses: {
+            /** @description Current state, including any previous or uncertain submission */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreEmailDraftState"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     listCoreConversations: {

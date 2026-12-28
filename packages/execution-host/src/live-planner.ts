@@ -12,7 +12,7 @@ import {
   type Step6BrowseTarget,
 } from '@aicaa/s2-action';
 
-import { priceUsage } from '@aicaa/rocket-core';
+import { encodeConversationEmailDraft, priceUsage } from '@aicaa/rocket-core';
 
 import {
   CONVERSATION_ACTION_UNAVAILABLE,
@@ -277,6 +277,7 @@ export interface LivePlannerOptions {
   /** Test double for the isolated browser. */
   readonly openBrowser?: () => Promise<ConversationBrowser>;
   readonly gmailBridge?: GmailBridge;
+  readonly emailDraft?: boolean;
 }
 
 function conversationSpendNano(
@@ -916,6 +917,7 @@ async function answerConversation(
     const gmailAvailable = Boolean(
       options.gmailBridge && conversation.requestId && conversation.payload.gmailGrant,
     );
+    const emailDraft = options.emailDraft === true;
     const instructions = conversationSystemPrompt(
       conversation.nowMs,
       conversation.payload.instructions,
@@ -923,6 +925,7 @@ async function answerConversation(
         webSearch,
         browser: browserAvailable,
         gmail: gmailAvailable,
+        emailDraft,
         authorizedSourceHosts: options.authorizedSourceHosts,
       },
     );
@@ -978,6 +981,7 @@ async function answerConversation(
                 webSearch: canSearch,
                 browser: browserAvailable,
                 gmail: gmailAvailable,
+                emailDraft,
               }),
           ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
           tool_choice: textOnly ? 'none' : 'auto',
@@ -1066,7 +1070,12 @@ async function answerConversation(
       }
       for (const tool of call.toolCalls) {
         let output: BrowserToolOutput = `Unknown tool ${tool.name}.`;
-        if (tool.name === 'read_page') {
+        if (tool.name === 'draft_email' && emailDraft) {
+          const draft = encodeConversationEmailDraft(tool.args);
+          if (draft) return withUsage({ kind: 'answer', text: draft }, usage, traceText());
+          output =
+            'Invalid draft. Use valid bounded fields, leave unknown recipients empty, and try again.';
+        } else if (tool.name === 'read_page') {
           const url = typeof tool.args.url === 'string' ? tool.args.url : '';
           const page = await readPageForConversation(
             options,

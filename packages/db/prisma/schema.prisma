@@ -1687,7 +1687,8 @@ model EmailAttention {
 model EmailIntelligenceSend {
   id                     String    @id @db.VarChar(64)
   organizationId         String    @map("organization_id") @db.VarChar(64)
-  communicationEventId   String    @map("communication_event_id") @db.VarChar(64)
+  communicationEventId   String?   @map("communication_event_id") @db.VarChar(64)
+  conversationRequestId  String?   @map("conversation_request_id") @db.VarChar(64)
   communicationAccountId String    @map("communication_account_id") @db.VarChar(64)
   kind                   String    @db.VarChar(32)
   status                 String    @db.VarChar(16)
@@ -1701,5 +1702,6 @@ model EmailIntelligenceSend {
 
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, communicationEventId])
+  @@unique([organizationId, conversationRequestId], map: "email_intelligence_send_org_conversation_key")
   @@map("email_intelligence_send")
 }

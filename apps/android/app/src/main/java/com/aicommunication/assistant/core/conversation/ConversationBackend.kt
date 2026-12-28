@@ -2,6 +2,8 @@ package com.aicommunication.assistant.core.conversation
 
 import com.aicommunication.assistant.core.CoreConversationList
 import com.aicommunication.assistant.core.CoreConversationPage
+import com.aicommunication.assistant.core.CoreEmailDraft
+import com.aicommunication.assistant.core.CoreEmailDraftState
 import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.core.CoreTurnPayload
 import com.aicommunication.assistant.network.OwnerApiResult
@@ -22,6 +24,16 @@ interface ConversationBackend {
         parentRequestId: String?,
         attachmentIds: List<String>
     ): OwnerApiResult<CoreTurnPayload> = ask(idempotencyKey, message, parentRequestId)
+
+    suspend fun readEmailDraft(requestId: String): OwnerApiResult<CoreEmailDraftState> =
+        OwnerApiResult.Unexpected("email draft unavailable")
+
+    suspend fun decideEmailDraft(
+        requestId: String,
+        action: String,
+        from: String,
+        draft: CoreEmailDraft
+    ): OwnerApiResult<CoreEmailDraftState> = OwnerApiResult.Unexpected("email draft unavailable")
 
     suspend fun state(requestId: String): OwnerApiResult<CoreTurnPayload>
 
@@ -60,6 +72,15 @@ class CoreConversationBackend(private val repository: CoreOwnerRepository) : Con
     } else {
         repository.sendAskWithAttachments(idempotencyKey, message, parentRequestId, attachmentIds)
     }
+
+    override suspend fun readEmailDraft(requestId: String) = repository.readEmailDraft(requestId)
+
+    override suspend fun decideEmailDraft(
+        requestId: String,
+        action: String,
+        from: String,
+        draft: CoreEmailDraft
+    ) = repository.decideEmailDraft(requestId, action, from, draft)
 
     override suspend fun state(requestId: String) = repository.readState(requestId)
 

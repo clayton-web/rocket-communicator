@@ -54,6 +54,7 @@ export interface ConversationTurn {
   kind: TurnKind;
   message: string | null;
   answer: string | null;
+  hasEmailDraft?: boolean;
   phase: TurnPhase;
   createdAt: string | null;
   textRetained: boolean;
@@ -89,6 +90,7 @@ export interface ConversationItem {
   workflowId: string;
   message?: string | null;
   answer?: string | null;
+  hasEmailDraft?: boolean;
   textRetained: boolean;
   outcomeKind?: string | null;
   errorClass?: string | null;
@@ -133,6 +135,7 @@ export interface TurnPayload {
   workflowId?: string;
   created?: boolean;
   answer?: string | null;
+  hasEmailDraft?: boolean;
   parentRequestId?: string | null;
   pendingApproval?: PendingApproval | null;
   executionAvailability?: ExecutionAvailabilityView | null;
@@ -216,6 +219,7 @@ export function itemToTurn(item: ConversationItem): ConversationTurn {
     kind: kindOf(item.kind),
     message: retained ? (item.message ?? null) : null,
     answer: retained ? (item.answer ?? null) : null,
+    ...(item.hasEmailDraft && retained ? { hasEmailDraft: true } : {}),
     phase: phaseOf(item.status),
     createdAt: item.createdAt ?? null,
     textRetained: retained,
@@ -246,6 +250,7 @@ export function applyPayload(turn: ConversationTurn, payload: TurnPayload): Conv
     parentRequestId: payload.parentRequestId ?? turn.parentRequestId,
     phase,
     answer: payload.answer ?? turn.answer,
+    ...(payload.hasEmailDraft ? { hasEmailDraft: true } : {}),
     pendingApproval: phase === 'needs_approval' ? (payload.pendingApproval ?? null) : null,
     stillChecking: active ? turn.stillChecking : false,
     executionAvailability: active ? (payload.executionAvailability ?? null) : null,
