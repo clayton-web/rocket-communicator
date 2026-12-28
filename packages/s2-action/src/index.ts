@@ -40,11 +40,7 @@ export { inspectResponse, type ResponseDisposition } from './response-policy.js'
 export {
   assessStep6Browse,
   readConversationAuthorizedSourceHosts,
-  STEP6_BROWSE_TARGETS,
-  step6FallbackTarget,
-  step6TargetForHost,
   type Step6BrowseDecision,
-  type Step6BrowseTarget,
 } from './step6-browse.js';
 export {
   conversationBrowserConfigured,

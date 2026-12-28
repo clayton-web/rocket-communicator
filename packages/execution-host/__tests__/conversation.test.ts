@@ -22,7 +22,7 @@ import {
   CONVERSATION_ACTION_UNAVAILABLE,
   CONVERSATION_ANSWER_CHARS,
   CONVERSATION_DEFAULT_MAX_OUTPUT_TOKENS,
-  conversationMessages,
+  conversationInput,
   conversationReservedInputTokens,
   conversationReservedOutputTokens,
   conversationSystemPrompt,
@@ -251,10 +251,10 @@ describe('conversation v2 configuration', () => {
 
   it('reserves spend from a bytes/3 estimate and a 2,048-token output hold', () => {
     const reserved = conversationReservedInputTokens(payload, NOW);
-    const bytes = conversationMessages(payload, NOW).reduce(
-      (sum, message) => sum + Buffer.byteLength(message.content ?? '', 'utf8'),
-      0,
-    );
+    const bytes = conversationInput(
+      payload,
+      conversationSystemPrompt(NOW, payload.instructions),
+    ).reduce((sum, message) => sum + Buffer.byteLength(message.content ?? '', 'utf8'), 0);
     expect(reserved).toBeLessThan(bytes + 2_000);
     expect(reserved).toBeGreaterThan(Math.ceil(bytes / 4));
     expect(conversationReservedOutputTokens(6_144)).toBe(2_048);
@@ -262,8 +262,11 @@ describe('conversation v2 configuration', () => {
   });
 
   it('sends history as real chat messages, oldest first, and the new message last', () => {
-    const messages = conversationMessages(payload, NOW);
-    expect(messages.map((item) => item.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    const messages = conversationInput(
+      payload,
+      conversationSystemPrompt(NOW, payload.instructions),
+    );
+    expect(messages.map((item) => item.role)).toEqual(['developer', 'user', 'assistant', 'user']);
     expect(messages.at(-1)?.content).toBe('and for a furnished one?');
   });
 });
@@ -302,7 +305,6 @@ describe('conversation v2 planner (mocked provider)', () => {
       bodies,
       { emailDraft: true, authorizedSourceHosts: ['bcres.paragonrels.com'] },
     ).answer({
-      objective: 'Draft a message',
       conversation: request(),
     });
     expect(outcome.kind).toBe('answer');
@@ -317,7 +319,6 @@ describe('conversation v2 planner (mocked provider)', () => {
 
     const disabled: Record<string, unknown>[] = [];
     await planner([reply({ content: 'Here is a draft.' })], disabled).answer({
-      objective: 'Draft a message',
       conversation: request(),
     });
     expect(JSON.stringify(disabled[0]?.tools)).not.toContain('draft_email');
@@ -327,7 +328,6 @@ describe('conversation v2 planner (mocked provider)', () => {
     const bodies: Record<string, unknown>[] = [];
     const long = '## Furnished rentals\n\n' + 'Detail. '.repeat(600);
     const outcome = await planner([reply({ content: long })], bodies).answer({
-      objective: 'Owner:\nand for a furnished one?',
       conversation: request(),
     });
     expect(outcome.kind).toBe('answer');
@@ -369,7 +369,7 @@ describe('conversation v2 planner (mocked provider)', () => {
         reply({ content: 'Research complete.' }),
       ],
       bodies,
-    ).answer({ objective: 'q', conversation: request({ compact: true }) });
+    ).answer({ conversation: request({ compact: true }) });
     expect(outcome).toMatchObject({ kind: 'answer', text: 'Research complete.' });
     expect(bodies[0]?.context_management).toBeUndefined();
     expect(bodies[1]?.context_management).toEqual([
@@ -400,7 +400,7 @@ describe('conversation v2 planner (mocked provider)', () => {
         reply({ content: 'Research complete.' }),
       ],
       bodies,
-    ).answer({ objective: 'q', conversation: request({ compact: true }) });
+    ).answer({ conversation: request({ compact: true }) });
     expect(outcome).toMatchObject({ kind: 'answer', text: 'Research complete.' });
     expect(bodies[2]?.input).toEqual([(bodies[0]?.input as InputItem[])[0], compacted]);
   });
@@ -425,7 +425,6 @@ describe('conversation v2 planner (mocked provider)', () => {
         },
       },
     ).answer({
-      objective: 'Find the property',
       conversation: request({ requestId: 'cr_test', payload: { ...payload, gmailGrant: grant } }),
     });
     expect(outcome.kind).toBe('answer');
@@ -441,7 +440,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       gmailBridge: async () => {
         throw new Error('unexpected Gmail call');
       },
-    }).answer({ objective: 'Hello', conversation: request() });
+    }).answer({ conversation: request() });
     expect(JSON.stringify(bodies[0]?.tools)).not.toContain('gmail_search');
   });
 
@@ -467,7 +466,6 @@ describe('conversation v2 planner (mocked provider)', () => {
       },
     });
     await planner([reply({ content: 'Hello' })], bodies, { openMessagesBrowser }).answer({
-      objective: 'Hello',
       conversation: request(),
     });
     expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_search');
@@ -493,7 +491,6 @@ describe('conversation v2 planner (mocked provider)', () => {
       bodies,
       { openMessagesBrowser, emailDraft: true, authorizedSourceHosts: ['bcres.paragonrels.com'] },
     ).answer({
-      objective: 'Draft a reply to Alex',
       conversation: request({ payload: { ...payload, messagesAccess: true } }),
     });
     expect(outcome).toMatchObject({ kind: 'answer', text: 'Draft: Thanks for confirming.' });
@@ -513,7 +510,6 @@ describe('conversation v2 planner (mocked provider)', () => {
   it('tells the model when queued Messages access has no configured worker', async () => {
     const bodies: Record<string, unknown>[] = [];
     await planner([reply({ content: 'Messages unavailable' })], bodies).answer({
-      objective: 'Review my texts',
       conversation: request({ payload: { ...payload, messagesAccess: true } }),
     });
     expect(JSON.stringify(bodies[0]?.input)).toContain(
@@ -524,7 +520,6 @@ describe('conversation v2 planner (mocked provider)', () => {
 
   it('caps a very long answer at 8,000 characters', async () => {
     const outcome = await planner([reply({ content: 'x'.repeat(12_000) })], []).answer({
-      objective: 'q',
       conversation: request(),
     });
     expect(outcome.kind === 'answer' && outcome.text.length).toBe(CONVERSATION_ANSWER_CHARS);
@@ -542,7 +537,7 @@ describe('conversation v2 planner (mocked provider)', () => {
         }),
       ],
       [],
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(outcome).toMatchObject({
       kind: 'answer',
       text: CONVERSATION_ACTION_UNAVAILABLE,
@@ -571,7 +566,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           },
           locatePage: () => `http://127.0.0.1:${port}/rental`,
         },
-      ).answer({ objective: 'q', conversation: request() });
+      ).answer({ conversation: request() });
       expect(outcome.kind).toBe('browse');
       if (outcome.kind !== 'browse') return;
       expect(outcome.excerpt).toContain('1.6 percent');
@@ -607,7 +602,6 @@ describe('conversation v2 planner (mocked provider)', () => {
       ],
       bodies,
     ).answer({
-      objective: 'q',
       conversation: request({ taskLimitUsd: 0.1 }),
     });
     expect(outcome.kind).toBe('answer');
@@ -643,7 +637,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           return result(200, 'should not be read');
         },
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(fetched).toBe(0);
     expect(outcome.kind).toBe('answer');
     const second = bodies[1]?.input as InputItem[];
@@ -675,7 +669,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           };
         },
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(fetched).toEqual([url]);
     expect(outcome.kind).toBe('answer');
     expect((bodies[0]?.input as InputItem[])[0]?.content).toContain(
@@ -702,7 +696,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           },
           locatePage: () => `http://127.0.0.1:${port}/rental`,
         },
-      ).answer({ objective: 'q', conversation: request() });
+      ).answer({ conversation: request() });
       expect(outcome.kind).toBe('browse');
       if (outcome.kind !== 'browse') return;
       expect(outcome.host).toBe('example.com');
@@ -718,7 +712,7 @@ describe('conversation v2 planner (mocked provider)', () => {
         opened += 1;
         throw new Error('should not launch');
       },
-    }).answer({ objective: 'q', conversation: request() });
+    }).answer({ conversation: request() });
     expect(outcome.kind).toBe('answer');
     expect(opened).toBe(0);
     expect(
@@ -755,7 +749,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           close: async () => undefined,
         }),
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(outcome).toMatchObject({
       kind: 'answer',
       text: 'Research complete.',
@@ -790,7 +784,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           reply({ content: 'Research complete.' }),
         ],
         bodies,
-      ).answer({ objective: 'q', conversation: request() });
+      ).answer({ conversation: request() });
       expect(outcome).toMatchObject({
         kind: 'answer',
         text: 'Research complete.',
@@ -832,7 +826,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           close: async () => undefined,
         }),
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(outcome.kind).toBe('answer');
     expect(outcome.kind === 'answer' && outcome.text).toContain('control was not on the page');
     expect(outcome.usage).toMatchObject({ inputTokens: 1800, outputTokens: 600 });
@@ -871,7 +865,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           close: async () => undefined,
         }),
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(outcome.kind).toBe('answer');
     expect((bodies[0]?.input as InputItem[])[0]?.content).toContain(
       'Use screenshots only when text is insufficient',
@@ -918,7 +912,7 @@ describe('conversation v2 planner (mocked provider)', () => {
           close: async () => undefined,
         }),
       },
-    ).answer({ objective: 'q', conversation: request() });
+    ).answer({ conversation: request() });
     expect(outcome.kind).toBe('answer');
     const second = bodies[1]?.input as InputItem[];
     expect(second.at(-1)?.output).toBe('Browser screenshot failed: page closed');
@@ -926,7 +920,6 @@ describe('conversation v2 planner (mocked provider)', () => {
 
   it('reports an empty reply cut off by the output cap, and provider errors by code', async () => {
     const cut = await planner([reply({ content: '' }, undefined, 'incomplete')], []).answer({
-      objective: 'q',
       conversation: request(),
     });
     expect(cut).toMatchObject({ kind: 'refused', reason: 'model-incomplete:max_output_tokens' });
@@ -940,7 +933,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       latch: clear,
       fileLatch: clear,
     });
-    expect(await failing.answer({ objective: 'q', conversation: request() })).toMatchObject({
+    expect(await failing.answer({ conversation: request() })).toMatchObject({
       kind: 'refused',
       reason: 'model-error:429:rate_limit_exceeded',
     });
@@ -960,7 +953,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       latch: set,
       fileLatch: clear,
     });
-    expect(await stopped.answer({ objective: 'q', conversation: request() })).toEqual({
+    expect(await stopped.answer({ conversation: request() })).toEqual({
       kind: 'stopped',
       sent: false,
     });
@@ -1004,7 +997,7 @@ describe('worker with conversation v2', () => {
       livePlanner: {
         model: 'gpt-6.2-sol',
         answer: async (input) => {
-          seen.push(input.conversation ?? null);
+          seen.push(input.conversation);
           return {
             kind: 'browse',
             url: 'https://www.cmhc-schl.gc.ca/rental',
@@ -1129,7 +1122,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       latch: clear,
       fileLatch: clear,
     });
-    const outcome = await planner.answer({ objective: 'q', conversation: request() });
+    const outcome = await planner.answer({ conversation: request() });
     expect(outcome.kind).toBe('answer');
     expect(urls).toEqual(['https://api.example.test/v1/responses']);
     const body = bodies[0]!;
@@ -1157,7 +1150,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
     expect(response.status).toBe(400);
   });
 
-  it('answers an objective-only call on /v1/responses', async () => {
+  it('answers a single-turn request on /v1/responses', async () => {
     const bodies: Record<string, unknown>[] = [];
     const urls: string[] = [];
     const planner = createLivePlanner({
@@ -1169,7 +1162,13 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       latch: clear,
       fileLatch: clear,
     });
-    expect(await planner.answer({ objective: 'population of Burnaby' })).toMatchObject({
+    expect(
+      await planner.answer({
+        conversation: request({
+          payload: { v: 2, message: 'population of Burnaby', history: [], instructions: [] },
+        }),
+      }),
+    ).toMatchObject({
       kind: 'answer',
       text: 'ok',
     });
@@ -1191,7 +1190,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       pageFetch: async () => result(500, ''),
       latch: clear,
       fileLatch: clear,
-    }).answer({ objective: 'q', conversation: request() });
+    }).answer({ conversation: request() });
     expect(outcome.usage).toMatchObject({
       inputTokens: 700,
       cachedInputTokens: 0,
@@ -1217,7 +1216,7 @@ describe('conversation v2 Responses API contract (mocked provider)', () => {
       pageFetch: async () => result(500, ''),
       latch: clear,
       fileLatch: clear,
-    }).answer({ objective: 'q', conversation: request() });
+    }).answer({ conversation: request() });
     expect(failed).toMatchObject({ kind: 'refused', reason: 'model-failed' });
   });
 });
@@ -1257,7 +1256,7 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
         locatePage: () => `http://127.0.0.1:${port}/rent-increases`,
         latch: clear,
         fileLatch: clear,
-      }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+      }).answer({ conversation: request({ payload: rentQuestion }) });
       expect(outcome.kind).toBe('browse');
       expect(bodies).toHaveLength(2);
       const second = bodies[1]?.input as InputItem[];
@@ -1311,7 +1310,7 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
       pageFetch: async () => result(503, 'unavailable'),
       latch: clear,
       fileLatch: clear,
-    }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+    }).answer({ conversation: request({ payload: rentQuestion }) });
     expect(outcome.kind).toBe('answer');
     const sent = (bodies[1]?.input as InputItem[]).at(-1)?.output ?? '';
     expect(sent).toMatch(/^The page could not be read \(/);
@@ -1343,7 +1342,7 @@ describe('conversation v2 page content (saved pages from the Dec 16 comparison)'
           locatePage: () => `http://127.0.0.1:${port}/empty`,
           latch: clear,
           fileLatch: clear,
-        }).answer({ objective: 'q', conversation: request({ payload: rentQuestion }) });
+        }).answer({ conversation: request({ payload: rentQuestion }) });
         expect(outcome.kind).toBe('answer');
         const sent = (bodies[1]?.input as InputItem[]).at(-1)?.output ?? '';
         expect(sent).toContain('The page could not be read (no-readable-content)');

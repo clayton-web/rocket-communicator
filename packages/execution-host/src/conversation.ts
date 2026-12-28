@@ -263,35 +263,12 @@ export function conversationSystemPrompt(
   return lines.join('\n');
 }
 
-/** A conversation history message for the Responses API. */
-export interface ResponseInputMessage {
-  readonly role: 'user' | 'assistant';
-  readonly content: string;
-}
-
-/**
- * Conversation v2 runs on OpenAI's Responses API (/v1/responses): gpt-6.2-sol rejects
- * function tools combined with reasoning_effort on /v1/chat/completions (HTTP 400, found
- * in the Dec 16 real-model comparison). The legacy Step 6 path stays on Chat Completions.
- */
-export function conversationInput(payload: ConversationPayload): ResponseInputMessage[] {
+/** The native Responses API input, shared by execution and spend estimation. */
+export function conversationInput(payload: ConversationPayload, instructions: string) {
   return [
+    { role: 'developer' as const, content: instructions },
     ...payload.history.map((item) => ({ role: item.role, content: item.content })),
     { role: 'user' as const, content: payload.message },
-  ];
-}
-
-/** Context sizing uses the same messages and prompt as the Responses request. */
-export function conversationMessages(payload: ConversationPayload, nowMs: number) {
-  return [
-    {
-      role: 'system' as const,
-      content: conversationSystemPrompt(nowMs, payload.instructions, {
-        gmail: Boolean(payload.gmailGrant),
-        messages: payload.messagesAccess === true,
-      }),
-    },
-    ...conversationInput(payload),
   ];
 }
 
@@ -541,7 +518,13 @@ export function conversationReservedInputTokens(
   payload: ConversationPayload,
   nowMs: number,
 ): number {
-  const messages = conversationMessages(payload, nowMs);
+  const messages = conversationInput(
+    payload,
+    conversationSystemPrompt(nowMs, payload.instructions, {
+      gmail: Boolean(payload.gmailGrant),
+      messages: payload.messagesAccess === true,
+    }),
+  );
   let bytes = 0;
   for (const message of messages) bytes += Buffer.byteLength(message.content ?? '', 'utf8');
   return (

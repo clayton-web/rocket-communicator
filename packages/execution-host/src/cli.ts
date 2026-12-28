@@ -166,7 +166,6 @@ export async function runHost(
           apiKey: plannerConfig.apiKey,
           baseUrl: plannerConfig.baseUrl,
           model: plannerConfig.model,
-          maxOutputTokens: step6Spend.ok ? step6Spend.maxOutputTokens : undefined,
           signal: stop.signal,
           modelFetch: async (url, init) => {
             const response = await fetch(url, init);
