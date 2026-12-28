@@ -495,36 +495,6 @@ async function browse(
   return { kind: 'browse', url: second.finalUrl, host: again.host, excerpt: second.excerpt };
 }
 
-/**
- * OpenAI-backed read-only planner. Callers must pass mocked fetch in tests.
- * A set emergency-stop latch aborts an in-flight fetch and returns `stopped`.
- */
-function providerUsage(value: unknown): Step6TokenUsage | null {
-  if (!isRecord(value)) return null;
-  const inputTokens = value.prompt_tokens;
-  const outputTokens = value.completion_tokens;
-  if (
-    !Number.isSafeInteger(inputTokens) ||
-    !Number.isSafeInteger(outputTokens) ||
-    (inputTokens as number) < 0 ||
-    (outputTokens as number) < 0
-  ) {
-    return null;
-  }
-  const details = value.prompt_tokens_details;
-  let cached: number | null = null;
-  if (isRecord(details) && Number.isSafeInteger(details.cached_tokens)) {
-    const cachedTokens = details.cached_tokens as number;
-    if (cachedTokens >= 0 && cachedTokens <= (inputTokens as number)) cached = cachedTokens;
-  }
-  return {
-    inputTokens: inputTokens as number,
-    cachedInputTokens: cached,
-    outputTokens: outputTokens as number,
-    source: 'provider',
-  };
-}
-
 function withUsage<T extends Step6Outcome>(
   outcome: T,
   usage: Step6TokenUsage | null,

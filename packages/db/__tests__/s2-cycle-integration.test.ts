@@ -1,14 +1,12 @@
 /**
  * Local S2 cycle across the four merged steps.
- * A scripted computer-use adapter (no live model) drives real Chrome in the S2
- * sandbox. The owner approval is the synthetic P-256 low-S signature. Postgres 17
- * then stores the run with the enrolled SPKI pinned.
+ * The fixture adapter drives real Chrome in the S2 sandbox. The owner approval
+ * is the synthetic P-256 low-S signature. Postgres 17 then stores the run
+ * with the enrolled SPKI pinned.
  */
 import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
-import { createOperator } from '../../operator/src/session.ts';
 import { ACTION_TTL_MS, actionDigest, approvalPayload } from '@aicaa/s2-action';
 import {
   withAdapterRun,
@@ -40,19 +38,6 @@ import { listS2ActionHistory, s2ChainIntact } from '../src/core/s2-history.js';
 const DATABASE_URL = process.env.S2_CYCLE_DATABASE_URL;
 const ORG = 'org-s2-cycle';
 
-const SCRIPTED = {
-  output: [
-    {
-      type: 'computer_call',
-      call_id: 'call_cycle',
-      status: 'completed',
-      pending_safety_checks: [],
-      actions: [{ type: 'click', button: 'left', x: 20, y: 20 }],
-    },
-  ],
-  usage: { input_tokens: 1, output_tokens: 1 },
-};
-
 interface Keys {
   publicKeyPem: string;
   privateKeyPem: string;
@@ -82,86 +67,24 @@ function database(): DbClient {
   return createPrismaClient(DATABASE_URL);
 }
 
-async function adapterPrepared(session: AdapterSession, keys: Keys): Promise<void> {
-  const operator = createOperator({
-    provider: 'openai',
-    now: () => Date.now(),
-    price: { inputUsdPerToken: 0, outputUsdPerToken: 0 },
-    browser: {
-      async preview(action) {
-        if (action.kind !== 'click') return { class: 'read_only' };
-        const body = Buffer.from(URLENCODED_BODY);
-        const bound = actionDigest({
-          method: 'POST',
-          url: `${GATE_ORIGIN}/submit`,
-          body,
-          contentType: URLENCODED_TYPE,
-          cookie: COOKIE_V1,
-        });
-        if (
-          bound.digest !== session.prepared.digest ||
-          bound.bodySha256 !== session.prepared.bodySha256 ||
-          bound.cookieSha256 !== session.prepared.cookieSha256
-        ) {
-          return { class: 'ambiguous' };
-        }
-        return {
-          class: 'consequential',
-          effect: {
-            method: 'POST',
-            url: `${GATE_ORIGIN}/submit`,
-            body,
-            contentType: URLENCODED_TYPE,
-            cookie: COOKIE_V1,
-          },
-        };
-      },
-      async performReadOnly() {},
-      async dispatch() {},
-    },
-    gate: {
-      prepare() {
-        return {
-          ok: true,
-          action: {
-            id: session.prepared.id,
-            digest: session.prepared.digest,
-            expiresAt: session.prepared.expiresAt,
-            cost: '0',
-            summary: 'fixture submit',
-          },
-        };
-      },
-      authorize() {
-        return { ok: true };
-      },
-      async execute() {
-        return { ok: true, verification: 'verified' };
-      },
-      cancel() {},
-    },
+function assertPreparedFixture(session: AdapterSession): void {
+  const bound = actionDigest({
+    method: 'POST',
+    url: `${GATE_ORIGIN}/submit`,
+    body: Buffer.from(URLENCODED_BODY),
+    contentType: URLENCODED_TYPE,
+    cookie: COOKIE_V1,
   });
-  const started = operator.start({
-    task: 'Submit the fixture form',
-    permittedOrigins: [GATE_ORIGIN],
-    attribution: {
-      requestId: 'req-cycle',
-      capabilityId: 'synthetic-ai-browse',
-      capabilityVersion: '1',
-      organizationId: ORG,
-      actorId: 'owner-1',
-    },
-    spend: { taskUsd: 0, organizationMonthUsd: 0, globalMonthUsd: 0 },
-    limits: SPEND_LIMITS_OFF,
-    publicKeyPem: keys.publicKeyPem,
+  expect(session.prepared).toMatchObject({
+    method: 'POST',
+    url: `${GATE_ORIGIN}/submit`,
+    contentType: URLENCODED_TYPE,
+    cost: '0',
+    ...bound,
   });
-  expect(started.ok).toBe(true);
-  const waiting = await operator.step({ response: SCRIPTED });
-  expect(waiting).toMatchObject({
-    ok: true,
-    disposition: 'awaiting_approval',
-    prepared: { id: session.prepared.id, digest: session.prepared.digest },
-  });
+  expect(readFileSync(path.join(session.runDir, 'fixture.log'), 'utf8')).not.toContain(
+    '"kind":"effect"',
+  );
 }
 
 function signOwner(
@@ -242,10 +165,10 @@ async function remember(
 }
 
 describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', () => {
-  it('drives the S2 cycle through the scripted adapter', async () => {
+  it('drives the S2 cycle through the fixture adapter', async () => {
     const keys = syntheticKey();
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const signed = signOwner(keys, session.prepared);
       const issued = await session.authorize(signed);
       expect(issued.decision).toBe('issued');
@@ -275,7 +198,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
     const keys = syntheticKey();
     const nonce = randomBytes(32).toString('hex');
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const first = signOwner(keys, session.prepared, { nonce });
       const second = signOwner(keys, session.prepared, { nonce });
       expect(first.signature).not.toBe(second.signature);
@@ -297,7 +220,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('refuses a tampered digest and records a security stop', async () => {
     const keys = syntheticKey();
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const signed = signOwner(keys, session.prepared, { digest: 'b'.repeat(64) });
       const denied = await session.authorize(signed);
       expect(denied.reason).toBe('digest-mismatch');
@@ -313,7 +236,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('refuses an expired approval and an approval past the TTL cap', async () => {
     const expiredKeys = syntheticKey();
     const expired = await keptAdapter(expiredKeys, async (session) => {
-      await adapterPrepared(session, expiredKeys);
+      assertPreparedFixture(session);
       const signed = signOwner(expiredKeys, session.prepared, { expiresAt: Date.now() - 5_000 });
       expect((await session.authorize(signed)).reason).toBe('expired');
       await assertExecuteReachesNothing(session, []);
@@ -327,7 +250,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
 
     const capKeys = syntheticKey();
     const capped = await keptAdapter(capKeys, async (session) => {
-      await adapterPrepared(session, capKeys);
+      assertPreparedFixture(session);
       const signed = signOwner(capKeys, session.prepared, {
         expiresAt: Date.now() + ACTION_TTL_MS + 10_000,
       });
@@ -346,7 +269,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
     const keys = syntheticKey();
     const other = syntheticKey();
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const signed = signOwner(other, session.prepared);
       expect((await session.authorize(signed)).reason).toBe('wrong-key');
       await assertExecuteReachesNothing(session, []);
@@ -361,7 +284,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('refuses a high-S signature and records a security stop', async () => {
     const keys = syntheticKey();
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const signed = signOwner(keys, session.prepared, { highS: true });
       expect((await session.authorize(signed)).reason).toBe('bad-signature');
       await assertExecuteReachesNothing(session, []);
@@ -376,7 +299,7 @@ describe('S2 cycle across Chrome, the adapter, owner approval, and Postgres', ()
   it('ignores an adapter command the executor writes into control/', async () => {
     const keys = syntheticKey();
     const result = await keptAdapter(keys, async (session) => {
-      await adapterPrepared(session, keys);
+      assertPreparedFixture(session);
       const signed = signOwner(keys, session.prepared);
       expect((await session.authorize(signed)).decision).toBe('issued');
       const approvalPath = path.join(session.runDir, 'approvals', `${session.prepared.id}.json`);
