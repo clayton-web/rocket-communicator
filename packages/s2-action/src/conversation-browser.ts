@@ -1,8 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { join, resolve as resolvePath } from 'node:path';
 import { createRequire } from 'node:module';
 
 import { assessStep6Browse } from './step6-browse.js';
-import { isPrivateAddress } from './destinations.js';
+import { redactDiagnostic } from './classify-request.js';
+import { startConversationProxy } from './conversation-egress.js';
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -15,6 +17,37 @@ const MAIN_MATCH_MS = 1_500;
 const ACTION_MS = 8_000;
 const SCREENSHOT_QUALITY = 75;
 const SCREENSHOT_MAX_BYTES = 1_500_000;
+
+export const PINNED_BROWSER_ARGS = [
+  '--disable-quic',
+  '--disable-http2',
+  '--disable-extensions',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+];
+
+function canonicalProfile(value: string): string {
+  const absolute = resolvePath(value);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+export function sameBrowserProfile(a: string, b: string): boolean {
+  return canonicalProfile(a).toLowerCase() === canonicalProfile(b).toLowerCase();
+}
+
+/** Designation survives flag changes and accidental environment-variable reuse. */
+export function isMessagesProfile(value: string): boolean {
+  const path = canonicalProfile(value);
+  return (
+    /(?:^|[\\/])brave-profile-mi003(?:[\\/]|$)/i.test(value) ||
+    /(?:^|[\\/])brave-profile-mi003(?:[\\/]|$)/i.test(path) ||
+    existsSync(join(path, '.rocket-messages-profile'))
+  );
+}
 
 export interface ConversationBrowserConfig {
   readonly executablePath: string;
@@ -77,16 +110,36 @@ export interface ConversationPage extends PwFrame {
   screenshot(options?: { type?: 'jpeg' | 'png'; quality?: number }): Promise<Buffer | Uint8Array>;
 }
 
+interface ManagedPage extends ConversationPage {
+  close(): Promise<void>;
+}
+
+interface PwRoute {
+  request(): { method(): string; url(): string };
+  continue(): Promise<void>;
+  abort(): Promise<void>;
+}
+
 interface PwContext {
-  pages(): ConversationPage[];
-  newPage(): Promise<ConversationPage>;
+  pages(): ManagedPage[];
+  newPage(): Promise<ManagedPage>;
+  route(pattern: string, handler: (route: PwRoute) => Promise<void>): Promise<void>;
+  routeWebSocket(pattern: string, handler: (socket: { close(): void }) => void): Promise<void>;
+  on(event: 'page', handler: (page: ManagedPage) => void): void;
   close(): Promise<void>;
 }
 
 interface Chromium {
   launchPersistentContext(
     userDataDir: string,
-    options: { executablePath: string; headless: boolean },
+    options: {
+      executablePath: string;
+      headless: boolean;
+      proxy: { server: string; username: string; password: string; bypass: string };
+      serviceWorkers: 'block';
+      args: string[];
+      acceptDownloads: false;
+    },
   ): Promise<PwContext>;
 }
 
@@ -109,6 +162,13 @@ export function readConversationBrowserConfig(
   const executablePath = env.CORE_BROWSER_EXECUTABLE?.trim() ?? '';
   const userDataDir = env.CORE_BROWSER_USER_DATA_DIR?.trim() ?? '';
   if (executablePath.length === 0 || userDataDir.length === 0) return null;
+  const messagesProfile = env.CORE_MESSAGES_BROWSER_USER_DATA_DIR?.trim();
+  if (env.CORE_MESSAGES_WEB_ENABLED === 'true' && !messagesProfile) return null;
+  if (
+    isMessagesProfile(userDataDir) ||
+    (messagesProfile && sameBrowserProfile(userDataDir, messagesProfile))
+  )
+    return null;
   return {
     executablePath,
     userDataDir,
@@ -128,20 +188,15 @@ function loadChromium(): Chromium {
 }
 
 function publicUrl(url: string): string | null {
-  const decision = assessStep6Browse(url);
-  if (!decision.ok) return null;
-  try {
-    const parsed = new URL(url);
-    if (isPrivateAddress(parsed.hostname)) return null;
-    return parsed.href;
-  } catch {
-    return null;
-  }
+  return assessStep6Browse(url).ok ? new URL(url).href : null;
 }
 
 function errorText(action: string, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return `Browser ${action} failed: ${message}`.replace(/\s+/g, ' ').trim().slice(0, 500);
+  return `Browser ${action} failed: ${redactDiagnostic(message)}`
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500);
 }
 
 function passwordHint(value: string): boolean {
@@ -526,17 +581,62 @@ function scrollDocument(delta: number): boolean {
 export async function openConversationBrowser(
   config: ConversationBrowserConfig,
 ): Promise<ConversationBrowser> {
+  if (isMessagesProfile(config.userDataDir)) throw new Error('browser_messages_profile_refused');
   if (!existsSync(config.executablePath)) {
     throw new Error('browser_executable_missing');
   }
-  const context = await loadChromium().launchPersistentContext(config.userDataDir, {
-    executablePath: config.executablePath,
-    headless: config.headless,
-  });
-  const page = context.pages()[0] ?? (await context.newPage());
-  return attachConversationBrowser(page, {
-    close: () => context.close(),
-  });
+  // Install the destination boundary before launching any browser process.
+  const proxy = await startConversationProxy();
+  let context: PwContext | undefined;
+  try {
+    context = await loadChromium().launchPersistentContext(config.userDataDir, {
+      executablePath: config.executablePath,
+      headless: config.headless,
+      proxy: {
+        server: proxy.server,
+        username: proxy.username,
+        password: proxy.password,
+        bypass: '<-loopback>',
+      },
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      args: PINNED_BROWSER_ARGS,
+    });
+    const active = context;
+    await active.route('**/*', async (route) => {
+      const request = route.request();
+      if (!['GET', 'HEAD'].includes(request.method()) || !assessStep6Browse(request.url()).ok) {
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+    await active.routeWebSocket('**/*', (socket) => socket.close());
+    // Do not restore an arbitrary saved tab or let a tool control popups.
+    const page = await active.newPage();
+    active.on('page', (popup) => {
+      if (popup !== page) void popup.close().catch(() => {});
+    });
+    for (const other of active.pages()) {
+      if (other !== page) await other.close();
+    }
+    return attachConversationBrowser(page, {
+      close: async () => {
+        try {
+          await proxy.close();
+        } finally {
+          await active.close();
+        }
+      },
+    });
+  } catch (error) {
+    try {
+      await proxy.close();
+    } finally {
+      await context?.close();
+    }
+    throw error;
+  }
 }
 
 /** Bind conversation tools to an already opened page. Tests may allow a private fixture URL. */
@@ -545,6 +645,14 @@ export function attachConversationBrowser(
   options: { readonly allowPrivate?: boolean; readonly close?: () => Promise<void> } = {},
 ): ConversationBrowser {
   const allowPrivate = options.allowPrivate === true;
+
+  const refused = 'The browser landed on a refused address.';
+  function allowedCurrent(): boolean {
+    return allowPrivate || publicUrl(page.url()) !== null;
+  }
+  async function safeStatus(action: string): Promise<string> {
+    return allowedCurrent() ? actionStatus(page, action) : refused;
+  }
 
   async function afterAction(): Promise<string> {
     return snapshot(page, allowPrivate);
@@ -592,11 +700,12 @@ export function attachConversationBrowser(
     },
     async click(target) {
       try {
+        if (!allowedCurrent()) return refused;
         if (!target.selector && !target.text) return 'click needs a selector or visible text.';
         const main = await locate(page, target, MAIN_MATCH_MS);
         if (main) {
           await main.click({ timeout: ACTION_MS });
-          return actionStatus(page, 'Clicked');
+          return safeStatus('Clicked');
         }
         for (const frame of rankedChildFrames(page)) {
           let found: PwLocator | null = null;
@@ -607,7 +716,7 @@ export function attachConversationBrowser(
           }
           if (!found) continue;
           await found.click({ timeout: ACTION_MS });
-          return actionStatus(page, 'Clicked');
+          return safeStatus('Clicked');
         }
         return 'Browser click failed: no matching control.';
       } catch (error) {
@@ -616,6 +725,7 @@ export function attachConversationBrowser(
     },
     async fill(selector, value) {
       try {
+        if (!allowedCurrent()) return refused;
         if (!selector) return 'fill needs a selector.';
         if (passwordHint(selector)) return 'Password fields are not filled by Rocket.';
         const frames = [page, ...rankedChildFrames(page)];
@@ -630,7 +740,7 @@ export function attachConversationBrowser(
           if (!found) continue;
           if (await passwordField(found)) return 'Password fields are not filled by Rocket.';
           await found.fill(value, { timeout: ACTION_MS });
-          return actionStatus(page, 'Filled');
+          return safeStatus('Filled');
         }
         return 'Browser fill failed: no matching field.';
       } catch (error) {
@@ -639,9 +749,10 @@ export function attachConversationBrowser(
     },
     async wait(ms) {
       try {
+        if (!allowedCurrent() && page.url() !== 'about:blank') return refused;
         const capped = Math.min(Math.max(ms, 0), ACTION_MS);
         await page.waitForTimeout(capped);
-        return actionStatus(page, 'Waited');
+        return safeStatus('Waited');
       } catch (error) {
         return errorText('wait', error);
       }
@@ -656,10 +767,12 @@ export function attachConversationBrowser(
         const frames = target ? [target] : [...rankedChildFrames(page), page];
         for (const frame of frames) {
           if (await frame.evaluate(scrollDocument, direction === 'up' ? -800 : 800)) {
-            return `Scrolled frame: ${frameUrl(frame)}\n${await actionStatus(page, 'Scrolled')}`;
+            return allowedCurrent()
+              ? `Scrolled frame: ${frameUrl(frame)}\n${await safeStatus('Scrolled')}`
+              : refused;
           }
         }
-        return 'No further scrolling in that direction.\n' + (await actionStatus(page, 'Scroll'));
+        return 'No further scrolling in that direction.\n' + (await safeStatus('Scroll'));
       } catch (error) {
         return errorText('scroll', error);
       }

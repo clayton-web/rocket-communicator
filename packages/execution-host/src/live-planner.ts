@@ -3,8 +3,11 @@ import { access } from 'node:fs/promises';
 import {
   assessStep6Browse,
   inspectResponse,
-  isPrivateAddress,
+  ConversationDestinationRefused,
   openConversationBrowser,
+  openMessagesBrowser,
+  readMessagesBrowserConfig,
+  type MessagesBrowser,
   readConversationBrowserConfig,
   step6FallbackTarget,
   type ConversationBrowser,
@@ -33,6 +36,7 @@ import {
   type ConversationReasoning,
 } from './conversation.js';
 import type { GmailBridge } from './gmail-bridge.js';
+import { messagesTurnTools } from './messages-tools.js';
 import {
   PAGE_HTML_MAX_CHARS,
   PAGE_TEXT_MIN_CHARS,
@@ -275,6 +279,8 @@ export interface LivePlannerOptions {
   /** Test double for the isolated browser. */
   readonly openBrowser?: () => Promise<ConversationBrowser>;
   readonly gmailBridge?: GmailBridge;
+  /** Test transport only; real hosts require the paired, dedicated config. */
+  readonly openMessagesBrowser?: () => Promise<MessagesBrowser>;
 }
 
 function conversationSpendNano(
@@ -309,10 +315,6 @@ async function stopped(options: LivePlannerOptions): Promise<boolean> {
   const file = options.fileLatch ?? fileStopLatch();
   if (await file.isSet()) return true;
   return options.latch.isSet();
-}
-
-function privateHost(hostname: string): boolean {
-  return isPrivateAddress(hostname) || hostname.toLowerCase() === 'localhost';
 }
 
 async function cancelBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
@@ -390,9 +392,6 @@ async function readPage(
   for (let redirects = 0; ; redirects += 1) {
     const decision = assessStep6Browse(current);
     if (!decision.ok) return { ok: false, transport: false, reason: decision.reason };
-    if (privateHost(new URL(current).hostname)) {
-      return { ok: false, transport: false, reason: 'private-destination' };
-    }
     const located = options.locatePage ? options.locatePage(current) : current;
     let response: FetchResult;
     try {
@@ -402,9 +401,12 @@ async function readPage(
         redirect: 'manual',
         signal,
       });
-    } catch {
+    } catch (error) {
       if (signal.aborted || (await stopped(options))) {
         return { ok: false, transport: false, reason: 'stopped' };
+      }
+      if (error instanceof ConversationDestinationRefused) {
+        return { ok: false, transport: false, reason: 'not-permitted' };
       }
       return { ok: false, transport: true, reason: 'unreachable' };
     }
@@ -420,9 +422,6 @@ async function readPage(
         next = new URL(location, current);
       } catch {
         return { ok: false, transport: false, reason: 'redirect' };
-      }
-      if (privateHost(next.hostname)) {
-        return { ok: false, transport: false, reason: 'private-destination' };
       }
       const assessed = assessStep6Browse(next.href);
       if (!assessed.ok) return { ok: false, transport: false, reason: assessed.reason };
@@ -910,6 +909,8 @@ async function answerConversation(
   const webSearch = conversation.webSearch ?? options.webSearch ?? true;
   let browser: ConversationBrowser | null = null;
   let borrowedWarm = false;
+  let messages: ReturnType<typeof messagesTurnTools> | null = null;
+  let privateMessages = false;
   let usage: Step6TokenUsage | null = null;
   const toolTrace: string[] = [];
   const traceText = () => toolTrace.join('\n');
@@ -921,10 +922,27 @@ async function answerConversation(
     const gmailAvailable = Boolean(
       options.gmailBridge && conversation.requestId && conversation.payload.gmailGrant,
     );
+    const messagesConfig = options.browserEnv
+      ? readMessagesBrowserConfig(options.browserEnv)
+      : null;
+    const messagesAvailable =
+      conversation.payload.messagesAccess === true &&
+      Boolean(options.openMessagesBrowser || messagesConfig);
+    if (messagesAvailable) {
+      messages = messagesTurnTools(
+        options.openMessagesBrowser ?? (() => openMessagesBrowser(messagesConfig!)),
+      );
+    }
     const instructions = conversationSystemPrompt(
       conversation.nowMs,
       conversation.payload.instructions,
-      { webSearch, browser: browserAvailable, gmail: gmailAvailable },
+      {
+        webSearch,
+        browser: browserAvailable,
+        gmail: gmailAvailable,
+        messages: messagesAvailable,
+        messagesUnavailable: conversation.payload.messagesAccess === true && !messagesAvailable,
+      },
     );
     const input: unknown[] = [
       { role: 'developer', content: instructions },
@@ -957,7 +975,7 @@ async function answerConversation(
       const nearTimeout =
         Date.now() - startedAt >= CONVERSATION_TIMEOUT_MS - CONVERSATION_WRAP_UP_MS;
       const textOnly = step === CONVERSATION_MAX_MODEL_CALLS - 1 || nearSpend || nearTimeout;
-      const canSearch = !textOnly && webSearch && remainingSearches > 0;
+      const canSearch = !textOnly && webSearch && remainingSearches > 0 && !privateMessages;
       const call = await conversationCall(
         options,
         {
@@ -978,6 +996,8 @@ async function answerConversation(
                 webSearch: canSearch,
                 browser: browserAvailable,
                 gmail: gmailAvailable,
+                messages: messagesAvailable,
+                privateMessages,
               }),
           ...(canSearch ? { max_tool_calls: remainingSearches } : {}),
           tool_choice: textOnly ? 'none' : 'auto',
@@ -1064,9 +1084,25 @@ async function answerConversation(
       } else {
         input.push(...call.output);
       }
+      if (
+        messages &&
+        call.toolCalls.some(
+          (tool) => tool.name === 'messages_search' || tool.name === 'messages_read_thread',
+        )
+      ) {
+        // Keep retrieved private text out of other network tools for the remainder of this turn.
+        privateMessages = true;
+      }
       for (const tool of call.toolCalls) {
         let output: BrowserToolOutput = `Unknown tool ${tool.name}.`;
-        if (tool.name === 'read_page') {
+        if (
+          privateMessages &&
+          tool.name !== 'messages_search' &&
+          tool.name !== 'messages_read_thread'
+        ) {
+          output =
+            'Other network tools are unavailable after private Messages research in this turn.';
+        } else if (tool.name === 'read_page') {
           const url = typeof tool.args.url === 'string' ? tool.args.url : '';
           const page = await readPageForConversation(
             options,
@@ -1096,6 +1132,11 @@ async function answerConversation(
                 bound.signal,
               )
             : 'Gmail is not available for this turn.';
+          if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
+        } else if (tool.name === 'messages_search' || tool.name === 'messages_read_thread') {
+          output = messages
+            ? await messages.call(tool.name, tool.args, bound.signal)
+            : 'Messages are not available for this turn.';
           if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
         } else if (tool.name.startsWith('browser_')) {
           if (bound.signal.aborted) return withUsage({ kind: 'stopped' }, usage);
@@ -1143,6 +1184,7 @@ async function answerConversation(
     }
     return withUsage({ kind: 'refused', reason: 'read-failed' }, usage, traceText());
   } finally {
+    await messages?.close();
     if (browser && borrowedWarm) scheduleWarmBrowserClose();
     else if (browser) await browser.close().catch(() => undefined);
     bound.close();

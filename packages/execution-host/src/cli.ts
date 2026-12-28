@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createPrismaClient } from '@aicaa/db';
 import { createTestDatabase } from '@aicaa/db/testing';
 import type { ScriptedTurn } from '@aicaa/rocket-core';
+import { fetchConversationPage } from '@aicaa/s2-action';
 
 import { parseArgs, type HostArgs } from './args.js';
 import { takeDatabaseUrl } from './env.js';
@@ -170,10 +171,7 @@ export async function runHost(
             const response = await fetch(url, init);
             return { status: response.status, headers: response.headers, body: response.body };
           },
-          pageFetch: async (url, init) => {
-            const response = await fetch(url, init);
-            return { status: response.status, headers: response.headers, body: response.body };
-          },
+          pageFetch: fetchConversationPage,
           latch: fileStopLatch(),
           webSearch: conversation.webSearch !== false,
           browserEnv: workerEnv,

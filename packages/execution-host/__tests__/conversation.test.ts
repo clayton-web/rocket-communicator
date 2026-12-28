@@ -408,6 +408,66 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(JSON.stringify(bodies[0]?.tools)).not.toContain('gmail_search');
   });
 
+  it('exposes dedicated Messages reads only with a queued owner grant, never a send tool', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const thread = {
+      path: '/web/u/7/conversations/a',
+      name: 'Alex Example',
+      group: false,
+      unread: false,
+    };
+    let closes = 0;
+    const openMessagesBrowser = async () => ({
+      search: async () => ({ threads: [thread], more: false }),
+      read: async () => ({
+        thread,
+        nextOffset: null,
+        mayHaveOlder: false,
+        rows: [{ outgoing: false, text: 'Viewing booked', when: null, participant: null }],
+      }),
+      close: async () => {
+        closes += 1;
+      },
+    });
+    await planner([reply({ content: 'Hello' })], bodies, { openMessagesBrowser }).answer({
+      objective: 'Hello',
+      conversation: request(),
+    });
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_search');
+    bodies.length = 0;
+    const outcome = await planner(
+      [
+        reply({ tool_calls: [toolCall('messages_search', { query: 'Alex' })] }),
+        reply({ tool_calls: [toolCall('messages_read_thread', { thread_ref: 'm1' })] }),
+        reply({ content: 'Draft: Thanks for confirming.' }),
+      ],
+      bodies,
+      { openMessagesBrowser },
+    ).answer({
+      objective: 'Draft a reply to Alex',
+      conversation: request({ payload: { ...payload, messagesAccess: true } }),
+    });
+    expect(outcome.kind).toBe('answer');
+    expect(JSON.stringify(bodies[0]?.tools)).toContain('messages_search');
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_send');
+    expect(JSON.stringify(bodies[2]?.input)).toContain('Viewing booked');
+    expect(JSON.stringify(bodies[1]?.tools)).not.toContain('web_search');
+    expect(JSON.stringify(bodies[1]?.tools)).not.toContain('read_page');
+    expect(closes).toBe(1);
+  });
+
+  it('tells the model when queued Messages access has no configured worker', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    await planner([reply({ content: 'Messages unavailable' })], bodies).answer({
+      objective: 'Review my texts',
+      conversation: request({ payload: { ...payload, messagesAccess: true } }),
+    });
+    expect(JSON.stringify(bodies[0]?.input)).toContain(
+      'dedicated development browser is not configured',
+    );
+    expect(JSON.stringify(bodies[0]?.tools)).not.toContain('messages_search');
+  });
+
   it('caps a very long answer at 8,000 characters', async () => {
     const outcome = await planner([reply({ content: 'x'.repeat(12_000) })], []).answer({
       objective: 'q',
@@ -507,14 +567,18 @@ describe('conversation v2 planner (mocked provider)', () => {
     expect(bodies[1]?.context_management).toBeUndefined();
   });
 
-  it('refuses a private address without fetching, and still answers', async () => {
+  it.each([
+    'https://127.0.0.1/secret',
+    'https://bcres.paragonrels.com/',
+    'https://vancouver.craigslist.org/',
+  ])('refuses %s without fetching, and still answers', async (url) => {
     let fetched = 0;
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(
       [
         reply({
           content: null,
-          tool_calls: [toolCall('read_page', { url: 'https://127.0.0.1/secret' })],
+          tool_calls: [toolCall('read_page', { url })],
         }),
         reply({ content: 'I could not read that page, but generally...' }),
       ],
@@ -536,14 +600,12 @@ describe('conversation v2 planner (mocked provider)', () => {
   });
 
   it('reads a public host that was outside the old allowlist', async () => {
-    await withPage('Craigslist fixture listing: 2 bed in Mount Pleasant.', async (port) => {
+    await withPage('Public fixture listing: 2 bed in Mount Pleasant.', async (port) => {
       const outcome = await planner(
         [
           reply({
             content: null,
-            tool_calls: [
-              toolCall('read_page', { url: 'https://vancouver.craigslist.org/search/apa' }),
-            ],
+            tool_calls: [toolCall('read_page', { url: 'https://example.com/search/apa' })],
           }),
           reply({ content: 'One listing is a 2 bed in Mount Pleasant.' }),
         ],
@@ -558,7 +620,7 @@ describe('conversation v2 planner (mocked provider)', () => {
       ).answer({ objective: 'q', conversation: request() });
       expect(outcome.kind).toBe('browse');
       if (outcome.kind !== 'browse') return;
-      expect(outcome.host).toBe('vancouver.craigslist.org');
+      expect(outcome.host).toBe('example.com');
       expect(outcome.answer).toContain('Mount Pleasant');
     });
   });

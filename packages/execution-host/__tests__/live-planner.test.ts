@@ -273,7 +273,11 @@ describe('read-only conversation planner', () => {
     });
   });
 
-  it('refuses a redirect from a public host to a private address', async () => {
+  it.each([
+    'https://127.0.0.1/secret',
+    'https://vancouver.craigslist.org/',
+    'https://bcres.paragonrels.com/',
+  ])('refuses a redirect from a public host to %s', async (location) => {
     const fetched: string[] = [];
     const planner = createLivePlanner({
       apiKey: 'test-key',
@@ -288,7 +292,7 @@ describe('read-only conversation planner', () => {
       pageFetch: async (url, init) => {
         expect(init.redirect).toBe('manual');
         fetched.push(url);
-        return textResult(302, '', { location: 'https://127.0.0.1/secret' });
+        return textResult(302, '', { location });
       },
     });
     expect(await planner.answer({ objective: 'population' })).toMatchObject({
