@@ -448,12 +448,20 @@ export async function openMessagesBrowser(config: MessagesBrowserConfig): Promis
   if (!isMessagesProfile(config.userDataDir)) throw new Error('messages-profile-not-dedicated');
   const proxy = await startMessagesProxy(config.hosts);
   let context: BrowserContext | undefined;
+  let page: Page | undefined;
   let authenticationBlocked = false;
   async function close() {
     try {
-      await proxy.close();
-    } finally {
+      // Keep the transport available while Chromium closes its session.
+      // Avoid persisting a Messages tab that could be restored before routes are installed.
+      if (page && !page.isClosed()) {
+        await page
+          .goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 2_000 })
+          .catch(() => undefined);
+      }
       await context?.close();
+    } finally {
+      await proxy.close();
     }
   }
   try {
@@ -479,11 +487,21 @@ export async function openMessagesBrowser(config: MessagesBrowserConfig): Promis
     await active.route('**/*', async (route) => {
       if (messagesNetworkUrl(route.request().url(), config.hosts)) await route.continue();
       else {
-        const url = route.request().url();
+        const request = route.request();
+        const url = request.url();
         try {
-          if (new URL(url).hostname === 'accounts.google.com') authenticationBlocked = true;
+          // Background account checks, iframes and restored tabs are not sign-in redirects.
+          if (
+            page &&
+            request.isNavigationRequest() &&
+            request.resourceType() === 'document' &&
+            request.frame() === page.mainFrame() &&
+            new URL(url).hostname === 'accounts.google.com'
+          ) {
+            authenticationBlocked = true;
+          }
         } catch {
-          /* invalid destination remains blocked */
+          /* A request without an associated frame remains blocked. */
         }
         logBlocked(url);
         await route.abort();
@@ -496,28 +514,21 @@ export async function openMessagesBrowser(config: MessagesBrowserConfig): Promis
         socket.close();
       }
     });
-    // Reuse an inbox root if restored, never a saved conversation.
-    const page =
-      active
-        .pages()
-        .find((candidate) =>
-          /^https:\/\/messages\.google\.com\/web\/u\/\d{1,3}\/conversations\/?$/.test(
-            candidate.url(),
-          ),
-        ) ?? (await active.newPage());
+    // Session restoration can race route installation. Never reuse a restored tab.
+    page = await active.newPage();
     active.on('page', (other) => {
       if (other !== page) void other.close().catch(() => {});
     });
     for (const other of active.pages()) {
       if (other !== page) await other.close();
     }
-    if (!page.url().startsWith(ROOT + '/web/')) {
-      await page.goto(ROOT + '/web', { waitUntil: 'domcontentloaded', timeout: 12_000 });
-    }
+    await page.goto(ROOT + '/web', { waitUntil: 'domcontentloaded', timeout: 12_000 });
     await ready(page);
     return attachMessagesBrowser(page, close);
   } catch (error) {
     await close().catch(() => undefined);
+    // Explicit adapter diagnoses (including owner-intervention) take precedence.
+    if (error instanceof Error && error.message.startsWith('messages-')) throw error;
     if (authenticationBlocked) throw new Error('messages-authentication-required');
     throw error;
   }
