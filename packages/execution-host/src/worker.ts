@@ -1064,13 +1064,20 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
         note = ' transient_count=' + count + ' repeated=latched';
       } else {
         note = ' transient_count=' + count;
-        try {
-          await options.reconnectDatabase?.();
-        } catch {
-          // The stop check below then reads unreadable and keeps the stop path.
-        }
-        mode = (await stopPresent()) ? 'stop' : 'operational';
+        mode = 'operational';
       }
+    }
+    // Prisma keeps a server-closed connection unusable until $disconnect. The
+    // operational path and the repeated-failure latch both need a fresh
+    // connection: without it the 5th drop decides to stop and then cannot
+    // write execution_org_stop.
+    if (cls.transient) {
+      try {
+        await options.reconnectDatabase?.();
+      } catch {
+        // The stop check or latch write below then fails closed.
+      }
+      if (mode === 'operational' && (await stopPresent())) mode = 'stop';
     }
     console.error(
       'execution_host_error class=' +
