@@ -14,9 +14,6 @@ function assertIdentity(id: string, organizationId: string, taskId: string): voi
   }
 }
 
-/** Legacy 2,000-character cap still used by the G1 learning review prompt. */
-export const STEP6_OBJECTIVE_CAP = 2_000;
-
 /**
  * Queue storage cap for an ask. History recovery reads the owner's full message from this
  * row, so the stored prompt must hold ASK_MESSAGE_MAX plus "Owner:\n".

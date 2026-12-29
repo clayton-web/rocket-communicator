@@ -725,8 +725,3 @@ export async function applyLearningTurn(
     conflictDropped: picked.dropped,
   };
 }
-
-export function learningPromptSuffix(notice: string | null): string {
-  if (!notice) return '';
-  return '\n\nTell the owner briefly: ' + notice;
-}

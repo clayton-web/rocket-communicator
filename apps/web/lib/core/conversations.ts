@@ -1,7 +1,7 @@
 import type { DbClient } from '@aicaa/db';
 import { conversationTextRetained } from '@aicaa/rocket-core';
 
-import { ownerMessageFrom, turnKindOf } from './ask';
+import { heldRequestIds, ownerMessageFrom, queuedPrompts, turnKindOf } from './ask';
 import { STEP6_CONVERSATION_CAPABILITY } from './step6-queue';
 
 /**
@@ -40,56 +40,6 @@ interface ListRecord {
 function clipPreview(value: string): string {
   const trimmed = value.trim().replace(/\s+/g, ' ');
   return trimmed.length > PREVIEW_CHARS ? `${trimmed.slice(0, PREVIEW_CHARS)}…` : trimmed;
-}
-
-function safeJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-async function queuedPrompts(
-  db: DbClient,
-  organizationId: string,
-  requestIds: readonly string[],
-): Promise<Map<string, string>> {
-  const prompts = new Map<string, string>();
-  if (requestIds.length === 0) return prompts;
-  const rows = await db.$queryRawUnsafe<Array<{ task_id: string; turns: unknown }>>(
-    `
-    SELECT "task_id", "turns" FROM "execution_task_queue"
-    WHERE "organization_id" = $1
-      AND "control" IS NULL
-      AND "task_id" IN (SELECT jsonb_array_elements_text($2::jsonb))
-    `,
-    organizationId,
-    JSON.stringify(requestIds),
-  );
-  for (const row of rows) {
-    const turns = typeof row.turns === 'string' ? safeJson(row.turns) : row.turns;
-    const first = Array.isArray(turns) ? (turns[0] as unknown) : null;
-    const signals =
-      first && typeof first === 'object' ? (first as { signals?: unknown }).signals : null;
-    const domText =
-      signals && typeof signals === 'object' ? (signals as { domText?: unknown }).domText : null;
-    if (typeof domText === 'string') prompts.set(row.task_id, domText);
-  }
-  return prompts;
-}
-
-async function heldRequestIds(
-  db: DbClient,
-  organizationId: string,
-  requestIds: readonly string[],
-): Promise<Set<string>> {
-  if (requestIds.length === 0) return new Set();
-  const rows = await db.coreRetentionHold.findMany({
-    where: { organizationId, requestId: { in: [...requestIds] }, releasedAt: null },
-    select: { requestId: true },
-  });
-  return new Set(rows.map((row) => row.requestId));
 }
 
 function walkPreview(head: ListRecord, byId: Map<string, ListRecord>): ListRecord | null {
