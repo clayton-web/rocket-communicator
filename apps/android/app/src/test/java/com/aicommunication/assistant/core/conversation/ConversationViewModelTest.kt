@@ -365,6 +365,71 @@ class ConversationViewModelTest {
     }
 
     @Test
+    fun committedSpeechUsesTheOrdinaryAskPathAndParent() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Success(payload("r1", "completed", answer = "A"))
+        backend.askResults +=
+            OwnerApiResult.Success(payload("r2", "completed", answer = "B", parent = "r1"))
+        val vm = viewModel()
+        vm.start()
+        assertTrue(vm.sendCommittedSpeech("First spoken instruction"))
+        advanceUntilIdle()
+        assertTrue(vm.sendCommittedSpeech("Follow up by voice"))
+        advanceUntilIdle()
+        assertEquals(
+            listOf("First spoken instruction", "Follow up by voice"),
+            backend.asks.map { it.message }
+        )
+        assertEquals(listOf(null, "r1"), backend.asks.map { it.parent })
+        assertTrue(vm.isVoiceOrigin(vm.state.value.turns.last()))
+        vm.onDraftChanged("Typed continuation")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals("Typed continuation", backend.asks.last().message)
+        assertEquals("r2", backend.asks.last().parent)
+    }
+
+    @Test
+    fun spokenTranscriptStaysInTheComposerWhenARequestIsAlreadyRunning() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Success(payload("r1", "pending"))
+        backend.stateSequence("r1", OwnerApiResult.Success(payload("r1", "running")))
+        val vm = viewModel()
+        vm.start()
+        vm.onDraftChanged("Long job")
+        vm.send()
+        dispatcher.scheduler.runCurrent()
+        assertFalse(vm.sendCommittedSpeech("Spoken follow-up"))
+        assertEquals("Spoken follow-up", vm.state.value.draft)
+        assertEquals(1, backend.asks.size)
+        vm.onActivityStopped()
+    }
+
+    @Test
+    fun spokenTranscriptDoesNotOverwriteTypedComposerText() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.start()
+        vm.onDraftChanged("Typed already")
+        assertFalse(vm.sendCommittedSpeech("Spoken instead"))
+        assertEquals("Typed already", vm.state.value.draft)
+        assertTrue(backend.asks.isEmpty())
+    }
+
+    @Test
+    fun spokenRetryReusesTheSameIdempotencyKey() = runTest(dispatcher) {
+        backend.askResults += OwnerApiResult.Connectivity
+        backend.askResults += OwnerApiResult.Success(payload("r1", "completed", answer = "OK"))
+        val vm = viewModel()
+        vm.start()
+        assertTrue(vm.sendCommittedSpeech("Hello by voice"))
+        advanceUntilIdle()
+        val unsent = vm.state.value.turns.single()
+        vm.retry(unsent.key)
+        advanceUntilIdle()
+        assertEquals(listOf("key-1", "key-1"), backend.asks.map { it.key })
+        assertTrue(backend.confirms.isEmpty())
+        assertTrue(backend.cancels.isEmpty())
+    }
+
+    @Test
     fun attachmentsAreIgnoredWhenTheFlagIsOffAndCanBeSentWhenOn() = runTest(dispatcher) {
         val off = viewModel(attachments = false)
         off.addAttachments(listOf(PendingAttachment("content://x/1", "a.jpg", "image/jpeg", true)))

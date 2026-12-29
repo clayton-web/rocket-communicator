@@ -67,6 +67,11 @@ class ConversationViewModel(
     private var localCounter = 0
     private var started = false
     private var loading = false
+    private val voiceOriginKeys = mutableSetOf<String>()
+
+    /** Changes when the Owner opens a different thread or starts a new one. */
+    var conversationEpoch: Int = 0
+        private set
 
     /** Client status checks only. Backgrounding never cancels the server request. */
     private var activityForeground = true
@@ -215,6 +220,8 @@ class ConversationViewModel(
         follows.values.forEach { it.cancel() }
         follows.clear()
         pagingHeadId = null
+        voiceOriginKeys.clear()
+        conversationEpoch += 1
         threadStore.setLatestRequestId(null)
         _state.update {
             it.copy(
@@ -270,6 +277,8 @@ class ConversationViewModel(
     fun openThread(requestId: String) {
         follows.values.forEach { it.cancel() }
         follows.clear()
+        voiceOriginKeys.clear()
+        conversationEpoch += 1
         threadStore.setLatestRequestId(requestId)
         _state.update {
             it.copy(
@@ -281,6 +290,33 @@ class ConversationViewModel(
         }
         load()
     }
+
+    /**
+     * Submits a committed spoken transcript through the same ask path as typed text.
+     * Partial or cancelled speech never reaches this method.
+     */
+    fun sendCommittedSpeech(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val current = _state.value
+        // Keep typed composer text. The spoken transcript is offered for review instead.
+        if (current.draft.isNotBlank()) {
+            return false
+        }
+        onDraftChanged(trimmed)
+        if (!_state.value.canSend) {
+            // One request at a time, or attachments not sendable: keep the transcript
+            // in the composer so the Owner can review or send it. Never send twice.
+            return false
+        }
+        send()
+        val key = _state.value.turns.lastOrNull()?.key ?: return false
+        voiceOriginKeys += key
+        return true
+    }
+
+    fun isVoiceOrigin(turn: ConversationTurn): Boolean =
+        turn.key in voiceOriginKeys || (turn.requestId != null && turn.requestId in voiceOriginKeys)
 
     fun send() {
         val current = _state.value
@@ -449,6 +485,9 @@ class ConversationViewModel(
             is OwnerApiResult.Success -> {
                 val payload = sent.value
                 val id = payload.requestId
+                if (localKey in voiceOriginKeys && id != null) {
+                    voiceOriginKeys += id
+                }
                 replaceTurn(localKey) { t ->
                     t.updatedBy(payload).copy(
                         key = id ?: t.key,
