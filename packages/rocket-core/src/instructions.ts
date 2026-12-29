@@ -187,6 +187,17 @@ export const CORE_INSTRUCTION_CATALOG: readonly InstructionRecord[] = [
     revision: CURRENT_INSTRUCTION_REVISION,
     pin: '44537da2425cb0f1710bbfc7c9d3fa12e3ad1b8f095f79d727a7264971c6f1cb',
   },
+  {
+    id: 'contact-intelligence-lookup',
+    capabilityId: 'contact-intelligence-lookup',
+    capabilityVersion: '1',
+    audience: 'all',
+    home: 'packages/rocket-core/src/capability.ts',
+    pointer:
+      'Capability contact-intelligence-lookup instructions field in the code-defined registry.',
+    revision: CURRENT_INSTRUCTION_REVISION,
+    pin: '7e25b5625801c9aa5838a4335b8beaa36f87a0ea469a186ed92c5261dfb05e1e',
+  },
 ];
 
 function compareIds(left: string, right: string): number {

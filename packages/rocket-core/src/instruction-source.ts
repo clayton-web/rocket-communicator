@@ -1,5 +1,6 @@
 import {
   CANCEL_CAPABILITY,
+  CONTACT_INTELLIGENCE_LOOKUP_INSTRUCTIONS,
   REPORT_CAPABILITY,
   SYNTHETIC_AI_BROWSE_INSTRUCTIONS,
   SYNTHETIC_PAGE_READ_CAPABILITY,
@@ -17,6 +18,7 @@ export const INSTRUCTION_SOURCE_PINS = {
   report: '8c56fc06199a849c662dad2c16d7867e2c6ea1a911b55dfb683fc2751b8b2c1c',
   cancel: '69e1ecf6ffb52947373408063808bcadf154bdfdb985b6be5c595b7426429e64',
   'synthetic-ai-browse': 'c1f6841f656d59d7db9903dee57885b550b71257cba374762bf35bec2d2c080e',
+  'contact-intelligence-lookup': 'b536a008180b5b9a0c91a40125126d2bb7087df6c54d135c01aacf87d1675835',
 } as const;
 
 export type InstructionSourceId = keyof typeof INSTRUCTION_SOURCE_PINS;
@@ -28,6 +30,7 @@ export const INSTRUCTION_SOURCE_HOMES: Record<InstructionSourceId, string> = {
   report: 'packages/rocket-core/src/capability.ts',
   cancel: 'packages/rocket-core/src/capability.ts',
   'synthetic-ai-browse': 'packages/rocket-core/src/capability.ts',
+  'contact-intelligence-lookup': 'packages/rocket-core/src/capability.ts',
 };
 
 const CAPABILITY_TEXT: Record<string, string> = {
@@ -35,6 +38,7 @@ const CAPABILITY_TEXT: Record<string, string> = {
   report: REPORT_CAPABILITY.instructions,
   cancel: CANCEL_CAPABILITY.instructions,
   'synthetic-ai-browse': SYNTHETIC_AI_BROWSE_INSTRUCTIONS,
+  'contact-intelligence-lookup': CONTACT_INTELLIGENCE_LOOKUP_INSTRUCTIONS,
 };
 
 /** Pull one decision-register bullet. Returns null when the home has no such line. */

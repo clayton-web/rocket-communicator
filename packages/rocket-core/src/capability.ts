@@ -117,12 +117,34 @@ export const CANCEL_CAPABILITY: AgentCapability = {
   delegates: false,
 };
 
+export const CONTACT_INTELLIGENCE_LOOKUP_INSTRUCTIONS =
+  'Look up people and properties from recorded Professional Contact Intelligence. Keep multiple matches separate. Do not treat a contractually verified tenant as a confirmed current occupant without operational evidence. Do not treat an expired fixed term as tenancy termination. Do not assume a discovered property remains under management.';
+
+export const CONTACT_INTELLIGENCE_LOOKUP_CAPABILITY: AgentCapability = {
+  id: 'contact-intelligence-lookup',
+  version: '1',
+  kind: 'deterministic',
+  owningApplication: 'rocket-core',
+  description: 'Read-only Professional Contact Intelligence lookup.',
+  instructions: CONTACT_INTELLIGENCE_LOOKUP_INSTRUCTIONS,
+  permittedOrigins: [],
+  tools: [],
+  boundary: 'recorded contact intelligence rows only; no writes, no external document fetch',
+  expectedOutputs: ['lookup'],
+  verification: 'The lookup is a pure function of recorded rows and the owner query.',
+  budget: MS_A_BUDGET,
+  consequential: false,
+  enabled: true,
+  delegates: false,
+};
+
 /** The only registry. Adding an entry is a reviewed code change. */
 export const CORE_CAPABILITY_REGISTRY: readonly AgentCapability[] = [
   SYNTHETIC_PAGE_READ_CAPABILITY,
   REPORT_CAPABILITY,
   CANCEL_CAPABILITY,
   SYNTHETIC_AI_BROWSE_CAPABILITY,
+  CONTACT_INTELLIGENCE_LOOKUP_CAPABILITY,
 ];
 
 export function toWorkflowDefinition(capability: AgentCapability): WorkflowDefinition {

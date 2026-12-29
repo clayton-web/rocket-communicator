@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   CANCEL_CAPABILITY,
+  CONTACT_INTELLIGENCE_LOOKUP_CAPABILITY,
   CORE_STATUSES,
   REPORT_CAPABILITY,
   SYNTHETIC_AI_BROWSE_CAPABILITY,
@@ -102,6 +103,13 @@ describe('WP-AGENT-1 instruction source', () => {
       verifyExtractedInstruction({
         id: 'cancel',
         text: CANCEL_CAPABILITY.instructions,
+        digest: sha256,
+      }).ok,
+    ).toBe(true);
+    expect(
+      verifyExtractedInstruction({
+        id: 'contact-intelligence-lookup',
+        text: CONTACT_INTELLIGENCE_LOOKUP_CAPABILITY.instructions,
         digest: sha256,
       }).ok,
     ).toBe(true);

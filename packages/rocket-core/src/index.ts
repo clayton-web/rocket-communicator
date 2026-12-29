@@ -70,10 +70,61 @@ export {
   SYNTHETIC_AI_BROWSE_CAPABILITY,
   SYNTHETIC_AI_BROWSE_INSTRUCTIONS,
   SYNTHETIC_PAGE_READ_CAPABILITY,
+  CONTACT_INTELLIGENCE_LOOKUP_CAPABILITY,
+  CONTACT_INTELLIGENCE_LOOKUP_INSTRUCTIONS,
   toWorkflowDefinition,
   type AgentCapability,
   type CapabilityKind,
 } from './capability.js';
+
+export {
+  collapseWhitespace,
+  normalizePersonName,
+  normalizeEmail,
+  normalizePhone,
+  phonesMatch,
+  normalizeUnitKey,
+  normalizePropertyAddress,
+  addressKeysMatch,
+  type NormalizedPhone,
+  type NormalizedAddress,
+} from './contact-normalize.js';
+
+export {
+  CONTACT_VERIFICATION_STATUSES,
+  CONTACT_LOOKUP_KINDS,
+  parseContactLookupQuery,
+  resolveContactLookup,
+  formatContactLookupAnswer,
+  type ContactVerificationStatus,
+  type ContactLookupKind,
+  type ContactLookupQuery,
+  type ContactPartyRecord,
+  type ContactMethodRecord,
+  type ContactPropertyRecord,
+  type ContactUnitRecord,
+  type ContactDocumentRecord,
+  type ContactRelationshipRecord,
+  type ContactEvidenceRecord,
+  type ContactConflictRecord,
+  type ContactIntelligenceSnapshot,
+  type ContactAgreementReference,
+  type ContactRelationshipView,
+  type ContactPropertyView,
+  type ContactLookupMatch,
+  type ContactLookupResult,
+} from './contact-lookup.js';
+
+export {
+  validateContactIngestParty,
+  validateContactIngestProperty,
+  validateContactIngestDocument,
+  canonicalPropertyKey,
+  type ContactIngestPartyInput,
+  type ContactIngestPropertyInput,
+  type ContactIngestDocumentInput,
+  type ContactIngestValidation,
+} from './contact-ingest.js';
 
 export {
   selectCapability,
