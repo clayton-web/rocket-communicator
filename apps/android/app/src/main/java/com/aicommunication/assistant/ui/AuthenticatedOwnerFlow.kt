@@ -498,6 +498,8 @@ private fun conversationActions(viewModel: ConversationViewModel, onOpenActivity
         onAddAttachments = viewModel::addAttachments,
         onRemoveAttachment = viewModel::removeAttachment,
         onOpenAttachment = viewModel::openAttachment,
+        readEmailDraft = viewModel::readEmailDraft,
+        decideEmailDraft = viewModel::decideEmailDraft,
         onDismissBanner = viewModel::dismissBanner
     )
 

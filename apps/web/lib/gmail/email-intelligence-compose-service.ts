@@ -178,7 +178,7 @@ async function approvedReplyRecipient(
   return approved;
 }
 
-async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promise<{
+export async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promise<{
   accessToken: string;
   accountId: string;
   fromEmail: string;
@@ -213,10 +213,12 @@ async function requireSendCapability(ctx: OwnerEmailIntelligenceContext): Promis
 const UNRESOLVED_SEND_MESSAGE =
   'This send is awaiting reconciliation and will not be retried automatically.';
 
+type EventSendKind = Exclude<EmailIntelligenceSendKind, 'conversation'>;
+
 async function rejectIfUnresolvedSend(
   ctx: OwnerEmailIntelligenceContext,
   communicationEventId: string,
-  kind: EmailIntelligenceSendKind,
+  kind: EventSendKind,
 ): Promise<void> {
   const runtime = await loadDbRuntime();
   const unresolved = await runtime.findUnresolvedEmailIntelligenceSend(ctx.db, {
@@ -229,7 +231,7 @@ async function rejectIfUnresolvedSend(
   }
 }
 
-function submissionAmbiguous(failure: {
+export function submissionAmbiguous(failure: {
   code: string;
   ambiguous: boolean;
   httpStatus?: number;
@@ -462,7 +464,7 @@ async function recordDraftEditAudit(
   input: {
     eventId: string;
     accountId: string | null;
-    kind: EmailIntelligenceSendKind;
+    kind: EventSendKind;
     suggested: string;
     finalText: string;
   },
@@ -499,7 +501,7 @@ async function recordSendAudit(
     eventId: string;
     accountId: string | null;
     threadId: string;
-    sendKind: EmailIntelligenceSendKind;
+    sendKind: EventSendKind;
     status: EmailIntelligenceSendStatus;
     sendId: string;
     failureCode?: string | null;
@@ -725,7 +727,7 @@ async function executeOwnerSend(
   ctx: OwnerEmailIntelligenceContext,
   input: {
     communicationEventId: string;
-    kind: EmailIntelligenceSendKind;
+    kind: EventSendKind;
     idempotencyKey: string;
     fingerprintSource: string;
     suggested: string;

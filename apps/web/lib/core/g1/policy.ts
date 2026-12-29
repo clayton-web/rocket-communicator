@@ -1,21 +1,17 @@
 /**
  * G1 assistant policy (local prototype, synthetic data only).
  *
- * Source policy mirrors packages/s2-action/src/prohibited-sources.ts (OTD-09):
- * Craigslist, Paragon and MLS/realtor.ca are denied with no approval path.
- * Facebook is denied by the owner's standing comps rule (no Facebook Marketplace).
- * Restricted-source requests are redirected with the OTD-09 excerpt; links in text can be checked here.
+ * Facebook Marketplace stays denied by the owner's standing comps rule.
+ * Craigslist, Paragon and realtor.ca are not denied here: conversation may
+ * research accessible listings and an authorized Paragon session.
  */
 
 export interface DeniedSource {
-  readonly id: 'craigslist' | 'paragon' | 'mls' | 'facebook';
+  readonly id: 'facebook';
   readonly suffixes: readonly string[];
 }
 
 export const RELAY_DENIED_SOURCES: readonly DeniedSource[] = [
-  { id: 'craigslist', suffixes: ['craigslist.org', 'craigslist.ca', 'craigslist.com'] },
-  { id: 'paragon', suffixes: ['paragonrels.com'] },
-  { id: 'mls', suffixes: ['realtor.ca'] },
   { id: 'facebook', suffixes: ['facebook.com', 'fb.com', 'fb.me'] },
 ];
 
@@ -138,8 +134,7 @@ export function selectFolders(message: string): InstructionFolder[] {
  * to the existing approval flow. Harder tasks are marked 'deeper' (more context or reasoning).
  */
 export function routeTurn(message: string): RouteDecision {
-  // Conservative: any mention of a restricted source keeps the turn in Core, which explains the limit.
-  if (deniedSourcesIn(message).length > 0 || /\b(craigslist|paragon|mls)\b/i.test(message)) {
+  if (deniedSourcesIn(message).length > 0 || /\bfacebook marketplace\b/i.test(message)) {
     return { route: 'core_explains', reason: 'restricted_source' };
   }
   if (CONSEQUENTIAL_WORDS.test(message)) return { route: 'approval_flow', reason: 'consequential' };

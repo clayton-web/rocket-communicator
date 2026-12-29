@@ -220,3 +220,65 @@ paths:
             application/json:
               schema:
                 $ref: '../openapi.yaml#/components/schemas/ErrorResponse'
+  /api/v1/core/email-draft:
+    get:
+      operationId: getCoreEmailDraft
+      tags: [Core]
+      summary: Read an owned retained conversation email draft and its delivery state
+      parameters:
+        - name: requestId
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: Draft, sender, signature availability and send state
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreEmailDraftState'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '404':
+          $ref: '../components/responses.yaml#/components/responses/NotFound'
+    post:
+      operationId: decideCoreEmailDraft
+      tags: [Core]
+      summary: Explicit owner send or discard of one conversation draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, action, from, draft]
+              properties:
+                requestId:
+                  type: string
+                  maxLength: 64
+                action:
+                  type: string
+                  enum: [send, discard]
+                from:
+                  type: string
+                draft:
+                  $ref: '../openapi.yaml#/components/schemas/CoreEmailDraft'
+      responses:
+        '200':
+          description: Current state, including any previous or uncertain submission
+          content:
+            application/json:
+              schema:
+                $ref: '../openapi.yaml#/components/schemas/CoreEmailDraftState'
+        '400':
+          $ref: '../components/responses.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/responses.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: '../components/responses.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/responses.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/responses.yaml#/components/responses/Conflict'

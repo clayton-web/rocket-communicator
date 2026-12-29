@@ -112,6 +112,16 @@ export function priceGpt62Sol(usage: TokenUsage): PricedUsage {
   return priceUsage(GPT_62_SOL_PRICING.provider, GPT_62_SOL_PRICING.model, usage);
 }
 
+/** OpenAI web search: $10.00 / 1k calls. Search content tokens stay in model usage. */
+export const WEB_SEARCH_NANO_PER_CALL = 10_000_000;
+
+export function webSearchFeeNano(calls: number): number {
+  if (!Number.isSafeInteger(calls) || calls < 0) throw new Error('usage');
+  const nano = calls * WEB_SEARCH_NANO_PER_CALL;
+  if (!Number.isSafeInteger(nano)) throw new Error('usage');
+  return nano;
+}
+
 /**
  * Worst-case reservation for one model call: uncached input plus the output cap,
  * multiplied by concurrency and retries. Cached input is cheaper, so it is not used here.

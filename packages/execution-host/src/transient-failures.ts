@@ -22,7 +22,10 @@ export const TRANSIENT_FAILURE_WINDOW_MS = 10 * 60_000;
 
 /** Default location: the worker user's home (/home/rocket in the guest). */
 export function defaultTransientFailureFile(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.HOME && env.HOME.startsWith('/') ? env.HOME : '/home/rocket';
+  const home =
+    (env.HOME && env.HOME.length > 0 ? env.HOME : null) ??
+    (env.USERPROFILE && env.USERPROFILE.length > 0 ? env.USERPROFILE : null) ??
+    '/home/rocket';
   return path.join(home, '.local', 'state', 'rocket', 'transient-db-failures.json');
 }
 

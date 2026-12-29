@@ -20,6 +20,7 @@
 | **spend** | [**CoreSpend**](CoreSpend.md) |  |  [optional] |
 | **visibility** | [**CoreRunVisibility**](CoreRunVisibility.md) |  |  [optional] |
 | **answer** | **kotlin.String** | Worker answer text, once recorded (step6.readonly and ask turns). |  [optional] |
+| **hasEmailDraft** | **kotlin.Boolean** | Owner may open the editable email draft card. |  [optional] |
 | **parentRequestId** | **kotlin.String** | Ask turns only. The parent after cancelled turns were passed over. |  [optional] |
 
 

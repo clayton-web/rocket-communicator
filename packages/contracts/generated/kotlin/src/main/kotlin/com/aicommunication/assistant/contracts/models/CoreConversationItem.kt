@@ -33,6 +33,7 @@ import java.io.Serializable
  * @param parentRequestId 
  * @param message The owner's message while its queued turn is retained, checked against the stored digest.
  * @param answer 
+ * @param hasEmailDraft 
  * @param outcomeKind 
  * @param errorClass 
  * @param attachments Attachments sent with this turn. Omitted when there are none.
@@ -70,6 +71,9 @@ data class CoreConversationItem (
 
     @Json(name = "answer")
     val answer: kotlin.String? = null,
+
+    @Json(name = "hasEmailDraft")
+    val hasEmailDraft: kotlin.Boolean? = null,
 
     @Json(name = "outcomeKind")
     val outcomeKind: kotlin.String? = null,

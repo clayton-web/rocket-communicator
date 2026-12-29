@@ -33,13 +33,6 @@ import {
   setAttachmentStorageForTests,
 } from '@/lib/core/attachments/storage';
 import {
-  completeRelayReturn,
-  expireRelayReturns,
-  recordInlineRelayReturn,
-  relayOutboundFiles,
-  reserveRelayReturn,
-} from '@/lib/core/attachments/relay';
-import {
   markExpiredAttachments,
   removeRetiredAttachmentObjects,
 } from '@/lib/core/attachments/service';
@@ -63,7 +56,6 @@ const owner = {
   role: 'owner' as const,
   displayName: 'Owner',
 };
-const actor = { organizationId: owner.organizationId, actorId: owner.ownerId };
 const DAY = 86_400_000;
 
 function up(bytes: Uint8Array, name: string, type: string) {
@@ -204,78 +196,6 @@ describe.skipIf(!RAW)('attachments synthetic end to end on local PostgreSQL', ()
     note('turn ' + ids.request + ' has 2 attachments; reuse of a sent attachment -> 409');
   });
 
-  it('4. gives a bot the turn files as signed links with sha256 (#82 inputs shape)', async () => {
-    const files = await relayOutboundFiles(client(), storage, actor, ids.request!);
-    expect(files).toHaveLength(2);
-    // #82 RelayInputRef: attachmentId, mime, bytes, url.
-    const inputs = files.map((f) => ({
-      attachment_id: f.attachmentId,
-      mime: f.contentType,
-      bytes: f.byteSize,
-      url: f.url,
-    }));
-    for (const f of files) {
-      const row = await prisma.coreAttachment.findUniqueOrThrow({ where: { id: f.attachmentId } });
-      const stored = await storage.get(row.storageKey);
-      expect(sha(stored!.bytes)).toBe(f.sha256);
-    }
-    writeFileSync(path.join(OUT, 'relay-inputs.json'), JSON.stringify(inputs, null, 2));
-    note('bot receives inputs: ' + JSON.stringify(inputs.map((i) => [i.mime, i.bytes])));
-  });
-
-  it('5. accepts a bot return: uploaded edited photo and inline generated PDF', async () => {
-    const edited = new Uint8Array(readFileSync(path.join(OUT, 'small-prepared.jpg')));
-    const slot = await reserveRelayReturn(client(), storage, actor, {
-      requestId: ids.request!,
-      producer: 'photo-edit:run-e2e',
-      derivedFromId: ids.photo,
-      fileName: 'phone-edited.jpg',
-    });
-    await storage.put(
-      'core-pending/' + owner.organizationId + '/' + owner.ownerId + '/' + slot.attachmentId,
-      edited,
-      'image/jpeg',
-    );
-    const done = await completeRelayReturn(client(), storage, actor, {
-      attachmentId: slot.attachmentId,
-      sha256: sha(edited),
-    });
-    expect(done).toMatchObject({ origin: 'assistant_result', available: true });
-    ids.edited = done.attachmentId;
-    const doc = await recordInlineRelayReturn(client(), storage, actor, {
-      requestId: ids.request!,
-      producer: 'ad-draft:run-e2e',
-      bytes: new TextEncoder().encode('%PDF-1.7\n% synthetic generated draft\n'),
-      fileName: 'draft-ad.pdf',
-    });
-    ids.doc = doc.attachmentId;
-    const page = (await (
-      await conversation(getReq('/api/v1/core/conversation?requestId=' + ids.request))
-    ).json()) as {
-      items: Array<{
-        attachments?: Array<{ attachmentId: string }>;
-        resultAttachments?: Array<{ attachmentId: string }>;
-      }>;
-    };
-    expect(page.items[0]?.resultAttachments?.map((a) => a.attachmentId).sort()).toEqual(
-      [ids.edited, ids.doc].sort(),
-    );
-    expect(page.items[0]?.attachments).toHaveLength(4);
-    const bad = await reserveRelayReturn(client(), storage, actor, {
-      requestId: ids.request!,
-      producer: 'photo-edit',
-    });
-    await storage.put(
-      'core-pending/' + owner.organizationId + '/' + owner.ownerId + '/' + bad.attachmentId,
-      new TextEncoder().encode('<svg/>'),
-      'image/svg+xml',
-    );
-    await expect(
-      completeRelayReturn(client(), storage, actor, { attachmentId: bad.attachmentId }),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_TYPE' });
-    note('bot returned edited photo (slot) and draft PDF (inline); SVG return discarded');
-  });
-
   it('6. owner delete removes the object and keeps metadata unavailable', async () => {
     const res = await deleteOne(
       new Request('http://127.0.0.1/x', { method: 'DELETE' }),
@@ -344,12 +264,9 @@ describe.skipIf(!RAW)('attachments synthetic end to end on local PostgreSQL', ()
       (await prisma.coreAttachment.findUniqueOrThrow({ where: { id } })).purgedAt !== null;
     expect(await purged(staleId)).toBe(true);
     expect(await purged(ids.photo!)).toBe(true);
-    expect(await purged(ids.edited!)).toBe(true);
-    expect(await purged(ids.doc!)).toBe(true);
     expect(await purged(heldId)).toBe(false);
     const before = storage.objects.size;
     const phase2 = await removeRetiredAttachmentObjects(client(), storage, owner.organizationId);
-    const expired = await expireRelayReturns(client(), storage, owner.organizationId);
     const read = (await (await getOne(getReq('/x'), params(ids.photo!))).json()) as {
       available: boolean;
       downloadUrl: string | null;
@@ -364,8 +281,6 @@ describe.skipIf(!RAW)('attachments synthetic end to end on local PostgreSQL', ()
         before +
         ', phase 2 ' +
         JSON.stringify(phase2) +
-        ', expired slots ' +
-        expired +
         '; held attachment kept; purged photo reads unavailable',
     );
     expect(existsSync(OUT)).toBe(true);

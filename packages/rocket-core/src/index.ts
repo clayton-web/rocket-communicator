@@ -147,6 +147,8 @@ export {
   priceGpt62Sol,
   priceUsage,
   usdToNano,
+  WEB_SEARCH_NANO_PER_CALL,
+  webSearchFeeNano,
   type PricedUsage,
   type TokenUsage as PricedTokenUsage,
 } from './pricing.js';
@@ -320,3 +322,13 @@ export {
   conversationRetentionCutoff,
   conversationTextRetained,
 } from './retention.js';
+
+export {
+  parseConversationEmailDraft,
+  encodeConversationEmailDraft,
+  decodeConversationEmailDraft,
+  conversationEmailDraftText,
+  conversationEmailDraftHistory,
+  conversationEmailEditMetrics,
+  type ConversationEmailDraft,
+} from './email-draft.js';

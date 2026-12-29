@@ -13,6 +13,7 @@
 | **pendingApproval** | [**CorePendingApproval**](CorePendingApproval.md) |  |  [optional] |
 | **spend** | [**CoreSpend**](CoreSpend.md) |  |  [optional] |
 | **visibility** | [**CoreRunVisibility**](CoreRunVisibility.md) |  |  [optional] |
+| **hasEmailDraft** | **kotlin.Boolean** |  |  [optional] |
 
 
 

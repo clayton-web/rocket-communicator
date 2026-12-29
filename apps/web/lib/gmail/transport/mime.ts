@@ -470,7 +470,21 @@ export function buildMimeMessage(
   const now = options.now ?? new Date();
 
   const fromHeader = formatAddressHeader('From', message.from, 'sender');
-  const toHeader = formatAddressHeader('To', message.to, 'recipient');
+  const addressList = (name: string, addresses: OutboundAddress[]) =>
+    foldHeaderLine(
+      name +
+        ': ' +
+        addresses
+          .map((address) =>
+            formatAddressHeader(name, address, 'recipient')
+              .slice(name.length + 2)
+              .replace(/\r\n[ \t]+/g, ' '),
+          )
+          .join(', '),
+    );
+  const toHeader = message.additionalTo?.length
+    ? addressList('To', [message.to, ...message.additionalTo])
+    : formatAddressHeader('To', message.to, 'recipient');
   const subjectHeader = encodeUnstructuredHeader('Subject', message.subject);
 
   const senderDomain =
@@ -490,6 +504,8 @@ export function buildMimeMessage(
     `Message-ID: <${messageId}>`,
     fromHeader,
     toHeader,
+    ...(message.cc?.length ? [addressList('Cc', message.cc)] : []),
+    ...(message.bcc?.length ? [addressList('Bcc', message.bcc)] : []),
     subjectHeader,
   ];
 

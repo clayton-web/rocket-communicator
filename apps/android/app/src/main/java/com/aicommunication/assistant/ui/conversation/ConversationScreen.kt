@@ -132,6 +132,22 @@ data class ConversationActions(
     val onAddAttachments: (List<PendingAttachment>) -> Unit = {},
     val onRemoveAttachment: (String) -> Unit = {},
     val onOpenAttachment: (String) -> Unit = {},
+    val readEmailDraft: suspend (
+        String
+    ) -> com.aicommunication.assistant.core.CoreEmailDraftState? = { null },
+    val decideEmailDraft: suspend (
+        String,
+        String,
+        String,
+        com.aicommunication.assistant.core.CoreEmailDraft
+    ) -> com.aicommunication.assistant.network.OwnerApiResult<
+        com.aicommunication.assistant.core.CoreEmailDraftState
+        > =
+        { _, _, _, _ ->
+            com.aicommunication.assistant.network.OwnerApiResult.Unexpected(
+                "email draft unavailable"
+            )
+        },
     val onDismissBanner: () -> Unit = {}
 )
 
@@ -622,7 +638,9 @@ private fun AssistantPart(
             TurnPhase.NeedsApproval -> ApprovalCard(turn, busy, actions, signer)
             TurnPhase.Answered -> {
                 val answer = turn.answer
-                if (answer.isNullOrBlank()) {
+                if (turn.hasEmailDraft && turn.requestId != null) {
+                    EmailDraftCard(turn.requestId, answer.orEmpty(), actions)
+                } else if (answer.isNullOrBlank()) {
                     StatusLine(stringResource(R.string.conversation_done), progress = false)
                 } else {
                     RichAnswer(answer)

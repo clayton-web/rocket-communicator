@@ -4,7 +4,7 @@ import { GmailSendRawError, sendRawMessage, type GmailSendRawResponse } from '..
 import { buildMimeMessage, toBase64Url, type MimeBuildOptions } from './mime';
 import type { OutboundMimeMessage } from './outbound-types';
 
-export type GmailTransportDeliveryPath = HandoffDeliveryPath | 'gmail_reply';
+export type GmailTransportDeliveryPath = HandoffDeliveryPath | 'gmail_reply' | 'gmail_compose';
 import {
   classifyGmailSendHttpStatus,
   classifyMimeError,
