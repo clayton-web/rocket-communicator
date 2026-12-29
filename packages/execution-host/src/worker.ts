@@ -131,7 +131,8 @@ export interface ExecutionHostOptions {
   readonly queue: TaskQueue;
   readonly organizationId: string;
   readonly workerId: string;
-  readonly launcher: SlotLauncher;
+  /** Scripted test fixture; absent on live hosts. */
+  readonly launcher?: SlotLauncher;
   readonly wake?: WakeLock;
   readonly usage?: UsageRecorder;
   readonly now: () => number;
@@ -373,7 +374,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
           task.status === 'running' ||
           task.status === 'awaiting_approval',
       );
-    options.launcher.stop?.();
+    options.launcher?.stop?.();
     halted = true;
     if (!live) return;
     graceful = true;
@@ -395,7 +396,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
 
   async function applyControl(control: QueueControl, now: number): Promise<void> {
     if (control.kind === 'stop_everything') {
-      options.launcher.stop?.();
+      options.launcher?.stop?.();
       halted = true;
       graceful = true;
       await coordinator.stopEverything(now);
@@ -403,7 +404,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       return;
     }
     if (control.kind === 'kill') {
-      options.launcher.stop?.();
+      options.launcher?.stop?.();
       await coordinator.kill();
       if (options.orgStop) halted = true;
       await recordOrgStop('kill', now);
@@ -492,7 +493,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   async function cancelTask(taskId: string, reason: string): Promise<void> {
-    options.launcher.abort?.(taskId);
+    options.launcher?.abort?.(taskId);
     remember(taskId, reason);
     await coordinator.cancel(taskId);
   }
@@ -508,7 +509,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   function abortTerminalInFlight(): void {
     for (const task of coordinator.tasks()) {
       if (!inflight.has(task.id) || !TERMINAL.has(task.status)) continue;
-      options.launcher.abort?.(task.id);
+      options.launcher?.abort?.(task.id);
     }
   }
 
@@ -525,7 +526,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       console.error(suspended ? 'guest_firewall_suspended' : 'guest_firewall_resumed');
     }
     suspendedBefore = suspended;
-    options.launcher.pauseForwards?.(suspended);
+    options.launcher?.pauseForwards?.(suspended);
     return suspended;
   }
 
@@ -857,6 +858,12 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       leaseMs: LEASE_MS,
     });
     for (const row of claimed) {
+      // The confined S2 cycle is retired. No live host runs scripted or scenario rows.
+      if (row.scenario !== null || (!launcher && row.capabilityId !== STEP6_READONLY_CAPABILITY)) {
+        remember(row.taskId, 'legacy-execution-retired');
+        await queue.finish(row.id, options.workerId, 'refused');
+        continue;
+      }
       if (row.capabilityId === STEP6_READONLY_CAPABILITY) {
         await answerStep6(row);
         continue;
@@ -886,6 +893,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
   }
 
   function launchAssigned(): void {
+    if (!launcher) return;
     for (const task of coordinator.tasks()) {
       if (launched.has(task.id) || inflight.has(task.id)) continue;
       if (task.slotIndex === null || !task.profileDir || !task.runDir || !task.uid) continue;
@@ -1001,7 +1009,7 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
    * It never deletes or overrides a stop.
    */
   async function shutdown(nowMs: number, mode: 'stop' | 'operational' = 'stop'): Promise<void> {
-    options.launcher.stop?.();
+    options.launcher?.stop?.();
     let operationalFailed = false;
     if (mode === 'operational' && coordinator.interruptAll !== undefined) {
       // Fail-safe (PR73 review F1): any error on the operational path takes the stop path.
@@ -1103,6 +1111,11 @@ export function createExecutionHost(options: ExecutionHostOptions): ExecutionHos
       leaseMs: LEASE_MS,
     });
     for (const control of controls) {
+      if (!launcher && (control.kind === 'approve' || control.kind === 'redirect')) {
+        if (control.taskId) remember(control.taskId, 'legacy-execution-retired');
+        await queue.finish(control.id, options.workerId, 'refused');
+        continue;
+      }
       await applyControl(control, now);
       await queue.finish(control.id, options.workerId, 'finished');
     }

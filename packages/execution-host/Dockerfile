@@ -1,6 +1,5 @@
-# Execution host image. Fixture mode does not open a database URL and does not
-# start a browser. Live mode reads the URL from the env var named by
-# --database-url-env. This image does not contain that URL.
+# Execution host image. Supply an explicit worker ID, organization and
+# database configuration to run live. The image contains no credentials.
 FROM node:22-bookworm-slim
 
 RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
@@ -23,4 +22,4 @@ USER node
 WORKDIR /app/packages/execution-host
 
 # 2 slots. The guest this image is meant for has 4 CPUs, 6 GB RAM, and 40 GB disk.
-CMD ["node", "dist/cli.js", "--fixture", "--once", "--slots", "2"]
+CMD ["node", "dist/cli.js", "--live"]

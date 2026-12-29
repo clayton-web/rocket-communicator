@@ -5,8 +5,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { createPrismaClient } from '@aicaa/db';
-import { createTestDatabase } from '@aicaa/db/testing';
-import type { ScriptedTurn } from '@aicaa/rocket-core';
 import { fetchConversationPage, readConversationAuthorizedSourceHosts } from '@aicaa/s2-action';
 
 import { parseArgs, type HostArgs } from './args.js';
@@ -20,9 +18,7 @@ import {
 import { readStep6SpendConfig } from './step6-spend.js';
 import { readConversationConfig } from './conversation.js';
 import { readGmailBridge } from './gmail-bridge.js';
-import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
-import { createMemoryQueue, type EnqueueTask } from './queue.js';
 import {
   guestFirewallSuspended,
   isolatedDevHost,
@@ -51,28 +47,11 @@ export function exitStatusForError(message: string): number {
   return FIREWALL_STOP_ERRORS.has(message) ? ORG_STOP_EXIT_STATUS : 1;
 }
 
-interface FixtureTask {
-  id?: string;
-  taskId: string;
-  capabilityId: string;
-  provider?: string | null;
-  modelId?: string | null;
-  turns: ScriptedTurn[];
-  operationKey?: string | null;
-  payloadDigest?: string | null;
-  scenario?: string | null;
-  actionKind?: string | null;
-  method?: string | null;
-  targetUrl?: string | null;
-  recipient?: string | null;
-  threadRef?: string | null;
-}
-
 const KNOWN_ERRORS = new Set([
   'credentials_on_argv',
-  'credentials_in_fixture',
   'database_url_env_name',
   'database_url_missing',
+  'live_mode_required',
   'database_connection_failed',
   'slot_count',
   'usage_cost',
@@ -84,70 +63,12 @@ const KNOWN_ERRORS = new Set([
   'guest_firewall_unverified',
 ]);
 
-function loadFixture(file: string, organizationId: string, nowMs: number): EnqueueTask[] {
-  const text = readFileSync(file, 'utf8');
-  if (/postgres(ql)?:\/\//i.test(text) || text.includes('eyJ'))
-    throw new Error('credentials_in_fixture');
-  const parsed = JSON.parse(text) as { tasks?: FixtureTask[] };
-  return (parsed.tasks ?? []).map((task) => ({
-    id: task.id ?? task.taskId,
-    organizationId,
-    taskId: task.taskId,
-    capabilityId: task.capabilityId,
-    provider: task.provider ?? null,
-    modelId: task.modelId ?? null,
-    turns: task.turns,
-    operationKey: task.operationKey ?? null,
-    payloadDigest: task.payloadDigest ?? null,
-    scenario: task.scenario ?? null,
-    actionKind: task.actionKind ?? null,
-    method: task.method ?? null,
-    targetUrl: task.targetUrl ?? null,
-    recipient: task.recipient ?? null,
-    threadRef: task.threadRef ?? null,
-    nowMs,
-  }));
-}
-
 export async function runHost(
   args: HostArgs,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<HostReport> {
   const root = args.root || mkdtempSync(path.join(tmpdir(), 'rocket-execution-'));
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const nowMs = Date.now();
-  const launch: ScenarioLaunch | undefined =
-    args.mode === 'live'
-      ? async (scenario, options) => {
-          const { launchScenario } = await import('@aicaa/s2-action');
-          return launchScenario(scenario, options);
-        }
-      : undefined;
-  const launcher = createSlotLauncher({ root, launch });
-  if (args.mode === 'fixture') {
-    const db = await createTestDatabase();
-    try {
-      const queue = createMemoryQueue();
-      if (args.fixtureFile) {
-        for (const task of loadFixture(args.fixtureFile, args.organizationId, nowMs)) {
-          await queue.enqueue(task);
-        }
-      }
-      return await runOnDatabase(db.prisma, {
-        organizationId: args.organizationId,
-        queue,
-        workerId: args.workerId,
-        slots: args.slots,
-        root,
-        now: () => nowMs,
-        launcher,
-        once: args.once || !args.fixtureFile,
-        guestFirewall: async () => 'present',
-      });
-    } finally {
-      await db.close();
-    }
-  }
   const stop = new AbortController();
   const workerEnv = plannerEnvironment(env, (file) => {
     try {
@@ -200,7 +121,6 @@ export async function runHost(
       slots: args.slots,
       root,
       now: () => Date.now(),
-      launcher,
       once: args.once,
       signal: stop.signal,
       guestFirewall: isolatedDevHost(workerEnv)

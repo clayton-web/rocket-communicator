@@ -30,7 +30,7 @@ import {
   STEP6_ANSWER_NOTE_MAX,
   type ConversationConfig,
 } from './conversation.js';
-import { createSlotLauncher, type SlotLauncher } from './launcher.js';
+import type { SlotLauncher } from './launcher.js';
 import type { TaskQueue } from './queue.js';
 import { claimHostApproval } from './approval-claim.js';
 import type { OrgStopReason } from './org-stop.js';
@@ -49,6 +49,7 @@ export interface SessionOptions {
   readonly slots?: 1 | 2 | 3;
   readonly root: string;
   readonly now: () => number;
+  /** Scripted coordinator fixture for tests; the live CLI never supplies it. */
   readonly launcher?: SlotLauncher;
   readonly wake?: WakeLock;
   readonly once?: boolean;
@@ -359,15 +360,15 @@ export async function runOnDatabase(db: DbClient, options: SessionOptions): Prom
     queue: options.queue,
     organizationId: options.organizationId,
     workerId,
-    launcher: options.launcher ?? createSlotLauncher({ root: options.root }),
+    launcher: options.launcher,
     wake: options.wake ?? createWakeLock(),
     now: options.now,
     durable: true,
     beforeStep: refreshSpend,
     afterTick,
-    approvals: {
-      claim: (input, commit) => claimHostApproval(db, input, commit),
-    },
+    approvals: options.launcher
+      ? { claim: (input, commit) => claimHostApproval(db, input, commit) }
+      : undefined,
     orgStop: {
       isSet: async () => (await readOrgStop(db, options.organizationId)) !== null,
       set: async (reason: OrgStopReason, atMs: number) => {

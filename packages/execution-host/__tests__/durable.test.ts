@@ -16,11 +16,14 @@ import { blankSignals, LIVENESS_STALE_MS, type ScriptedTurn } from '@aicaa/rocke
 import { deriveOperationKey } from '../src/operation-key.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { parseArgs } from '../src/args.js';
-import { runHost } from '../src/cli.js';
 import { createPostgresQueue, type SqlClient } from '../src/pg-queue.js';
 import { createMemoryQueue } from '../src/queue.js';
-import { runOnDatabase } from '../src/session.js';
+import { runOnDatabase, type SessionOptions } from '../src/session.js';
+import { createSlotLauncher } from './fixture-launcher.js';
+
+function runScriptedFixture(db: Parameters<typeof runOnDatabase>[0], options: SessionOptions) {
+  return runOnDatabase(db, { ...options, launcher: createSlotLauncher({ root: options.root }) });
+}
 
 function sha(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -192,7 +195,7 @@ describe('durable execution host', () => {
       nowMs: 0,
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-kill-'));
-    const report = await runOnDatabase(db.prisma, {
+    const report = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -430,7 +433,7 @@ describe('durable execution host', () => {
       },
     });
     const workerId = `wctl${stamp}`;
-    const first = await runOnDatabase(db.prisma, {
+    const first = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -692,7 +695,7 @@ describe('durable execution host', () => {
       nowMs: now,
     });
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-apr-'));
-    const report = await runOnDatabase(db.prisma, {
+    const report = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -804,7 +807,7 @@ describe('durable execution host', () => {
       const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-latch-'));
       const target = `https://10.88.1.1:8443/${reason}-${stamp}`;
-      await runOnDatabase(db.prisma, {
+      await runScriptedFixture(db.prisma, {
         guestFirewall: async () => 'present',
         organizationId: org,
         queue,
@@ -851,7 +854,7 @@ describe('durable execution host', () => {
         nowMs: 2,
       });
       for (const workerId of [workerA, workerB]) {
-        const restarted = await runOnDatabase(db.prisma, {
+        const restarted = await runScriptedFixture(db.prisma, {
           guestFirewall: async () => 'present',
           organizationId: org,
           queue,
@@ -878,7 +881,7 @@ describe('durable execution host', () => {
         `DELETE FROM "execution_org_stop" WHERE "organization_id" = $1`,
         org,
       );
-      const resumed = await runOnDatabase(db.prisma, {
+      const resumed = await runScriptedFixture(db.prisma, {
         guestFirewall: async () => 'present',
         organizationId: org,
         queue,
@@ -941,7 +944,7 @@ describe('durable execution host', () => {
       nowMs: 0,
     });
     const workerA = `wca${stamp}`;
-    const first = await runOnDatabase(db.prisma, {
+    const first = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -998,7 +1001,7 @@ describe('durable execution host', () => {
       `DELETE FROM "execution_org_stop" WHERE "organization_id" = $1`,
       org,
     );
-    const resumed = await runOnDatabase(db.prisma, {
+    const resumed = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -1092,7 +1095,7 @@ describe('durable execution host', () => {
     const queue = createPostgresQueue(db.prisma as unknown as SqlClient);
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-both-'));
     const target = `https://10.88.1.1:8443/both-${stamp}`;
-    await runOnDatabase(db.prisma, {
+    await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -1131,7 +1134,7 @@ describe('durable execution host', () => {
       ],
       nowMs: 2,
     });
-    const refused = await runOnDatabase(db.prisma, {
+    const refused = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -1149,7 +1152,7 @@ describe('durable execution host', () => {
       `UPDATE "execution_host_liveness" SET "graceful_stop_at" = NULL WHERE "worker_id" = $1`,
       workerId,
     );
-    const resumed = await runOnDatabase(db.prisma, {
+    const resumed = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -1233,7 +1236,7 @@ describe('durable execution host', () => {
         expiresAt: new Date(now + 60_000),
       },
     });
-    const report = await runOnDatabase(db.prisma, {
+    const report = await runScriptedFixture(db.prisma, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue,
@@ -1274,23 +1277,4 @@ describe('durable execution host', () => {
       (await db.prisma.coreApproval.findFirst({ where: { id: approval.id } }))?.hostClaimedTaskId,
     ).toBeNull();
   });
-
-  it('runs the fixture CLI without a database URL', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'rocket-fixture-'));
-    const report = await runHost(
-      parseArgs([
-        '--fixture',
-        '--once',
-        '--slots',
-        '2',
-        '--root',
-        root,
-        '--worker-id',
-        'fixture-cli',
-      ]),
-    );
-    expect(report.durable).toBe(true);
-    expect(report.slots).toBe(2);
-    expect(report.launches).toEqual([]);
-  }, 180_000);
 });
