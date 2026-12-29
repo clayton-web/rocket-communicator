@@ -7,7 +7,7 @@ export {
   pathOnlyEnv,
   takeDatabaseUrl,
 } from './env.js';
-export { createSlotLauncher, type SlotLaunchRequest, type SlotLauncher } from './launcher.js';
+export type { SlotLaunchRequest, SlotLauncher } from './launcher.js';
 export { deriveOperationKey, intendedOperationKey } from './operation-key.js';
 export { createPostgresQueue } from './pg-queue.js';
 export { CLAIM_CONTROLS_SQL, CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from './queue.js';

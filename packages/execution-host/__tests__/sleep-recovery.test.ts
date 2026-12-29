@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWakeLock } from '../src/caffeinate.js';
 import { classifyDatabaseError } from '../src/db-transient.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { createMemoryQueue, type TaskQueue } from '../src/queue.js';
 import {
   defaultTransientFailureFile,

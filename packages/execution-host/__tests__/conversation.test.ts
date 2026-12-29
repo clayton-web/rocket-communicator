@@ -30,7 +30,7 @@ import {
   readConversationConfig,
   type ConversationPayload,
 } from '../src/conversation.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { PAGE_TEXT_BUDGET_CHARS, pageReadableText, selectRelevantText } from '../src/page-text.js';
 import {
   createLivePlanner,
