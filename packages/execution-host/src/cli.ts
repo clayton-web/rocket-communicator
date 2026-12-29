@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createPrismaClient } from '@aicaa/db';
 import { createTestDatabase } from '@aicaa/db/testing';
 import type { ScriptedTurn } from '@aicaa/rocket-core';
+import { fetchConversationPage, readConversationAuthorizedSourceHosts } from '@aicaa/s2-action';
 
 import { parseArgs, type HostArgs } from './args.js';
 import { takeDatabaseUrl } from './env.js';
@@ -18,14 +19,19 @@ import {
 } from './live-planner.js';
 import { readStep6SpendConfig } from './step6-spend.js';
 import { readConversationConfig } from './conversation.js';
+import { readGmailBridge } from './gmail-bridge.js';
 import { createSlotLauncher, type ScenarioLaunch } from './launcher.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import { createMemoryQueue, type EnqueueTask } from './queue.js';
-import { guestFirewallSuspended, verifyInstalledGuestFirewall } from './guest-firewall.js';
+import {
+  guestFirewallSuspended,
+  isolatedDevHost,
+  verifyInstalledGuestFirewall,
+} from './guest-firewall.js';
 import { classifyDatabaseError } from './db-transient.js';
 import { runOnDatabase } from './session.js';
 import { defaultTransientFailureFile, fileTransientFailureLog } from './transient-failures.js';
-import type { HostReport } from './worker.js';
+import { readPollMs, type HostReport } from './worker.js';
 
 /** A stop exit. systemd RestartPreventExitStatus must include this. */
 export const ORG_STOP_EXIT_STATUS = 77;
@@ -153,6 +159,7 @@ export async function runHost(
   const plannerConfig = readLivePlannerConfig(workerEnv);
   const step6Spend = readStep6SpendConfig(workerEnv);
   const conversation = readConversationConfig(workerEnv);
+  const authorizedSourceHosts = readConversationAuthorizedSourceHosts(workerEnv);
   const livePlanner =
     plannerConfig.enabled && plannerConfig.apiKey
       ? createLivePlanner({
@@ -165,11 +172,13 @@ export async function runHost(
             const response = await fetch(url, init);
             return { status: response.status, headers: response.headers, body: response.body };
           },
-          pageFetch: async (url, init) => {
-            const response = await fetch(url, init);
-            return { status: response.status, headers: response.headers, body: response.body };
-          },
+          pageFetch: (url, init) => fetchConversationPage(url, init, authorizedSourceHosts),
+          authorizedSourceHosts,
           latch: fileStopLatch(),
+          webSearch: conversation.webSearch !== false,
+          browserEnv: workerEnv,
+          gmailBridge: readGmailBridge(workerEnv),
+          emailDraft: workerEnv.CORE_EMAIL_DRAFT_CARD === 'true',
         })
       : undefined;
   delete env.OPENAI_API_KEY;
@@ -195,12 +204,15 @@ export async function runHost(
       launcher,
       once: args.once,
       signal: stop.signal,
-      guestFirewall: verifyInstalledGuestFirewall,
-      claimsSuspended: () => guestFirewallSuspended(),
+      guestFirewall: isolatedDevHost(workerEnv)
+        ? async () => 'present'
+        : verifyInstalledGuestFirewall,
+      claimsSuspended: isolatedDevHost(workerEnv) ? () => false : () => guestFirewallSuspended(),
       fileLatch: fileStopLatch(),
       livePlanner,
       step6Spend,
       conversation,
+      pollMs: readPollMs(workerEnv),
       transientFailures: fileTransientFailureLog(defaultTransientFailureFile(env)),
     });
   } finally {

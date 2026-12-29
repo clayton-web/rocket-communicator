@@ -35,6 +35,7 @@ import java.io.Serializable
  * @param pendingApproval 
  * @param spend 
  * @param visibility 
+ * @param hasEmailDraft 
  */
 
 
@@ -65,7 +66,10 @@ data class CoreStateResponse (
     val spend: CoreSpend? = null,
 
     @Json(name = "visibility")
-    val visibility: CoreRunVisibility? = null
+    val visibility: CoreRunVisibility? = null,
+
+    @Json(name = "hasEmailDraft")
+    val hasEmailDraft: kotlin.Boolean? = null
 
 ) : Serializable {
     companion object {

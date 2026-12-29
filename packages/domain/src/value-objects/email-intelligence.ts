@@ -395,7 +395,12 @@ export function buildEmailAttentionAuditNote(input: {
   return note.length <= 2000 ? note : note.slice(0, 2000);
 }
 
-export const EMAIL_INTELLIGENCE_SEND_KINDS = ['reply', 'forward', 'invoice_forward'] as const;
+export const EMAIL_INTELLIGENCE_SEND_KINDS = [
+  'reply',
+  'forward',
+  'invoice_forward',
+  'conversation',
+] as const;
 export type EmailIntelligenceSendKind = (typeof EMAIL_INTELLIGENCE_SEND_KINDS)[number];
 
 export const EMAIL_INTELLIGENCE_SEND_STATUSES = [
@@ -403,6 +408,7 @@ export const EMAIL_INTELLIGENCE_SEND_STATUSES = [
   'accepted',
   'failed',
   'ambiguous',
+  'discarded',
 ] as const;
 export type EmailIntelligenceSendStatus = (typeof EMAIL_INTELLIGENCE_SEND_STATUSES)[number];
 

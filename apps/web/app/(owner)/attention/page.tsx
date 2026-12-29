@@ -3,6 +3,10 @@ import { loadOwnerMissedNotificationsView } from '@/lib/notifications/missed-not
 import { requireOwnerPage } from '@/lib/owner/require-owner-page';
 import { loadOwnerAttentionView } from '@/lib/reminders/attention-service';
 import {
+  isCommunicationsAttentionEnabled,
+  listOwnerCommunicationsAttention,
+} from '@/lib/attention/communications-service';
+import {
   createRequestId,
   elapsedMs,
   emitOperationalLog,
@@ -13,6 +17,7 @@ import {
 import { PageHeader } from '../_components/page-header';
 import { AttentionList } from './_components/attention-list';
 import { MissedNotificationList } from './_components/missed-notification-list';
+import { CommunicationsAttentionList } from './_components/communications-attention-list';
 
 export const dynamic = 'force-dynamic';
 
@@ -102,9 +107,17 @@ export default async function AttentionPage() {
         // Organization comes from the authenticated session, never from the request. The two reads
         // are independent, so they run together rather than making the page pay for both in turn;
         // `owner_attention_load` times the pair.
-        const [view, missedView] = await Promise.all([
+        const [view, missedView, communications] = await Promise.all([
           loadOwnerAttentionView({ db, organizationId }),
           loadOwnerMissedNotificationsView({ db, organizationId, now }),
+          isCommunicationsAttentionEnabled()
+            ? listOwnerCommunicationsAttention({
+                owner: authenticated.actor,
+                db,
+                now: now.toISOString(),
+                requestId: 'owner_attention_page',
+              })
+            : Promise.resolve({ items: [] }),
         ]);
         emitOperationalLog({
           event: 'operation_timing',
@@ -131,10 +144,13 @@ export default async function AttentionPage() {
           <>
             <PageHeader
               title="Attention"
-              description="Reminder schedules that stopped, and recent events Rocket could not email you about. This page shows what was true when it loaded."
+              description="Reminder schedules that stopped, recent events Rocket could not email you about, and important emails and texts. This page shows what was true when it loaded."
             />
             <AttentionList view={view} />
             <MissedNotificationList view={missedView} />
+            {isCommunicationsAttentionEnabled() ? (
+              <CommunicationsAttentionList items={communications.items} />
+            ) : null}
           </>
         );
       } catch (error) {

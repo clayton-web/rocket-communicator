@@ -230,6 +230,9 @@ importers:
       '@aicaa/db':
         specifier: workspace:*
         version: link:../db
+      '@aicaa/domain':
+        specifier: workspace:*
+        version: link:../domain
       '@aicaa/rocket-core':
         specifier: workspace:*
         version: link:../rocket-core

@@ -2,7 +2,10 @@ import type { Recipient } from '@aicaa/domain';
 // Runtime (value) imports of @aicaa/domain must use the relative dist path so the compiled
 // output is NFT-traceable and resolvable in the Next standalone / Lambda layout (see
 // a4-transactions.ts, domain-mappers.ts). Bare '@aicaa/domain' is reserved for erased type-only imports.
-import { normalizeRecipientEmail } from '../../../domain/dist/index.js';
+import {
+  normalizeMessagesPhoneNumber,
+  normalizeRecipientEmail,
+} from '../../../domain/dist/index.js';
 import type { DbClient, DbTransaction } from '../client/create-prisma-client.js';
 import { Prisma } from '../generated/client/index.js';
 import { mapRecipient } from '../mappers/domain-mappers.js';
@@ -28,6 +31,21 @@ function normalizeEmailOrThrow(email: string): string {
   return normalized;
 }
 
+function normalizePhoneOrThrow(phone: string | null | undefined): {
+  phone: string | null;
+  phoneNormalized: string | null;
+} {
+  if (phone == null || phone.trim() === '') {
+    return { phone: null, phoneNormalized: null };
+  }
+  const trimmed = phone.trim();
+  const phoneNormalized = normalizeMessagesPhoneNumber(trimmed);
+  if (!phoneNormalized) {
+    throw persistenceValidation('Recipient phone is invalid.');
+  }
+  return { phone: trimmed, phoneNormalized };
+}
+
 export async function createRecipient(
   db: Client,
   input: {
@@ -39,6 +57,7 @@ export async function createRecipient(
     throw persistenceValidation('New Recipients must be created active.');
   }
   const emailNormalized = normalizeEmailOrThrow(input.recipient.email);
+  const phoneFields = normalizePhoneOrThrow(input.recipient.phone);
   try {
     const row = await db.recipient.create({
       data: {
@@ -47,6 +66,8 @@ export async function createRecipient(
         displayName: input.recipient.displayName.trim(),
         email: input.recipient.email.trim(),
         emailNormalized,
+        phone: phoneFields.phone,
+        phoneNormalized: phoneFields.phoneNormalized,
         relationshipLabel: input.recipient.relationshipLabel ?? null,
         active: true,
         reminderPreferences: input.recipient.reminderPreferences
@@ -80,6 +101,7 @@ export async function upsertRecipient(
   },
 ): Promise<Recipient> {
   const emailNormalized = normalizeEmailOrThrow(input.recipient.email);
+  const phoneFields = normalizePhoneOrThrow(input.recipient.phone);
   try {
     const row = await db.recipient.upsert({
       where: { id: input.recipient.id },
@@ -89,6 +111,8 @@ export async function upsertRecipient(
         displayName: input.recipient.displayName,
         email: input.recipient.email.trim(),
         emailNormalized,
+        phone: phoneFields.phone,
+        phoneNormalized: phoneFields.phoneNormalized,
         relationshipLabel: input.recipient.relationshipLabel ?? null,
         active: input.recipient.active,
         reminderPreferences: input.recipient.reminderPreferences
@@ -102,6 +126,8 @@ export async function upsertRecipient(
         displayName: input.recipient.displayName,
         email: input.recipient.email.trim(),
         emailNormalized,
+        phone: phoneFields.phone,
+        phoneNormalized: phoneFields.phoneNormalized,
         relationshipLabel: input.recipient.relationshipLabel ?? null,
         active: input.recipient.active,
         reminderPreferences: input.recipient.reminderPreferences
@@ -261,6 +287,7 @@ export async function updateRecipient(
     recipientId: string;
     displayName?: string;
     email?: string;
+    phone?: string | null;
     relationshipLabel?: string | null;
   },
 ): Promise<Recipient> {
@@ -271,6 +298,13 @@ export async function updateRecipient(
   }
   const email = input.email?.trim() ?? existing.email;
   const emailNormalized = normalizeEmailOrThrow(email);
+  const phoneFields =
+    input.phone === undefined
+      ? {
+          phone: existing.phone ?? null,
+          phoneNormalized: existing.phoneNormalized ?? null,
+        }
+      : normalizePhoneOrThrow(input.phone);
 
   // Organization-scoped conditional write requiring active:true. A stale update cannot mutate
   // or reactivate an inactive Recipient, and it cannot race a concurrent deactivation.
@@ -282,6 +316,8 @@ export async function updateRecipient(
         displayName: input.displayName?.trim() ?? existing.displayName,
         email,
         emailNormalized,
+        phone: phoneFields.phone,
+        phoneNormalized: phoneFields.phoneNormalized,
         relationshipLabel:
           input.relationshipLabel === undefined
             ? (existing.relationshipLabel ?? null)

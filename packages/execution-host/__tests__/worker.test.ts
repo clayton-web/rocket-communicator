@@ -24,9 +24,21 @@ import { assertNoCredentialArgs, databaseUrlFromEnv, takeDatabaseUrl } from '../
 import { createSlotLauncher } from '../src/launcher.js';
 import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.js';
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
-import { STEP6_READONLY_CAPABILITY, step6ReservedInputTokens } from '../src/live-planner.js';
+import { STEP6_READONLY_CAPABILITY } from '../src/live-planner.js';
+import {
+  conversationReservedInputTokens,
+  conversationReservedOutputTokens,
+  conversationSynthesisReservedInputTokens,
+  payloadFromObjective,
+} from '../src/conversation.js';
 import { defaultStep6Spend } from '../src/step6-spend.js';
-import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
+import {
+  APPROVAL_WINDOW_MS,
+  POLL_MS,
+  createExecutionHost,
+  readPollMs,
+  type ApprovalVerifier,
+} from '../src/worker.js';
 
 const MINUTE = 60_000;
 
@@ -1688,17 +1700,29 @@ describe('host loop', () => {
 
   it('reserves the default 4096-token worst case and refuses a call the ceiling cannot cover', async () => {
     const objective = 'In one sentence, what permitted websites can you read?';
-    const expected = maxReservationNano({
-      provider: 'openai',
-      model: 'gpt-6.2-sol',
-      inputTokens: step6ReservedInputTokens(objective),
-      maxOutputTokens: 4096,
-      concurrency: 1,
-      retries: 1,
-    }).nano;
+    const payload = payloadFromObjective(objective)!;
+    const reservedOutput = conversationReservedOutputTokens(6144);
+    const expected =
+      maxReservationNano({
+        provider: 'openai',
+        model: 'gpt-6.2-sol',
+        inputTokens: conversationReservedInputTokens(payload, 1),
+        maxOutputTokens: reservedOutput,
+        concurrency: 1,
+        retries: 1,
+      }).nano +
+      maxReservationNano({
+        provider: 'openai',
+        model: 'gpt-6.2-sol',
+        inputTokens: conversationSynthesisReservedInputTokens(payload, 1),
+        maxOutputTokens: reservedOutput,
+        concurrency: 1,
+        retries: 1,
+      }).nano *
+        7 +
+      8 * 10_000_000;
     expect(defaultStep6Spend().maxOutputTokens).toBe(4096);
-    // About $0.043 per call: the $2.40 ceiling still bounds a run.
-    expect(expected).toBeLessThan(0.05 * 1_000_000_000);
+    expect(expected).toBeLessThan(2.4 * 1_000_000_000);
     const run = async (limitUsd: number) => {
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-default-'));
       const queue = createMemoryQueue();
@@ -2018,5 +2042,14 @@ describe('queued cancel hook', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('execution poll interval', () => {
+  it('keeps the 5 s default and accepts a faster opt-in interval', () => {
+    expect(readPollMs({})).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '1000' })).toBe(1_000);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '100' })).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: 'nope' })).toBe(POLL_MS);
   });
 });

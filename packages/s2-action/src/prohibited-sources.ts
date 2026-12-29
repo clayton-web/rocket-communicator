@@ -1,8 +1,7 @@
 /**
- * Sources denied outright, with no approval path.
- * MLS and Paragon are excluded by the Steps 5–7 authorization.
- * OTD-09 excludes Craigslist and MLS scraping (OPEN_TECHNICAL_DECISIONS.md,
- * WORKFLOW_KNOWLEDGE.md: Paragon through REALTOR.ca; craigslist.org terms).
+ * Sources denied on the S2 guest gate and conversation browsing paths.
+ * Confined S2 always denies these. Conversation may authorize exact hosts
+ * through operator configuration, never through a model, turn, or approval.
  * The gate writer should import this list from `@aicaa/s2-action/classify`
  * instead of copying it.
  */

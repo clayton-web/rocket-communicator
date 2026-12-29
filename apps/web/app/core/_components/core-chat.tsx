@@ -54,6 +54,7 @@ import {
   type ServerLatestThread,
 } from '@/lib/core-chat/latest-thread';
 import { RichAnswer } from './rich-answer';
+import { EmailDraftCard } from './email-draft-card';
 import styles from '../core-chat.module.css';
 
 /**
@@ -1242,7 +1243,9 @@ function TurnView(props: {
             <ApprovalCard turn={turn} busy={busy} onReject={props.onReject} />
           ) : null}
           {turn.phase === 'answered' ? (
-            turn.answer && turn.answer.trim() !== '' ? (
+            turn.hasEmailDraft && turn.requestId ? (
+              <EmailDraftCard requestId={turn.requestId} fallback={turn.answer ?? ''} />
+            ) : turn.answer && turn.answer.trim() !== '' ? (
               <RichAnswer text={turn.answer} />
             ) : (
               <StatusLine text="Done." progress={false} />
