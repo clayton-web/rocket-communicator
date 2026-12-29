@@ -14,7 +14,8 @@ sealed class MessagesIntakeUiState {
         val reviewing: Boolean = false,
         val reviewError: String? = null,
         val reviewConnectivityIssue: Boolean = false,
-        val canRetryReview: Boolean = false
+        val canRetryReview: Boolean = false,
+        val automaticIntakeEnabled: Boolean = false
     ) : MessagesIntakeUiState() {
         val canReview: Boolean
             get() =

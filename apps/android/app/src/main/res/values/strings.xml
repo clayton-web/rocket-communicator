@@ -242,6 +242,7 @@
     <string name="messages_listener_label">Rocket Google Messages</string>
     <string name="messages_intake_title">Messages</string>
     <string name="messages_intake_subtitle">Recent Google Messages on this device. Review with Rocket is Owner-initiated and stays on this device until you choose it.</string>
+    <string name="messages_intake_automatic_body">Automatic Messages Intelligence is off until you turn it on. Eligible professional texts can then sync to Rocket. Authentication codes, financial alerts, and known personal messages stay excluded. Rocket does not send texts.</string>
     <string name="messages_intake_checking_access">Checking notification access…</string>
     <string name="messages_intake_access_body">Rocket needs notification access to see Google Messages on this device. Rocket does not become your SMS app and does not read your message history.</string>
     <string name="messages_intake_open_access">Open notification access settings</string>

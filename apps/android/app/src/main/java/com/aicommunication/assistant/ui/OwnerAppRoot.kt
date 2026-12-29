@@ -16,6 +16,7 @@ import com.aicommunication.assistant.auth.AuthUiState
 import com.aicommunication.assistant.auth.OwnerAuthViewModel
 import com.aicommunication.assistant.capture.TaskCaptureViewModel
 import com.aicommunication.assistant.core.conversation.ConversationViewModel
+import com.aicommunication.assistant.messages.CommunicationsAttentionViewModel
 import com.aicommunication.assistant.messages.MessagesIntakeViewModel
 import com.aicommunication.assistant.network.ApiConfig
 import com.aicommunication.assistant.tasks.GmailIntakeViewModel
@@ -30,6 +31,7 @@ fun OwnerAppRoot(
     authViewModel: OwnerAuthViewModel,
     captureViewModel: TaskCaptureViewModel,
     messagesIntakeViewModel: MessagesIntakeViewModel,
+    communicationsAttentionViewModel: CommunicationsAttentionViewModel? = null,
     gmailIntakeViewModel: GmailIntakeViewModel,
     taskListViewModel: TaskListViewModel,
     taskDetailViewModel: TaskDetailViewModel,
@@ -68,6 +70,7 @@ fun OwnerAppRoot(
                     apiConfig = apiConfig,
                     captureViewModel = captureViewModel,
                     messagesIntakeViewModel = messagesIntakeViewModel,
+                    communicationsAttentionViewModel = communicationsAttentionViewModel,
                     gmailIntakeViewModel = gmailIntakeViewModel,
                     taskListViewModel = taskListViewModel,
                     taskDetailViewModel = taskDetailViewModel,

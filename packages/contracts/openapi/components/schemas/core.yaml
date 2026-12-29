@@ -36,7 +36,7 @@ components:
           description: Derived objective text. Not stored raw; the server keeps a digest.
         message:
           type: string
-          maxLength: 1800
+          maxLength: 16000
           description: >-
             Owner's free-form message. Required for kind ask. Queued once for the read-only
             worker; Core rows keep only a digest. parentRequestId is the conversation reference:

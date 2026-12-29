@@ -32,6 +32,7 @@ fun AuthenticatedShellScreen(
     onCapture: () -> Unit,
     onGmail: () -> Unit,
     onMessages: () -> Unit,
+    onAttention: () -> Unit = {},
     onTasks: () -> Unit,
     onCore: () -> Unit = {},
     onSignOut: () -> Unit,
@@ -136,6 +137,16 @@ fun AuthenticatedShellScreen(
                 .testTag("messages_entry_button")
         ) {
             Text(text = stringResource(R.string.messages_entry))
+        }
+        AicaaTextButton(
+            onClick = onAttention,
+            enabled = !signingOut,
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("attention_entry_button")
+        ) {
+            Text(text = "Attention")
         }
         AicaaTextButton(
             onClick = onTasks,

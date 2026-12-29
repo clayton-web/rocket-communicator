@@ -1,12 +1,10 @@
-import { classifyRequest } from './classify-request.js';
-import { isLocalName, isPrivateAddress } from './destinations.js';
-import { prohibitedSource } from './prohibited-sources.js';
+import { classifyRequest, credentialUrlProblem } from './classify-request.js';
+import { isLocalName, normalizeIp } from './destinations.js';
 
 /**
- * Step 6 public browsing targets. Reusable operational knowledge.
- * The weather fallback is not a seventh primary target: it is used only when
- * the primary weather host cannot be reached. Prohibited sources are not
- * listed here and are denied first by `prohibitedSource`.
+ * Public page reads for conversation. Weather fallback hosts stay listed so a
+ * failed primary weather fetch can still be retried. Conversation reads are not
+ * limited to this list.
  */
 export interface Step6BrowseTarget {
   readonly id: string;
@@ -76,9 +74,9 @@ export function step6TargetForHost(host: string): Step6BrowseTarget | null {
 }
 
 /**
- * BX-10 site-policy check for one URL. Prohibited sources win before the
- * allowlist. Anything the shared classifier does not mark read-only is refused.
- * This does not fetch, and it does not bypass the gate.
+ * Public HTTPS research only. Deny restricted sources, literal IPs,
+ * credentials, local destinations, and consequential URLs.
+ * A successful URL check still requires a pinned public DNS destination.
  */
 export function assessStep6Browse(url: string): Step6BrowseDecision {
   let parsed: URL;
@@ -87,16 +85,26 @@ export function assessStep6Browse(url: string): Step6BrowseDecision {
   } catch {
     return { ok: false, reason: 'not-read-only' };
   }
-  const source = prohibitedSource(parsed.hostname);
-  if (source) return { ok: false, reason: 'prohibited', source: source.id };
-  if (parsed.protocol !== 'https:') return { ok: false, reason: 'not-read-only' };
-  if (parsed.port !== '' && parsed.port !== '443') return { ok: false, reason: 'not-permitted' };
-  if (isLocalName(parsed.hostname) || isPrivateAddress(parsed.hostname)) {
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'not-read-only' };
+  }
+  if (parsed.port !== '' && parsed.port !== '443') {
     return { ok: false, reason: 'not-permitted' };
   }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return { ok: false, reason: 'not-read-only' };
+  }
+  if (isLocalName(parsed.hostname) || normalizeIp(parsed.hostname) !== null) {
+    return { ok: false, reason: 'not-permitted' };
+  }
+  // The paired app is never a generic conversation/browser target.
+  if (hostMatches(parsed.hostname.toLowerCase().replace(/\.+$/, ''), 'messages.google.com')) {
+    return { ok: false, reason: 'prohibited', source: 'messages' };
+  }
+  if (credentialUrlProblem(url)) return { ok: false, reason: 'not-read-only' };
   const classified = classifyRequest({
     method: 'GET',
-    url,
+    url: parsed.href,
     initiator: 'navigation',
   });
   if (classified.effect === 'prohibited') {
@@ -106,8 +114,11 @@ export function assessStep6Browse(url: string): Step6BrowseDecision {
     return { ok: false, reason: 'not-read-only' };
   }
   const target = step6TargetForHost(parsed.hostname);
-  if (!target) return { ok: false, reason: 'not-permitted' };
-  return { ok: true, targetId: target.id, host: parsed.hostname.toLowerCase() };
+  return {
+    ok: true,
+    targetId: target?.id ?? 'public',
+    host: parsed.hostname.toLowerCase(),
+  };
 }
 
 export function step6FallbackTarget(targetId: string): Step6BrowseTarget | null {

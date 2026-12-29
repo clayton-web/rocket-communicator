@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createWakeLock } from '../src/caffeinate.js';
 import {
   guestFirewallSuspended,
+  isolatedDevHost,
   readAuthoritativeRuleset,
   rulesetHash,
   validateGuestFirewallAttestation,
@@ -50,6 +51,14 @@ function host(firewall: () => Promise<'present' | 'missing' | 'unverified'>, sto
   });
   return { host: running, claims: () => claims };
 }
+
+describe('isolated dev host', () => {
+  it('skips the Linux marker only when CORE_ISOLATED_DEV_HOST is exactly true', () => {
+    expect(isolatedDevHost({})).toBe(false);
+    expect(isolatedDevHost({ CORE_ISOLATED_DEV_HOST: 'TRUE' })).toBe(false);
+    expect(isolatedDevHost({ CORE_ISOLATED_DEV_HOST: 'true' })).toBe(true);
+  });
+});
 
 describe('authoritative firewall files', () => {
   it('installs those exact files from the guest provision script', () => {

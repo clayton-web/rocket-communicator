@@ -45,6 +45,15 @@ export {
   type Step6BrowseDecision,
   type Step6BrowseTarget,
 } from './step6-browse.js';
+export {
+  conversationBrowserConfigured,
+  openConversationBrowser,
+  readConversationBrowserConfig,
+  type ConversationBrowser,
+  type ConversationBrowserConfig,
+  type ConversationScreenshot,
+} from './conversation-browser.js';
+export { ConversationDestinationRefused, fetchConversationPage } from './conversation-egress.js';
 export { addressProblem, isPrivateAddress, parseNetworkDeny } from './destinations.js';
 export { forwardExact, systemRootBundle, type BridgeOutcome } from './bridge.js';
 export { GUEST_SUBUID_COUNT, SLOT_UID_SPAN, slotHostStart, slotPaths } from './slots.js';
@@ -71,3 +80,10 @@ export {
   parseDerEcdsa,
   replayFileName,
 } from './owner-signature.js';
+export {
+  openMessagesBrowser,
+  readMessagesBrowserConfig,
+  type MessagesBrowser,
+  type MessagesThread,
+  type MessagesHistory,
+} from './messages-browser.js';
