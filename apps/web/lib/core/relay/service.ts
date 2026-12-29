@@ -27,6 +27,8 @@ import { submitRelayJob, type RelayEndpoint, type RelayTransport } from './clien
 import { buildJobPayload, type RelayContextTurn, type RelayReturnRef } from './context';
 import { isAttachmentsEnabled } from '../attachments/http';
 import { getAttachmentStorage } from '../attachments/storage';
+import { isConventionalPhotoEnhanceEnabled } from '../photo-enhance/flag';
+import { runConventionalPhotoEdit } from '../photo-enhance/run';
 import {
   completeRelayReturn,
   expireRelayReturns,
@@ -269,21 +271,38 @@ export async function startRelayTurn(
         url: f.url,
       }));
       if ((input.capabilities ?? []).includes('photo-edit')) {
-        for (const f of files.filter((x) => x.contentType.startsWith('image/'))) {
-          const slot = await reserveRelayReturn(db, storage, actor, {
-            requestId: input.requestId,
-            producer: 'photo-edit:' + plan.bot.id,
-            derivedFromId: f.attachmentId,
-            fileName: 'edited-' + f.fileName.replace(/\.[^.]+$/, '') + '.jpg',
-            now: new Date(nowMs),
-          });
-          returns.push({
-            attachment_id: slot.attachmentId,
-            upload_url: slot.uploadUrl,
-            upload_token: slot.uploadToken,
-            expires_at: slot.expiresAt,
-            derived_from: f.attachmentId,
-          });
+        // Default off. When enabled, Core stores a conventional enhancement and does not
+        // ask the relay bot for an edited file. A failed local run falls back to the
+        // existing return slots so the current photo-edit path still works.
+        let conventionalStored = false;
+        if (isConventionalPhotoEnhanceEnabled()) {
+          try {
+            const local = await runConventionalPhotoEdit(db, storage, actor, {
+              requestId: input.requestId,
+              now: new Date(nowMs),
+            });
+            conventionalStored = (local?.stored ?? 0) > 0 && (local?.failed ?? 0) === 0;
+          } catch {
+            conventionalStored = false;
+          }
+        }
+        if (!conventionalStored) {
+          for (const f of files.filter((x) => x.contentType.startsWith('image/'))) {
+            const slot = await reserveRelayReturn(db, storage, actor, {
+              requestId: input.requestId,
+              producer: 'photo-edit:' + plan.bot.id,
+              derivedFromId: f.attachmentId,
+              fileName: 'edited-' + f.fileName.replace(/\.[^.]+$/, '') + '.jpg',
+              now: new Date(nowMs),
+            });
+            returns.push({
+              attachment_id: slot.attachmentId,
+              upload_url: slot.uploadUrl,
+              upload_token: slot.uploadToken,
+              expires_at: slot.expiresAt,
+              derived_from: f.attachmentId,
+            });
+          }
         }
       }
     } catch {
