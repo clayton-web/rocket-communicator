@@ -2,6 +2,7 @@ package com.aicommunication.assistant.ui
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -37,8 +38,10 @@ import com.aicommunication.assistant.tasks.TaskDetailViewModel
 import com.aicommunication.assistant.tasks.TaskHandoffViewModel
 import com.aicommunication.assistant.tasks.TaskListViewModel
 import com.aicommunication.assistant.ui.theme.AicaaFoundationTheme
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -171,9 +174,9 @@ class AuthenticatedOwnerFlowTest {
 
     @Test
     fun gmailReviewRoutesZeroAndNSuggestionsOntoExistingProposalSurface() {
-        enqueueIntake()
-        enqueueConversation()
-        enqueueGmailReviewSuccess()
+        // Path dispatch, not a FIFO queue: selecting an item loads history and
+        // attachments, and that traffic can overlap the review POST on CI.
+        server.dispatcher = gmailReviewDispatcher()
 
         val executor = executor()
         val captureViewModel =
@@ -245,6 +248,13 @@ class AuthenticatedOwnerFlowTest {
                 .isNotEmpty()
         }
         composeRule.onNodeWithTag("gmail_intake_item_evt_review_ok").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule
+                .onAllNodesWithTag("gmail_review_button")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithTag("gmail_review_button").assertIsEnabled()
         composeRule.onNodeWithTag("gmail_review_button").performClick()
         composeRule.waitUntil(5_000) {
             composeRule
@@ -542,6 +552,70 @@ class AuthenticatedOwnerFlowTest {
                     """.trimIndent()
                 )
         )
+    }
+
+    private fun gmailReviewDispatcher(): Dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path.orEmpty()
+            return when {
+                path.startsWith("/api/v1/gmail/intelligence/review?") ->
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "items": [
+                                {
+                                  "id": "evt_review_ok",
+                                  "fromAddress": "sender@example.com",
+                                  "subject": "Quote revision",
+                                  "snippet": "Please send the revised quote",
+                                  "receivedAt": "2026-08-13T18:00:00.000Z"
+                                }
+                              ],
+                              "nextCursor": null,
+                              "sendingEnabled": true
+                            }
+                            """.trimIndent()
+                        )
+                path.endsWith("/history") ->
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"threadId":"thread_1","messages":[]}""")
+                path.endsWith("/attachments") ->
+                    MockResponse().setResponseCode(200).setBody("""{"items":[]}""")
+                path == "/api/v1/gmail/reviews" ->
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "idempotentReplay": false,
+                              "interpretedAt": "2026-08-13T18:00:00.000Z",
+                              "taskSuggestions": [
+                                {
+                                  "id": "s1",
+                                  "status": "pending",
+                                  "version": 1,
+                                  "etag": "etag-s1",
+                                  "createdAt": "2026-08-13T18:00:00.000Z",
+                                  "summaryPoints": [
+                                    {
+                                      "id": "sp-s1",
+                                      "kind": "request",
+                                      "label": "Request",
+                                      "order": 0,
+                                      "value": "Send the revised quote"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
     }
 
     private fun enqueueIntake() {
