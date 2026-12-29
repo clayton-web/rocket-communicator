@@ -1,8 +1,11 @@
+import { decodeConversationEmailDraft, conversationEmailDraftText } from '@aicaa/rocket-core';
 import { pathToFileURL } from 'node:url';
 
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
 
 import { loadCoreIndex } from './core-db';
+import { issueConversationGmailGrant } from './gmail-grant';
+import { messagesAccessForOwner } from './messages-access';
 
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
 import { getDb } from '@/lib/db/server';
@@ -24,12 +27,11 @@ async function coreRuntime() {
   return importTracedRuntime(pathToFileURL(resolveTracedRuntimePath()).href);
 }
 
-import { confirmAndContinue, rejectAndStop, runObjectiveTurn } from './ai-turn';
+import { confirmRecordedApproval, rejectAndStop } from './approval-turn';
 import {
-  ASK_ANCESTOR_WALK,
   ASK_MODEL,
+  OWNER_PREFIX,
   askDescription,
-  assembleAskPrompt,
   isAskDescription,
   readConversation,
   recentConversationTurns,
@@ -42,36 +44,26 @@ import {
   CONVERSATION_V2_ANCESTOR_WALK,
   CONVERSATION_V2_CONTEXT_TURNS,
   assembleConversationV2,
-  conversationV2Enabled,
 } from './conversation-v2';
 import {
-  assembleG1AskPrompt,
-  G1_CONTEXT_CANDIDATES,
-  g1AuditNote,
-  isG1UnifiedEnabled,
-} from './g1/assemble';
-import {
+  STEP6_ASK_OBJECTIVE_MAX,
   STEP6_CONVERSATION_CAPABILITY,
   insertStep6Cancel,
   insertStep6Prompt,
-  insertStep6Task,
   latestStep6Answer,
 } from './step6-queue';
 import { loadPreparedOwnerCopy } from './s2-owner-store';
 import { sha256Hex } from './digest';
 import { executeSyntheticPage } from './playwright-adapter';
 import { isCoreEnabled } from './flag';
-import { isRelayEnabled } from './relay/access';
 import { readExecutionAvailability, type ExecutionAvailability } from './execution-availability';
+import { conversationFolderInstructions } from './g1/conversation-knowledge';
+import { isG1LearningEnabled } from './g1/learning';
 import {
-  handleRelayCallback,
-  planRelay,
-  RELAY_ENGINE,
-  startRelayTurn,
-  sweepOrganization,
-  type CallbackResult,
-} from './relay/service';
-import { routeTurn } from './g1/policy';
+  applyLearningTurn,
+  knowledgeRefsPresentInQueued,
+  v2InstructionsFromKnowledge,
+} from './g1/knowledge';
 import {
   AI_BROWSER_BUDGET,
   buildCoreReport,
@@ -103,7 +95,7 @@ export interface TurnCommand {
   to?: string;
   /** Owner's free-form message. Required for kind ask. */
   message?: string;
-  /** Attachments named by this ask; associated before a relay job is sent so it can list them. */
+  /** Attachments named by this ask. */
   attachmentIds?: readonly string[];
 }
 
@@ -148,6 +140,7 @@ export interface TurnPresentation {
   };
   /** Step 6 answer text, once the worker has recorded it. */
   answer?: string;
+  hasEmailDraft?: boolean;
   /**
    * Present only while an execution-host request is waiting because the worker is
    * unavailable or intentionally stopped. Relay turns never carry this field.
@@ -209,15 +202,8 @@ async function present(
   result: TurnPresentation['result'],
 ): Promise<TurnPresentation> {
   const { getCoreExecutionForRequest, getCoreRequest } = await coreRuntime();
-  let request = await getCoreRequest(db, organizationId, requestId);
-  let execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-  if (execution?.engine === RELAY_ENGINE && execution.status === 'running') {
-    // Relay jobs without a callback in time are closed when the owner next looks.
-    if ((await sweepOrganization(db, await coreRuntime(), organizationId)) > 0) {
-      request = await getCoreRequest(db, organizationId, requestId);
-      execution = await getCoreExecutionForRequest(db, organizationId, requestId);
-    }
-  }
+  const request = await getCoreRequest(db, organizationId, requestId);
+  const execution = await getCoreExecutionForRequest(db, organizationId, requestId);
   const approval =
     request.workflowId === 'synthetic-ai-browse' || request.status === 'awaiting_approval'
       ? await (await loadCoreIndex()).findLatestCoreApproval(db, organizationId, requestId)
@@ -239,6 +225,7 @@ async function present(
     (await requestTextRetained(db, organizationId, request))
       ? await latestStep6Answer(db, organizationId, requestId)
       : null;
+  const emailDraft = decodeConversationEmailDraft(answer);
   const executionAvailability = await readExecutionAvailability(db, {
     organizationId,
     requestId,
@@ -259,7 +246,8 @@ async function present(
     result,
     visibility,
     history: await historyFor(db, organizationId),
-    ...(answer ? { answer } : {}),
+    ...(answer ? { answer: emailDraft ? conversationEmailDraftText(emailDraft) : answer } : {}),
+    ...(emailDraft && process.env.CORE_EMAIL_DRAFT_CARD === 'true' ? { hasEmailDraft: true } : {}),
     ...(executionAvailability ? { executionAvailability } : {}),
   };
   if (isAskDescription(request.derivedDescription)) {
@@ -365,18 +353,7 @@ export interface TurnPorts {
     budget: ExecutionBudget;
   }) => Promise<VerifierObservation | null>;
   registry?: readonly AgentCapability[];
-  planner?: (prompt: string) => Promise<unknown> | unknown;
-  sessionFor?: (
-    targetUrl: string,
-  ) =>
-    | import('./ai-browser-adapter').BrowserSession
-    | Promise<import('./ai-browser-adapter').BrowserSession>;
-  prices?: Readonly<Record<string, import('./rules').ModelPrice>>;
-  modelProvider?: string;
-  modelId?: string;
-  approvalTtlMs?: number;
   now?: () => Date;
-  liveEndpoint?: string | null;
 }
 
 function withContext(note: string, decision: CoordinatorResult): string {
@@ -449,6 +426,7 @@ async function recordSelectionRefusal(
   command: TurnCommand,
   failure: string,
   correlationId: string | null,
+  attemptedId = capabilityIdFor(command.kind),
 ): Promise<TurnPresentation> {
   const {
     createCoreAuditEvent,
@@ -458,12 +436,15 @@ async function recordSelectionRefusal(
     finishCoreExecution,
     markCoreRequestStatus,
   } = runtime;
-  const attemptedId = capabilityIdFor(command.kind);
+  const description = `${attemptedId} v1; selection ${failure}`;
   const created = await createCoreRequest(db, {
     organizationId: command.organizationId,
     actorId: command.actorId,
     source: 'owner',
-    derivedDescription: `${attemptedId} v1; selection ${failure}`,
+    derivedDescription:
+      attemptedId === 'synthetic-ai-browse'
+        ? `${description}; command ${sha256Hex(JSON.stringify(command))}`
+        : description,
     workflowId: attemptedId,
     workflowVersion: '1',
     idempotencyKey: command.idempotencyKey,
@@ -473,64 +454,66 @@ async function recordSelectionRefusal(
   if (!created.created) {
     return present(db, command.organizationId, created.record.id, false, null);
   }
-  const startedAt = new Date();
-  const execution = await createCoreExecution(db, {
-    requestId: created.record.id,
-    organizationId: command.organizationId,
-    method: 'browser-deterministic',
-    engine: 'none',
-    status: 'running',
-    attempt: 1,
-    isRetry: false,
-    startedAt,
-  });
-  const finished = await finishCoreExecution(db, {
-    organizationId: command.organizationId,
-    executionId: execution.id,
-    status: 'failed',
-    completedAt: startedAt,
-    durationMs: 0,
-    outcomeKind: failure,
-    verificationReference: null,
-    errorClass: failure,
-    stepCount: 0,
-    attempt: 1,
-    isRetry: false,
-  });
-  const usage = buildUsageRows({
-    requestId: created.record.id,
-    capabilityId: attemptedId,
-    capabilityVersion: '1',
-    organizationId: command.organizationId,
-    actorId: command.actorId,
-    durationMs: 0,
-    steps: 0,
-  });
-  await createCoreUsageRecords(
-    db,
-    usage.map((row) => ({
+  await db.$transaction(async (tx) => {
+    const startedAt = new Date();
+    const execution = await createCoreExecution(tx, {
+      requestId: created.record.id,
+      organizationId: command.organizationId,
+      method: 'browser-deterministic',
+      engine: 'none',
+      status: 'running',
+      attempt: 1,
+      isRetry: false,
+      startedAt,
+    });
+    const finished = await finishCoreExecution(tx, {
+      organizationId: command.organizationId,
+      executionId: execution.id,
+      status: 'failed',
+      completedAt: startedAt,
+      durationMs: 0,
+      outcomeKind: failure,
+      verificationReference: null,
+      errorClass: failure,
+      stepCount: 0,
+      attempt: 1,
+      isRetry: false,
+    });
+    const usage = buildUsageRows({
+      requestId: created.record.id,
+      capabilityId: attemptedId,
+      capabilityVersion: '1',
+      organizationId: command.organizationId,
+      actorId: command.actorId,
+      durationMs: 0,
+      steps: 0,
+    });
+    await createCoreUsageRecords(
+      tx,
+      usage.map((row) => ({
+        executionId: finished.id,
+        organizationId: row.organizationId,
+        kind: row.kind,
+        quantity: row.quantity,
+        unit: row.unit,
+        costAmount: row.costAmount,
+        currency: row.currency,
+        pricingVersion: row.pricingVersion,
+        measurementClass: row.measurementClass,
+      })),
+    );
+    await markCoreRequestStatus(tx, command.organizationId, created.record.id, 'failed');
+    await createCoreAuditEvent(tx, {
+      organizationId: command.organizationId,
+      actorKind: 'system',
+      ownerId: command.actorId,
+      action: 'execution_finished',
+      outcome: 'failed',
+      requestId: created.record.id,
       executionId: finished.id,
-      organizationId: row.organizationId,
-      kind: row.kind,
-      quantity: row.quantity,
-      unit: row.unit,
-      costAmount: row.costAmount,
-      currency: row.currency,
-      pricingVersion: row.pricingVersion,
-      measurementClass: row.measurementClass,
-    })),
-  );
-  await markCoreRequestStatus(db, command.organizationId, created.record.id, 'failed');
-  await createCoreAuditEvent(db, {
-    organizationId: command.organizationId,
-    actorKind: 'system',
-    ownerId: command.actorId,
-    action: 'execution_finished',
-    outcome: 'failed',
-    requestId: created.record.id,
-    executionId: finished.id,
-    correlationId,
-    note: `Coordinator refused before delegation: ${failure}. No browser was launched.`,
+      correlationId,
+      note: `Coordinator refused before delegation: ${failure}. No browser was launched.`,
+    });
   });
   return present(db, command.organizationId, created.record.id, true, {
     verificationReference: null,
@@ -583,83 +566,20 @@ export async function performTurn(
   if (command.kind === 'ask') {
     return performAsk(db, runtime, chainPorts, command, correlationId);
   }
-  if (command.kind === 'run' && command.capabilityId === STEP6_CONVERSATION_CAPABILITY) {
-    const objective = command.objective?.trim() ?? '';
-    if (objective.length === 0) {
-      throw new CoreCoordinationError('objective is required');
-    }
-    let prior: string | null = null;
-    if (command.parentRequestId) {
-      const parent = await getCoreRequest(db, command.organizationId, command.parentRequestId);
-      // Another user's request in the same organization is not found (review F5).
-      if (parent.actorId !== command.actorId) throw new CoreRequestNotFoundError();
-      if (
-        parent.workflowId === STEP6_CONVERSATION_CAPABILITY &&
-        (await requestTextRetained(db, command.organizationId, parent))
-      ) {
-        prior = await latestStep6Answer(db, command.organizationId, parent.id);
-      }
-    }
-    const created = await createCoreRequest(db, {
-      organizationId: command.organizationId,
-      actorId: command.actorId,
-      source: 'owner',
-      derivedDescription: `${STEP6_CONVERSATION_CAPABILITY} v1; objective ${sha256Hex(objective)}`,
-      workflowId: STEP6_CONVERSATION_CAPABILITY,
-      workflowVersion: '1',
-      idempotencyKey: command.idempotencyKey,
-      parentId: command.parentRequestId ?? null,
-      correlationId,
-    });
-    if (!created.created) {
-      return present(db, command.organizationId, created.record.id, false, null);
-    }
-    await markCoreRequestStatus(db, command.organizationId, created.record.id, 'running');
-    const startedAt = new Date();
-    await createCoreExecution(db, {
-      requestId: created.record.id,
-      organizationId: command.organizationId,
-      method: 'browser-ai',
-      engine: 'execution-host',
-      status: 'running',
-      attempt: 1,
-      isRetry: false,
-      startedAt,
-      modelProvider: 'openai',
-      modelId: 'gpt-6.2-sol',
-    });
-    await insertStep6Task(db, {
-      organizationId: command.organizationId,
-      requestId: created.record.id,
-      objective,
-      priorAnswer: prior,
-      now: startedAt,
-    });
-    return present(db, command.organizationId, created.record.id, true, null);
-  }
   if (
     command.capabilityId === 'synthetic-ai-browse' ||
     (command.objective !== undefined && command.capabilityId === undefined) ||
     (command.capabilityId !== undefined && command.capabilityId !== capabilityIdFor(command.kind))
   ) {
-    return runObjectiveTurn(
-      // Ask turns returned above; this path sees run, report and cancel only.
-      { ...command, kind: command.kind as Exclude<TurnKind, 'ask'> },
-      {
-        db,
-        planner: options?.planner,
-        sessionFor: options?.sessionFor,
-        prices: options?.prices,
-        modelProvider: options?.modelProvider,
-        modelId: options?.modelId,
-        approvalTtlMs: options?.approvalTtlMs,
-        now: options?.now,
-        registry: options?.registry,
-        liveEndpoint: options?.liveEndpoint,
-      },
-      (requestId, created, result) =>
-        present(db, command.organizationId, requestId, created, result),
+    // Older clients may still submit Run objective. Record a deterministic refusal;
+    // never translate an explicit synthetic command into a live conversational action.
+    return recordSelectionRefusal(
+      db,
+      runtime,
+      command,
+      'synthetic_objective_retired',
       correlationId,
+      'synthetic-ai-browse',
     );
   }
   const selected = selectCapability(
@@ -967,14 +887,6 @@ async function refuseCancelOfFinishedRequest(
  * A request left pending by a crash before that transaction is finished by the
  * replay of the same idempotency key.
  */
-/** G1 relay callback (routine -> Rocket); see relay/service.ts. */
-export async function receiveRelayCallback(
-  db: DbClient,
-  input: { raw: string; secretHeader: string | null },
-): Promise<CallbackResult> {
-  return handleRelayCallback(db, await coreRuntime(), input);
-}
-
 async function performAsk(
   db: DbClient,
   runtime: Awaited<ReturnType<typeof coreRuntime>>,
@@ -1000,76 +912,24 @@ async function performAsk(
   const record = created.record;
   if (created.created || record.status === 'pending') {
     const owner = { organizationId: command.organizationId, actorId: command.actorId };
-    const v2 = conversationV2Enabled();
-    // G1 unified core (default off): relevant folder excerpts and relevant earlier turns.
-    const g1On = isG1UnifiedEnabled();
-    const recent = await recentConversationTurns(
-      db,
-      chainPorts,
-      owner,
-      record.parentId ?? null,
-      v2
-        ? { turns: CONVERSATION_V2_CONTEXT_TURNS, walk: CONVERSATION_V2_ANCESTOR_WALK }
-        : g1On
-          ? { turns: G1_CONTEXT_CANDIDATES, walk: ASK_ANCESTOR_WALK }
-          : undefined,
-    );
-    // G1 relay (CORE_G1_RELAY, default off): a configured Grok Bot answers through its routine
-    // webhook; anything not fully configured, allowed and within limits stays with Core.
-    // The relay branch is unchanged and runs before any Core prompt is assembled.
-    const g1 = g1On ? assembleG1AskPrompt(message, recent) : null;
-    if (isRelayEnabled()) {
-      const plan = await planRelay(db, runtime, {
-        organizationId: command.organizationId,
-        message,
-        decision: g1?.decision ?? routeTurn(message),
-        // performAsk is reached only through requireCoreOwner routes.
-        ownerAuthenticated: true,
-      });
-      if (plan.kind === 'relay') {
-        if (command.attachmentIds && command.attachmentIds.length > 0) {
-          const { associateAttachments } = await import('./attachments/service');
-          await associateAttachments(
-            db,
-            { organizationId: command.organizationId, actorId: command.actorId },
-            record.id,
-            command.attachmentIds,
-          );
-        }
-        try {
-          await startRelayTurn(db, runtime, {
-            organizationId: command.organizationId,
-            actorId: command.actorId,
-            requestId: record.id,
-            correlationId,
-            message,
-            recent,
-            plan,
-            capabilities: (() => {
-              const d = g1?.decision ?? routeTurn(message);
-              return d.route === 'assistant' ? d.capabilities : [];
-            })(),
-          });
-        } catch (error) {
-          if (!isUniqueViolation(error)) throw error;
-        }
-        return present(db, command.organizationId, record.id, created.created, null);
-      }
-    }
-    // The legacy prompt is always queued: it is the worker's fallback when v2 is off there.
-    // With G1 unified on, that fallback is the G1 prompt, as on the relay branch.
-    const assembled = g1 ?? assembleAskPrompt(message, recent);
-    const conversation = v2 ? assembleConversationV2(message, recent) : null;
-    const contextDigest = sha256Hex(
-      conversation
-        ? `${assembled.prompt}
-${conversation.json}`
-        : assembled.prompt,
-    );
-    // Every request whose text is copied into this row, for retention (F4) and holds.
-    const copied = conversation
-      ? [...new Set([...conversation.included, ...assembled.included])]
-      : assembled.included;
+    const recent = await recentConversationTurns(db, chainPorts, owner, record.parentId ?? null, {
+      turns: CONVERSATION_V2_CONTEXT_TURNS,
+      walk: CONVERSATION_V2_ANCESTOR_WALK,
+    });
+    const prompt = `${OWNER_PREFIX}${message}`;
+    const learned = isG1LearningEnabled()
+      ? await applyLearningTurn(db, owner, record.id, message, record.parentId ?? null)
+      : null;
+    const instructions = [
+      ...conversationFolderInstructions(),
+      ...(learned ? v2InstructionsFromKnowledge(learned.retrieved, learned.notice) : []),
+    ];
+    const conversation = assembleConversationV2(message, recent, instructions);
+    const queuedKnowledgeRefs = learned
+      ? knowledgeRefsPresentInQueued(learned.retrieved, prompt, conversation.json)
+      : [];
+    const contextDigest = sha256Hex(`${prompt}\n${conversation.json}`);
+    const copied = conversation.included;
     try {
       await db.$transaction(async (tx) => {
         const running = await runtime.markCoreRequestStatus(
@@ -1093,31 +953,42 @@ ${conversation.json}`
           modelProvider: ASK_MODEL.provider,
           modelId: ASK_MODEL.model,
           contextDigest,
-          contextRefs: conversation
-            ? {
-                conversationRequestIds: copied,
-                conversationVersion: 2,
-                historyTurns: conversation.included.length,
-                contextTokensEstimate: conversation.contextTokens,
-                ...(g1
-                  ? { instructionExcerpts: [...g1.sections], g1Route: g1.decision.route }
-                  : {}),
-              }
-            : g1
+          contextRefs: {
+            conversationRequestIds: copied,
+            conversationVersion: 2,
+            historyTurns: conversation.included.length,
+            contextTokensEstimate: conversation.contextTokens,
+            instructionLabels: conversation.payload.instructions.map((item) => item.label),
+            ...(queuedKnowledgeRefs.length > 0
               ? {
-                  conversationRequestIds: assembled.included,
-                  instructionExcerpts: [...g1.sections],
-                  g1Route: g1.decision.route,
+                  knowledgeEntries: queuedKnowledgeRefs.map((item) => ({
+                    id: item.id,
+                    revision: item.revision,
+                  })),
                 }
-              : { conversationRequestIds: assembled.included },
+              : {}),
+          },
         });
+        const gmailGrant = issueConversationGmailGrant({
+          requestId: record.id,
+          organizationId: command.organizationId,
+          actorId: command.actorId,
+        });
+        const messagesAccess = messagesAccessForOwner(command.actorId, command.organizationId);
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
           requestId: record.id,
-          prompt: assembled.prompt,
+          prompt,
           now: startedAt,
-          conversation: conversation?.json ?? null,
-          ...(g1 ? { cap: g1.cap } : {}),
+          conversation:
+            gmailGrant || messagesAccess
+              ? JSON.stringify({
+                  ...conversation.payload,
+                  ...(gmailGrant ? { gmailGrant } : {}),
+                  ...(messagesAccess ? { messagesAccess: true } : {}),
+                })
+              : conversation.json,
+          cap: Math.min(prompt.length, STEP6_ASK_OBJECTIVE_MAX),
         });
         await runtime.createCoreAuditEvent(tx, {
           organizationId: command.organizationId,
@@ -1128,11 +999,7 @@ ${conversation.json}`
           requestId: record.id,
           executionId: execution.id,
           correlationId,
-          note:
-            (conversation
-              ? `Ask queued for one read-only worker answer (conversation v2). Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; legacy fallback ${assembled.included.length} turn(s), ${assembled.prompt.length} characters; digest ${contextDigest}.`
-              : `Ask queued for one read-only worker answer. Context: ${assembled.included.length} earlier turn(s), ${assembled.prompt.length} characters, digest ${contextDigest}.`) +
-            (g1 ? ` ${g1AuditNote(g1)}` : ''),
+          note: `Ask queued for one read-only worker answer. Context: ${conversation.included.length} earlier turn(s), about ${conversation.contextTokens} tokens; ${conversation.payload.instructions.length} instruction note(s); digest ${contextDigest}.`,
         });
       });
     } catch (error) {
@@ -1247,22 +1114,12 @@ export async function confirmTurn(
   options?: TurnPorts,
 ): Promise<TurnPresentation | { conflict: true }> {
   const db = options?.db ?? (await getDb());
-  const result = await confirmAndContinue({
+  const result = await confirmRecordedApproval({
     db,
     organizationId: actor.organizationId,
     actorId: actor.actorId,
     approvalId: body.approvalId,
     actionHash: body.actionHash,
-    ports: {
-      db,
-      planner: options?.planner,
-      sessionFor: options?.sessionFor,
-      prices: options?.prices,
-      modelProvider: options?.modelProvider,
-      modelId: options?.modelId,
-      registry: options?.registry,
-      now: options?.now,
-    },
     now: options?.now,
   });
   if (result.outcome === 'conflict') return { conflict: true };

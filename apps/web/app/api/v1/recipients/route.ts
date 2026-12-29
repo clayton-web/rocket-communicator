@@ -56,6 +56,7 @@ export async function POST(request: Request) {
       requestId: ctx.requestId,
       displayName: parsed.value.displayName,
       email: parsed.value.email,
+      phone: parsed.value.phone,
       relationshipLabel: parsed.value.relationshipLabel,
     });
     return NextResponse.json(result.recipient, { status: 201, headers: NO_STORE });

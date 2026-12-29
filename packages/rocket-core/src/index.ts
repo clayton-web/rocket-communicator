@@ -1,48 +1,4 @@
 export {
-  PROPERTY_LINKED_TASK_CAPTURE,
-  CAPTURE_PROPERTY_LINKED_TASK,
-  OUTCOME_KINDS,
-  outcomeKindCheck,
-  policyRejection,
-  clarificationRequired,
-  type PolicyConfig,
-  type PropertyCandidate,
-  type IntegrityEvidence,
-  type MaterialPayload,
-  type TaskCaptureProposal,
-  type ClarificationGap,
-  type ClarificationRequired,
-  type UnsupportedCapability,
-  type PolicyRejectionCode,
-  type PolicyRejection,
-  type ProposalPrepared,
-  type EligibleForExecution,
-  type CallerExecutionRecord,
-  type SuppliedExecutionOutcome,
-  type Outcome,
-} from './types.js';
-
-export {
-  parseUtcInstant,
-  isUtcInstant,
-  addUtcMilliseconds,
-  compareUtcInstants,
-  isExpired,
-  type UtcInstant,
-  type ParseUtcResult,
-} from './instant.js';
-
-export { preparePropertyLinkedTask, type PrepareCaptureInput } from './capture.js';
-
-export {
-  bindApprovalSnapshot,
-  proposalDiffersFromSnapshot,
-  evaluateApprovalPolicy,
-  acceptSuppliedExecutionOutcome,
-  type ApprovalPolicyInput,
-} from './approval.js';
-
-export {
   CORE_STATUSES,
   ACTION_BACKSTOP,
   ACTIVE_EXECUTION_BACKSTOP_MS,
@@ -147,6 +103,8 @@ export {
   priceGpt62Sol,
   priceUsage,
   usdToNano,
+  WEB_SEARCH_NANO_PER_CALL,
+  webSearchFeeNano,
   type PricedUsage,
   type TokenUsage as PricedTokenUsage,
 } from './pricing.js';
@@ -236,20 +194,6 @@ export {
 } from './runtime.js';
 
 export {
-  DEFAULT_APPROVAL_TTL_MS,
-  actionHash,
-  approvalSummary,
-  parseStepAuditNote,
-  permissionsHash,
-  reconstructionDecision,
-  sameMaterialEffect,
-  stepAuditNote,
-  type DerivedStep,
-  type MaterialEffect,
-  type Reconstruction,
-} from './approval-continuation.js';
-
-export {
   INSTRUCTION_SOURCE_HOMES,
   INSTRUCTION_SOURCE_PINS,
   capabilityInstructionText,
@@ -260,38 +204,7 @@ export {
   type SourceCheck,
 } from './instruction-source.js';
 
-export {
-  PLANNER_ACTION_TYPES,
-  PROMPT_ASSEMBLY_VERSION,
-  implementationRevision,
-  assemblePlannerPrompt,
-  buildContextManifest,
-  classifyAction,
-  manifestDigest,
-  promptCarriesInstruction,
-  sameFixtureOrigin,
-  selectDeterministicCapability,
-  validateClassification,
-  validatePlannerAction,
-  verifyInstructionSet,
-  type ActionClass,
-  type ContextReferenceManifest,
-  type DeterministicSelection,
-  type PlannerAction,
-  type PlannerActionType,
-  type PlannerElement,
-  type VerifiedInstructionText,
-} from './ai-planner.js';
-
 export { deriveRunVisibility, type ApprovalVisibility, type RunVisibility } from './visibility.js';
-
-export {
-  EVALUATION_ARM,
-  MOCK_EVALUATION_LABEL,
-  buildEvaluationScorecard,
-  type EvaluationExecution,
-  type EvaluationScorecard,
-} from './evaluation.js';
 
 export {
   COORDINATOR_PHASES,
@@ -320,3 +233,13 @@ export {
   conversationRetentionCutoff,
   conversationTextRetained,
 } from './retention.js';
+
+export {
+  parseConversationEmailDraft,
+  encodeConversationEmailDraft,
+  decodeConversationEmailDraft,
+  conversationEmailDraftText,
+  conversationEmailDraftHistory,
+  conversationEmailEditMetrics,
+  type ConversationEmailDraft,
+} from './email-draft.js';

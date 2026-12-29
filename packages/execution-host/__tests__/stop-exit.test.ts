@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createExecutionCoordinator, SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWakeLock } from '../src/caffeinate.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { createMemoryQueue } from '../src/queue.js';
 import { createExecutionHost } from '../src/worker.js';
 import {

@@ -271,13 +271,13 @@ describe('source boundary scan', () => {
     expect(
       scanSource({
         path: 'src/local.ts',
-        text: "import { parseUtcInstant } from './instant.js';\nexport const value = parseUtcInstant;\n",
+        text: "import { tokensFromChars } from './spend.js';\nexport const value = tokensFromChars;\n",
       }),
     ).toEqual([]);
     expect(
       scanSource({
         path: 'src/local.ts',
-        text: "export const loaded = import('./instant.js');\n",
+        text: "export const loaded = import('./spend.js');\n",
       }),
     ).toEqual([]);
   });

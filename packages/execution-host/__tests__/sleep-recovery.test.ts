@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWakeLock } from '../src/caffeinate.js';
 import { classifyDatabaseError } from '../src/db-transient.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { createMemoryQueue, type TaskQueue } from '../src/queue.js';
 import {
   defaultTransientFailureFile,
@@ -315,16 +315,18 @@ describe('serve-loop errors: transient database loss versus stops', () => {
     await expect(serveFailing(fifth.host)).rejects.toThrow();
     expect(fifth.writes).toEqual(['shutdown']);
     expect(fifth.host.report().halted).toBe(true);
+    expect(fifth.reconnects).toHaveLength(1);
   });
 
   it('an unrecordable failure count fails closed to the stop path', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const { host, writes } = harness({
+    const { host, writes, reconnects } = harness({
       error: dropped(),
       log: { record: async () => Promise.reject(new Error('EACCES')) },
     });
     await expect(serveFailing(host)).rejects.toThrow();
     expect(writes).toEqual(['shutdown']);
+    expect(reconnects).toHaveLength(1);
   });
 
   it('without a failure log configured, a transient error keeps the stop path', async () => {

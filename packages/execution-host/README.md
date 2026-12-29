@@ -1,24 +1,8 @@
 # Execution host
 
-Portable worker for Rocket Core. One process constructs `createDurableExecutionCoordinator`, claims queued tasks, and runs each task in its own slot.
+The live worker accepts conversation tasks and stop/cancel controls. Confined S2 scenarios and fixture CLI mode were retired in R5; obsolete requests are refused. Scripted coordinator tests use an injected test fixture, not an executable browser scenario.
 
-Fixture mode uses an in-memory queue and an in-process Postgres. It does not read a database URL, start a browser, or send mail.
-
-```bash
-pnpm --filter @aicaa/db generate
-pnpm --filter @aicaa/execution-host build
-node packages/execution-host/dist/cli.js --fixture --once --slots 2
-```
-
-Docker, from the repository root, after the lockfile is installed:
-
-```bash
-docker compose -f packages/execution-host/docker-compose.yml up --build
-```
-
-The image command is `node dist/cli.js --fixture --once --slots 2`. The compose file caps the container at 4 CPUs and 6 GB of RAM, matching the guest. It does not create the 40 GB disk and it does not set `ROCKET_EXECUTION_DATABASE_URL`.
-
-This Compose file is the retained Docker worker. It is not the preferred MacBook confined environment. Do not delete it. Retirement waits for operational evidence ([DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-58, EDD-65). The target environment below is authoritative.
+The retained Docker definition requires an explicit live command with worker ID, organization and database configuration; its default invocation fails closed. The guest firewall and the target environment below remain required. For historical S2 instructions use the R4 checkpoint.
 
 The confined guest is that same machine: 4 CPUs, 6 GiB of RAM, and a 40 GiB disk. Compose only caps CPU and memory; the disk is the guest volume. The Lima template uses those sizes so a confined drill is not smaller than the host the three slots and Chromium were sized for. The earlier template said 2 CPUs and 4 GiB, which was below that budget.
 
@@ -26,7 +10,7 @@ On the Mac, Lima is a separate install and this repository does not run it. The 
 
 The template uses Apple's `vz` virtualization, checks the Debian cloud image digest, and does not mount the host home directory or `/Users`. `mounts` is empty. The port-forward ignore rule sets `proto: any` and matches listeners on `0.0.0.0` (`guestIPMustBeZero: false`), so TCP and UDP guest ports are not published on the host. Lima still forwards SSH. Provisioning sets systemd-resolved `LLMNR=no` and `MulticastDNS=no`, so the guest does not listen on UDP 5353 or TCP/UDP 5355. Nested virtualization is off. The guest is not privileged and does not add Linux capabilities. The `rocket` user gets setuid `newuidmap` and `newgidmap` plus a 64-id subuid and subgid range, which is what rootless user namespaces need. `rocket`'s login shell reads `~/.profile`, which adds `/usr/sbin`. A service unit does not read that file, so the unit must set `PATH` itself. The confined process resolves `mount`, `umount`, `pivot_root`, `iptables`, and `ip6tables` by absolute path.
 
-`/etc/rocket/network-deny` is not enforced and is not rewritten on later boots. A launched scenario is confined by its unshare network namespace, which does not inherit the guest firewall.
+`/etc/rocket/network-deny` is not enforced and is not rewritten on later boots. Conversation and Messages browser access remain subject to their separate containment and authorization requirements below.
 
 Root, not the `rocket` user, installs the firewall. The authoritative rules are `scripts/guest/firewall.v4.rules` and `scripts/guest/firewall.v6.rules`. The oneshot is wanted by `sysinit.target` and `multi-user.target`, pulls in `network-pre.target` with `Wants=`, and is ordered `Before=network-pre.target`. It deletes any marker, loads those files with `iptables-restore` and `ip6tables-restore`, and compares the live save to a canonical save of the same files taken in a throwaway network namespace. `iptables-save` rewrites rule text, so the checked-in file is not compared as raw text. Only a match writes `/run/rocket/guest-firewall`. That marker is mode `0444`, owned by root, and holds the boot id and the sha256 of the two files. The worker never runs `iptables`. It hashes the root-owned copies at `/usr/local/lib/rocket/guest`, the same directory as `cli.js`. Before it claims or starts a task it accepts the marker only when the owner is root, the mode is not group- or world-writable, the boot id is the current boot, and the hash is the hash of those files. Anything else exits `guest_firewall_missing` or `guest_firewall_unverified` and does not claim. The worker unit declares `Requires=` and `After=` on `rocket-guest-firewall.service`, so restarting the firewall unit stops the worker. That stop exits 77, writes `/var/lib/rocket/org-stop`, and the shutdown path writes `execution_org_stop`. Do not restart the firewall unit to reload rules. The unit runs `rocket-guest-firewall check` as root before start, and a timer runs that check about every 30 seconds. A rules mismatch removes the marker at once. A check that cannot run (a missing tool, `unshare`, or a save error) leaves the marker until the second consecutive failure, which removes it and logs an alert. The first such failure writes the root-owned flag `/run/rocket/guest-firewall-suspend`. While it exists the worker claims and launches no new task, and it writes `forward-pause` into each in-flight scenario's run directory, so the gate refuses every consequential request with `firewall-paused`. Local processing and orderly termination continue. A flag that cannot be read counts as present, and a flag that cannot be written removes the marker. A check that matches leaves the marker where it is and clears that counter and the flag.
 
@@ -41,7 +25,7 @@ limactl stop rocket-guest
 limactl delete rocket-guest
 ```
 
-Live mode is not the default and requires `--worker-id` and `--org`. A read-only Step 6 planner is off unless `ROCKET_STEP6_LIVE_PLANNER` is exactly `true` and `OPENAI_API_KEY` is present. Fixture mode never constructs it. The key is removed from the process environment after it is read and is not passed to a scenario, to Vercel, or to Android. The planner answers informational questions and may browse only the configured Step 6 hosts (`packages/s2-action/src/step6-browse.ts`) after the BX-10 classifier and the prohibited-source deny list. Page fetches use manual redirects, re-check every Location, and stop after 3 hops. The model fetch rejects redirects and sends `max_completion_tokens` (visible plus reasoning tokens) from `ROCKET_STEP6_MAX_OUTPUT_TOKENS` (default 4096, at most 8192) with `reasoning_effort: low`; GPT-6.2 Sol rejects `max_tokens` and effort `none`. A non-2xx model response stops the task as `model-error:<status>:<code or type>[:<param>]` (at most 64 characters, identifier-shaped provider fields only, never the error message), and an empty reply cut off by the provider as `model-incomplete:<finish_reason>`. The reason is the task run's `stop_reason` and the execution's `error_class`. A failed call without provider usage keeps its full reservation as an `uncertain` commitment (billing unknown); only provider usage settles a commitment with an `actual` measurement. Before each call the worker reserves uncached input plus that output cap, times `ROCKET_STEP6_CALL_CONCURRENCY` (default 1) and `ROCKET_STEP6_CALL_ATTEMPTS` (default 1), at the `gpt-6.2-sol` rates in `packages/rocket-core/src/pricing.ts`. The call is refused when that reservation would exceed the per-task limit (`ROCKET_STEP6_TASK_LIMIT_USD`) or the monthly limit (`ROCKET_STEP6_MONTHLY_LIMIT_USD`); each defaults to `ROCKET_STEP6_SPEND_LIMIT_USD` (default 2.40) when unset. The reserved amount, the estimated amount, and the provider actual stay on separate usage rows. A consequential model reply is not executed. The org-stop latch (`/var/lib/rocket/org-stop`, exit 77) is never cleared or overridden by this path. Placing the key is a separate owner step. The default model id `gpt-6.2-sol` needs owner confirmation before a key is placed.
+Live mode is not the default and requires `--worker-id` and `--org`. A read-only Step 6 planner is off unless `ROCKET_STEP6_LIVE_PLANNER` is exactly `true` and `OPENAI_API_KEY` is present. The key is removed from the process environment after it is read and is not passed to a scenario, to Vercel, or to Android. The planner answers informational questions and may search the web and read permitted public HTTPS pages after shared source, SSRF, credential, and read-only checks. An isolated Windows/dev host sets `CORE_ISOLATED_DEV_HOST=true` so the Linux `/run/rocket/guest-firewall` marker is not required. Browser tools turn on only when both `CORE_BROWSER_EXECUTABLE` and `CORE_BROWSER_USER_DATA_DIR` are set. Page fetches use manual redirects, re-check every Location, pin a checked DNS address, and stop after 3 hops. The model fetch rejects redirects and sends `max_completion_tokens` (visible plus reasoning tokens) from `ROCKET_STEP6_MAX_OUTPUT_TOKENS` (default 4096, at most 8192) with `reasoning_effort: low`; GPT-6.2 Sol rejects `max_tokens` and effort `none`. A non-2xx model response stops the task as `model-error:<status>:<code or type>[:<param>]` (at most 64 characters, identifier-shaped provider fields only, never the error message), and an empty reply cut off by the provider as `model-incomplete:<finish_reason>`. The reason is the task run's `stop_reason` and the execution's `error_class`. A failed call without provider usage keeps its full reservation as an `uncertain` commitment (billing unknown); only provider usage settles a commitment with an `actual` measurement. Before each call the worker reserves uncached input plus that output cap, times `ROCKET_STEP6_CALL_CONCURRENCY` (default 1) and `ROCKET_STEP6_CALL_ATTEMPTS` (default 1), at the `gpt-6.2-sol` rates in `packages/rocket-core/src/pricing.ts`. The call is refused when that reservation would exceed the per-task limit (`ROCKET_STEP6_TASK_LIMIT_USD`) or the monthly limit (`ROCKET_STEP6_MONTHLY_LIMIT_USD`); each defaults to `ROCKET_STEP6_SPEND_LIMIT_USD` (default 2.40) when unset. The reserved amount, the estimated amount, and the provider actual stay on separate usage rows. A consequential model reply is not executed. The org-stop latch (`/var/lib/rocket/org-stop`, exit 77) is never cleared or overridden by this path. Placing the key is a separate owner step. The default model id `gpt-6.2-sol` needs owner confirmation before a key is placed.
 
 The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `0600`. systemd loads that file into the process. The rocket user cannot open it. The process never reads `OPENAI_API_KEY` from a Vercel environment (`VERCEL` set) and, when `ROCKET_WORKER_ENV_FILE` is set, reads planner and spend settings only from that file. The file holds:
 
@@ -59,6 +43,10 @@ The worker unit reads `/etc/rocket/worker.env`, which must be `root:root` mode `
   - `ROCKET_STEP6_SPEND_LIMIT_USD` stays supported and sets both limits, except where the matching specific variable is set. Each limit must be above 0 and at most 1000. Any non-blank malformed value in any of the three variables refuses Step 6 calls (`spend_limit`); an invalid shared value is refused even when both specific values are valid.
 - `ROCKET_STEP6_CALL_CONCURRENCY` (optional, default 1)
 - `ROCKET_STEP6_CALL_ATTEMPTS` (optional, default 1; `ROCKET_STEP6_CALL_RETRIES` is accepted as an alias)
+- `CORE_CONVERSATION_WEB_SEARCH` (optional; unset or any value other than `false` leaves native web search on)
+- `CORE_ISOLATED_DEV_HOST` (`true` skips the Linux guest firewall marker on an isolated Windows/dev host)
+- `CORE_BROWSER_EXECUTABLE` and `CORE_BROWSER_USER_DATA_DIR` (both required to expose browser tools)
+- `CORE_BROWSER_HEADLESS` (`false` shows the isolated browser; otherwise headless)
 
 The process reads the URL from the environment variable named by `--database-url-env` (default `ROCKET_EXECUTION_DATABASE_URL`), then deletes that variable before any child starts. It also deletes `OPENAI_API_KEY` after reading it. Do not pass the URL or the key on the command line. Without `--once`, the process keeps polling until SIGINT or SIGTERM.
 
@@ -105,3 +93,62 @@ env -i PATH=/usr/local/bin:/usr/bin:/bin pnpm --filter @aicaa/s2-action test -- 
 The guest firewall model is [DECISION_REGISTER.md](../../docs/rocket-core/DECISION_REGISTER.md) EDD-60. `/etc/rocket/network-deny` is a separate deny file and is not that ruleset.
 
 The `limactl` commands above are an installation. List foreseeable unrelated system changes before running them ([ENGINEERING_WORKFLOW.md](../../docs/ENGINEERING_WORKFLOW.md), EDD-59). Installing Lima stays separately authorized (DECISION_REGISTER §2c). Worker supervision and the Step 5 drills are EDD-61 and EDD-62.
+
+### Conversation browser release boundary
+
+The shared source exclusions apply by default to conversation tools and always to confined S2. Only the operator's `CORE_CONVERSATION_AUTHORIZED_SOURCE_HOSTS` worker setting can admit exact restricted DNS hostnames to conversation browser/read_page (comma-separated, empty by default; invalid entries reject the whole list). No wildcard, parent-domain inheritance, user prompt, approval, or dev-mode override. Add a host only after documenting both owner and platform authorization for the specific read-only access. Restart the worker to change or revoke the list; never put it in a model payload. It does not grant login access or authorize any write. Only DNS-named HTTPS destinations on port 443 are permitted. The conversation browser uses an authenticated ephemeral loopback CONNECT proxy that checks all DNS answers and connects to a checked address. Playwright routes normal requests and closes WebSockets, blocks service workers, and discards extra tabs. The proxy enforces destination restrictions, not encrypted path/method classification on redirect hops. Native provider web search is a separate capability; browser network enforcement does not govern it.
+
+For a documented, independently verified read-only background RPC that needs POST, `CORE_CONVERSATION_READ_RPC_URLS` accepts comma-separated exact HTTPS origin/path URLs (empty by default, invalid entries fail closed). Never include a write-capable or opaque multiplexed/batch endpoint, a query, wildcard, credential, or a URL discovered solely from model output. A bare public API `key` parameter is permitted only on these operations; other credential and destination checks remain. No form-navigation POST, PUT/PATCH/DELETE, automatic redirect or retry is added. Before setting this option even in dev, verify the actual Playwright route.fetch traffic uses the pinned proxy (including a closed-proxy and redirect test); without that proof leave it unset. The operator is responsible for verifying the endpoint and its accepted payloads are read-only under platform authorization. Do not infer read-only semantics from the endpoint name alone. The general browser is not a substitute for server-side scoped APIs or an approval-gated write capability.
+
+Before enabling the conversation browser on a host, independently verify that Chromium can reach the network only through the pinned proxy (including startup, redirects, subresources, popups, DNS, WebRTC, and WebSockets), with a host-level egress boundary that does not touch other users or production workers. Keep the authorized-source list empty until the platform authorizes the intended access. In particular, a member login alone does not establish automated-access permission. This change does not relax POST, WebSocket, credential URL, or consequential URL restrictions; a permitted host may still be incompatible with the read-only browser. If verification is incomplete, leave the browser environment variables unset; permitted read_page and normal conversation remain available. Never test these controls by transmitting a request to a restricted service or a real private-network service.
+
+### MI-003 — paired Google Messages (dev, read-only)
+
+This phase extends MI-002; it does not change Android notification intake. No outbound
+tool or permission, new schema, API, or APK is introduced. In the isolated web project set
+`CORE_MESSAGES_WEB_ENABLED=true` and `CORE_ISOLATED_DEV_HOST=true` only for the configured
+owner. In the isolated worker set both flags and `CORE_MESSAGES_BROWSER_USER_DATA_DIR` to
+the dedicated paired profile, optionally `CORE_MESSAGES_BROWSER_HEADLESS=false`.
+**Remove the paired profile from `CORE_BROWSER_USER_DATA_DIR` before restarting the worker**;
+that variable is for a separate general browser. Leave it unset if there is no separate
+profile. General browsing always refuses the paired Messages host, regardless of the authorized-source list. Place an empty `.rocket-messages-profile` marker file inside the paired profile
+directory before worker startup. The general browser refuses the designated
+`brave-profile-mi003` path and marked profiles even if the Messages flag is off or the
+Messages profile variable is missing.
+
+First verify the NVI-001 host egress boundary. Messages uses the same DNS-pinned proxy,
+a fixed exact Google-host policy, and fixed read selectors. The base host set contains
+messages.google.com, www.gstatic.com, ssl.gstatic.com, instantmessaging-pa.googleapis.com,
+instantmessaging-pa.clients6.google.com, instantmessaging-pa-jms-us.clients6.google.com,
+and people-pa.clients6.google.com. A supplied `CORE_MESSAGES_NETWORK_HOSTS` value may
+only name members of that set. Review any additional host using host-only bounded blocked
+host diagnostics; do not broaden the policy or restore unrestricted navigation. App
+transport may need POST and WebSocket; those capabilities are not exposed to the model
+as general browser tools. Block service workers and downloads, close duplicate tabs,
+and close the paired context after each turn. Sign-in or a conflicting active tab
+requires owner intervention; do not automate pairing, credentials or the Use here action.
+
+The owner can request a bounded recent inbox overview, search by displayed recipient
+name/full phone number or topic in recent safe snippets, read selected relevant
+threads, and draft or revise a reply in ordinary chat. Snippets are not necessarily
+incoming; verify direction and time from thread rows. Timestamps are site labels,
+nullable when missing. Ask the owner to distinguish ambiguous named recipients
+before selecting a thread or drafting. Opening a thread may mark it read. Search is
+not exhaustive or full-history topic search; older history is bounded; non-text
+content and OTP/financial alerts are filtered using the existing MI-002 domain rule.
+A deliberate on-demand inbox review may include nonprofessional conversations;
+do not treat it as authorization for background collection or transmission to other tools.
+Returned tool output is turn-local; ordinary assistant answers follow existing conversation
+retention. After a Messages lookup, only Messages tools remain available for that turn.
+No bulk synchronization or background read.
+
+Acceptance on PR #114: disabled by default; paired profile cannot be generic browser;
+NVI network tests pass; synthetic duplicate names, account slot, direction, alert exclusion,
+pagination, no compose/send touched, and auth failure handled. On dev only, verify inbox
+overview, recent incoming messages, important-message review, topic/recipient search,
+ambiguity, status accuracy, and draft/revision for a named synthetic contact. Check that
+MI-002, Gmail and normal conversation still work, no outbound events occur, and the profile
+unlocks. Verify live timestamp and snippet selectors and bounded coverage. Before enabling
+any owner-approved sending, separately implement and validate exact recipient/body
+binding, durable one-shot claim, explicit UI authorization and outcome verification;
+uncertain outcomes must never retry automatically.

@@ -9,7 +9,7 @@ import {
 import { selectCapability } from '../src/selection.js';
 
 describe('coordination registry', () => {
-  it('registers the deterministic capabilities and synthetic-ai-browse', () => {
+  it('registers deterministic capabilities and retains the retired synthetic capability', () => {
     expect(CAPABILITY_KINDS).toEqual(['deterministic', 'ai']);
     expect(CORE_CAPABILITY_REGISTRY.map((entry) => entry.id)).toEqual([
       'synthetic-page-read',
@@ -20,6 +20,10 @@ describe('coordination registry', () => {
     expect(
       CORE_CAPABILITY_REGISTRY.filter((entry) => entry.kind === 'ai').map((entry) => entry.id),
     ).toEqual(['synthetic-ai-browse']);
+    expect(selectCapability(CORE_CAPABILITY_REGISTRY, 'synthetic-ai-browse', '1')).toEqual({
+      outcome: 'refused',
+      failure: 'disabled',
+    });
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.budget).toEqual(MS_A_BUDGET);
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.budget.maxAiTokens).toBe(0);
     expect(SYNTHETIC_PAGE_READ_CAPABILITY.permittedOrigins).toEqual([

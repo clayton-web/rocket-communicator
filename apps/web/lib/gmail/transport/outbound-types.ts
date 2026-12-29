@@ -48,6 +48,9 @@ export interface OutboundAttachment {
 export interface OutboundMimeMessage {
   from: OutboundAddress;
   to: OutboundAddress;
+  additionalTo?: OutboundAddress[];
+  cc?: OutboundAddress[];
+  bcc?: OutboundAddress[];
   subject: string;
   /** Plain-text alternative. Always present and fully usable on its own. */
   textBody: string;

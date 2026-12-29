@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.aicommunication.assistant.contracts.models.ErrorCode
+import com.aicommunication.assistant.core.CoreEmailDraft
 import com.aicommunication.assistant.core.CoreTurnPayload
 import com.aicommunication.assistant.core.CoreTurnPolling
 import com.aicommunication.assistant.core.attachments.AttachmentPreparer
@@ -43,6 +44,16 @@ class ConversationViewModel(
     /** Short-lived signed links to open, one per Open tap. */
     private val _openAttachmentUrls = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val openAttachmentUrls: SharedFlow<String> = _openAttachmentUrls.asSharedFlow()
+
+    suspend fun readEmailDraft(requestId: String) =
+        (backend.readEmailDraft(requestId) as? OwnerApiResult.Success)?.value
+
+    suspend fun decideEmailDraft(
+        requestId: String,
+        action: String,
+        from: String,
+        draft: CoreEmailDraft
+    ) = backend.decideEmailDraft(requestId, action, from, draft)
 
     /** Fetches a fresh signed link for one attachment and asks the screen to open it. */
     fun openAttachment(attachmentId: String) {

@@ -242,6 +242,7 @@
     <string name="messages_listener_label">Rocket Google Messages</string>
     <string name="messages_intake_title">Messages</string>
     <string name="messages_intake_subtitle">Recent Google Messages on this device. Review with Rocket is Owner-initiated and stays on this device until you choose it.</string>
+    <string name="messages_intake_automatic_body">Automatic Messages Intelligence is off until you turn it on. Eligible professional texts can then sync to Rocket. Authentication codes, financial alerts, and known personal messages stay excluded. Rocket does not send texts.</string>
     <string name="messages_intake_checking_access">Checking notification access…</string>
     <string name="messages_intake_access_body">Rocket needs notification access to see Google Messages on this device. Rocket does not become your SMS app and does not read your message history.</string>
     <string name="messages_intake_open_access">Open notification access settings</string>
@@ -271,17 +272,13 @@
     <string name="messages_reason_sensitive">verification or financial alert</string>
     <string name="core_entry">Core</string>
     <string name="core_chat_title">Core</string>
-    <string name="core_chat_body">Send a localhost synthetic read, or an objective the execution worker answers. Poll its status, cancel it, and ask for a report. Core stays off until the server flag is on.</string>
+    <string name="core_chat_body">Run a localhost diagnostic, check its status, cancel it, or request a report. Use Conversations for questions. Core stays off until the server flag is on.</string>
     <string name="core_chat_url_label">Local fixture URL</string>
     <string name="core_chat_send">Send</string>
     <string name="core_chat_report">Report</string>
     <string name="core_chat_history">History</string>
     <string name="core_chat_back">Back</string>
-    <string name="core_objective_label">Objective</string>
-    <string name="core_objective_send">Run objective</string>
     <string name="core_chat_cancel">Cancel</string>
-    <string name="core_following">Waiting for the worker’s answer…</string>
-    <string name="core_follow_timed_out">Still running. Tap History to check again.</string>
     <string name="core_waiting_approval">Waiting for approval. This is not an active execution.</string>
     <string name="core_confirm_unavailable">This approval cannot be confirmed. The signed action is missing.</string>
     <string name="core_confirm">Confirm</string>

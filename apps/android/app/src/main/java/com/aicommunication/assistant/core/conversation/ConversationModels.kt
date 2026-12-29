@@ -55,7 +55,8 @@ data class ConversationTurn(
     /** Attachments on this turn: the owner's files, or files the assistant produced. */
     val attachments: List<TurnAttachment> = emptyList(),
     /** Picked files of an unsent turn, kept so a retry uploads and sends them again. */
-    val pendingAttachments: List<PendingAttachment> = emptyList()
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
+    val hasEmailDraft: Boolean = false
 )
 
 /** An attachment shown on a turn. */
@@ -130,7 +131,7 @@ data class ConversationUiState(
             (activeTurn == null || correctingKey != null)
 
     companion object {
-        const val MESSAGE_MAX = 1_800
+        const val MESSAGE_MAX = 16_000
     }
 }
 
@@ -178,6 +179,7 @@ fun CoreConversationItem.toTurn(): ConversationTurn? {
         kind = kindOf(kind),
         message = if (retained) message else null,
         answer = if (retained) answer else null,
+        hasEmailDraft = retained && hasEmailDraft == true,
         phase = phaseOf(status),
         createdAt = createdAt,
         textRetained = retained,
@@ -206,6 +208,7 @@ fun ConversationTurn.updatedBy(payload: CoreTurnPayload): ConversationTurn {
         parentRequestId = payload.parentRequestId ?: parentRequestId,
         phase = phase,
         answer = payload.answer ?: answer,
+        hasEmailDraft = payload.hasEmailDraft ?: hasEmailDraft,
         errorClass = payload.errorClass,
         outcomeKind = payload.outcomeKind,
         pendingApproval = if (phase == TurnPhase.NeedsApproval) payload.pendingApproval else null,

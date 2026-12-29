@@ -36,7 +36,7 @@ components:
           description: Derived objective text. Not stored raw; the server keeps a digest.
         message:
           type: string
-          maxLength: 1800
+          maxLength: 16000
           description: >-
             Owner's free-form message. Required for kind ask. Queued once for the read-only
             worker; Core rows keep only a digest. parentRequestId is the conversation reference:
@@ -92,6 +92,9 @@ components:
         answer:
           type: string
           description: Worker answer text, once recorded (step6.readonly and ask turns).
+        hasEmailDraft:
+          type: boolean
+          description: Owner may open the editable email draft card.
         parentRequestId:
           type: [string, 'null']
           description: Ask turns only. The parent after cancelled turns were passed over.
@@ -216,6 +219,8 @@ components:
           description: The owner's message while its queued turn is retained, checked against the stored digest.
         answer:
           type: [string, 'null']
+        hasEmailDraft:
+          type: boolean
         textRetained:
           type: boolean
           description: False once the turn is past the provisional 90-day retention period and not on a legal or professional hold. message and answer are then null. Active requests keep their text.
@@ -306,3 +311,53 @@ components:
           $ref: '#/components/schemas/CoreSpend'
         visibility:
           $ref: '#/components/schemas/CoreRunVisibility'
+        hasEmailDraft:
+          type: boolean
+    CoreEmailDraft:
+      type: object
+      required: [to, cc, bcc, subject, body, replyToMessageId]
+      properties:
+        to:
+          type: array
+          items:
+            type: string
+        cc:
+          type: array
+          items:
+            type: string
+        bcc:
+          type: array
+          items:
+            type: string
+        subject:
+          type: string
+          maxLength: 300
+        body:
+          type: string
+          maxLength: 5000
+        replyToMessageId:
+          type: [string, 'null']
+    CoreEmailDraftState:
+      type: object
+      required: [draft, from, status, updatedAt, signatureAvailable, sendEnabled]
+      properties:
+        draft:
+          $ref: '#/components/schemas/CoreEmailDraft'
+        from:
+          type: string
+        status:
+          type: string
+          enum: [draft, pending, accepted, ambiguous, failed, discarded]
+        updatedAt:
+          type: [string, 'null']
+        signatureAvailable:
+          type: boolean
+        sendEnabled:
+          type: boolean
+        learningProposal:
+          type: [object, 'null']
+          properties:
+            id:
+              type: string
+            body:
+              type: string

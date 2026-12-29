@@ -69,7 +69,9 @@ data class RecipientWire(
     @Json(name = "id") val id: String,
     @Json(name = "displayName") val displayName: String,
     @Json(name = "email") val email: String,
-    @Json(name = "active") val active: Boolean = true
+    @Json(name = "active") val active: Boolean = true,
+    @Json(name = "phone") val phone: String? = null,
+    @Json(name = "relationshipLabel") val relationshipLabel: String? = null
 )
 
 @JsonClass(generateAdapter = false)

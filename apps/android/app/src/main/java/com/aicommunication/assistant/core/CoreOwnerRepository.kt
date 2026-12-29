@@ -7,6 +7,8 @@ import com.aicommunication.assistant.owner.BoundActionFields
 import com.aicommunication.assistant.owner.S2ActionDigest
 import com.aicommunication.assistant.owner.actionPresentation
 import java.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Owner Core calls through the shared [com.aicommunication.assistant.network.OwnerApiExecutor].
@@ -78,7 +80,8 @@ data class CoreConversationItem(
     val textRetained: Boolean? = null,
     val outcomeKind: String? = null,
     val errorClass: String? = null,
-    val attachments: List<CoreAttachmentSummary>? = null
+    val attachments: List<CoreAttachmentSummary>? = null,
+    val hasEmailDraft: Boolean? = null
 )
 
 data class CoreConversationPage(
@@ -175,7 +178,29 @@ data class CoreTurnPayload(
     val visibility: CoreVisibility? = null,
     val parentRequestId: String? = null,
     val history: CoreHistoryPage? = null,
-    val executionAvailability: CoreExecutionAvailability? = null
+    val executionAvailability: CoreExecutionAvailability? = null,
+    val hasEmailDraft: Boolean? = null
+)
+
+data class CoreEmailDraft(
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val subject: String = "",
+    val body: String = "",
+    val replyToMessageId: String? = null
+)
+
+data class CoreEmailLearningProposal(val id: String, val body: String)
+
+data class CoreEmailDraftState(
+    val draft: CoreEmailDraft,
+    val from: String,
+    val status: String,
+    val updatedAt: String? = null,
+    val signatureAvailable: Boolean = false,
+    val sendEnabled: Boolean = false,
+    val learningProposal: CoreEmailLearningProposal? = null
 )
 
 class CoreOwnerRepository(
@@ -242,27 +267,34 @@ class CoreOwnerRepository(
         CoreConversationList::class.java
     )
 
+    suspend fun readEmailDraft(requestId: String): OwnerApiResult<CoreEmailDraftState> = get(
+        "/api/v1/core/email-draft?requestId=" + java.net.URLEncoder.encode(requestId, "UTF-8"),
+        CoreEmailDraftState::class.java
+    )
+
+    suspend fun decideEmailDraft(
+        requestId: String,
+        action: String,
+        from: String,
+        draft: CoreEmailDraft
+    ): OwnerApiResult<CoreEmailDraftState> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/email-draft",
+        CoreEmailDraftState::class.java,
+        JSONObject().put("requestId", requestId).put("action", action).put("from", from)
+            .put(
+                "draft",
+                JSONObject().put("to", JSONArray(draft.to)).put("cc", JSONArray(draft.cc))
+                    .put(
+                        "bcc",
+                        JSONArray(draft.bcc)
+                    ).put("subject", draft.subject).put("body", draft.body)
+                    .put("replyToMessageId", draft.replyToMessageId ?: JSONObject.NULL)
+            ).toString()
+    )
+
     suspend fun readState(requestId: String): OwnerApiResult<CoreTurnPayload> =
         get(CoreTurnBodies.statePath(requestId), CoreTurnPayload::class.java)
-
-    suspend fun sendObjective(
-        idempotencyKey: String,
-        targetUrl: String,
-        capabilityId: String?,
-        objective: String?,
-        parentRequestId: String? = null
-    ): OwnerApiResult<CoreTurnPayload> = send(
-        OwnerApiRequest.Method.POST,
-        "/api/v1/core/turns",
-        CoreTurnPayload::class.java,
-        CoreTurnBodies.runObjective(
-            idempotencyKey,
-            targetUrl,
-            capabilityId,
-            objective,
-            parentRequestId
-        )
-    )
 
     suspend fun sendCancel(
         idempotencyKey: String,

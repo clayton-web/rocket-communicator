@@ -24,10 +24,13 @@ import { blankSignals, LIVENESS_STALE_MS, type ScriptedTurn } from '@aicaa/rocke
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { exitStatusForError, exitStatusForReport } from '../src/cli.js';
+import { CONVERSATION_ACTION_UNAVAILABLE } from '../src/conversation.js';
 import { classifyDatabaseError } from '../src/db-transient.js';
 import type { SlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { fileTransientFailureLog } from '../src/transient-failures.js';
 import {
+  createLivePlanner,
   fileStopLatch,
   STEP6_READONLY_CAPABILITY,
   type Step6Outcome,
@@ -204,6 +207,45 @@ describe.skipIf(!RAW_URL)('rocket_runner worker grants on PostgreSQL', () => {
       (columnMap[row.relname] ??= []).push(row.attname);
     }
     expect(columnMap).toEqual(UPDATE_COLUMNS);
+  });
+
+  it('refuses retired queue rows as rocket_runner without expanding grants or latching', async () => {
+    const queue = createPostgresQueue(owner as unknown as SqlClient);
+    const now = Date.now();
+    const taskId = 'retired' + stamp;
+    const controlId = 'retiredctl' + stamp;
+    await queue.enqueue({
+      id: 'retiredq' + stamp,
+      organizationId: org,
+      taskId,
+      capabilityId: 'C1',
+      turns: [],
+      nowMs: now,
+    });
+    await queue.enqueueControl({
+      id: controlId,
+      organizationId: org,
+      taskId,
+      kind: 'approve',
+      nowMs: now,
+    });
+    const report = await runOnDatabase(runner, {
+      organizationId: org,
+      queue: createPostgresQueue(runner as unknown as SqlClient),
+      workerId: 'wretired' + stamp,
+      root: mkdtempSync(path.join(tmpdir(), 'rocket-retired-pg-')),
+      now: () => now + 1,
+      once: true,
+      guestFirewall: async () => 'present',
+    });
+    expect(await queue.getByTaskId(org, taskId)).toMatchObject({ status: 'refused' });
+    expect(await owner.executionTaskQueue.findFirst({ where: { id: controlId } })).toMatchObject({
+      status: 'refused',
+    });
+    expect(report.launches).toEqual([]);
+    expect(report.dispatches).toEqual([]);
+    expect(report.halted).toBe(false);
+    expect(await owner.executionOrgStop.findUnique({ where: { organizationId: org } })).toBeNull();
   });
 
   it('runs the Step 6 worker path as rocket_runner: request, spend, answer, task run, liveness', async () => {
@@ -431,13 +473,15 @@ describe.skipIf(!RAW_URL)('rocket_runner worker grants on PostgreSQL', () => {
       },
     });
     const job = 'job' + stamp;
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-runner-ctl-'));
     const report = await runOnDatabase(runner, {
       guestFirewall: async () => 'present',
       organizationId: org,
       queue: createPostgresQueue(runner as unknown as SqlClient),
       workerId: ('wa' + stamp).slice(0, 64),
       slots: 1,
-      root: mkdtempSync(path.join(tmpdir(), 'rocket-runner-ctl-')),
+      root,
+      launcher: createSlotLauncher({ root }),
       now: () => now,
       drive: async (host) => {
         await host.tick();
@@ -511,6 +555,74 @@ describe.skipIf(!RAW_URL)('rocket_runner worker grants on PostgreSQL', () => {
     });
     return created.record.id;
   }
+
+  it('finishes an obsolete conversation approval as a reply without INSERT or org stop', async () => {
+    const taskId = await openStep6(org, 'obsolete-gate-' + stamp);
+    const openBrowser = vi.fn(async () => {
+      throw new Error('must not open browser');
+    });
+    await runOnDatabase(runner, {
+      organizationId: org,
+      queue: createPostgresQueue(runner as unknown as SqlClient),
+      workerId: ('wo' + stamp).slice(0, 64),
+      slots: 1,
+      root: mkdtempSync(path.join(tmpdir(), 'rocket-runner-gate-')),
+      now: () => Date.now(),
+      once: true,
+      guestFirewall: async () => 'present',
+      livePlanner: createLivePlanner({
+        model: 'gpt-6.2-sol',
+        apiKey: 'test-key',
+        baseUrl: 'https://example.test/v1',
+        latch: { isSet: async () => false },
+        openBrowser,
+        modelFetch: async () =>
+          new Response(
+            JSON.stringify({
+              status: 'completed',
+              output: [
+                {
+                  type: 'function_call',
+                  call_id: 'call_1',
+                  name: 'request_owner_approval',
+                  arguments: JSON.stringify({ summary: 'Send an email.' }),
+                },
+                {
+                  type: 'function_call',
+                  call_id: 'call_2',
+                  name: 'browser_click',
+                  arguments: JSON.stringify({ selector: '#send' }),
+                },
+              ],
+              usage: { input_tokens: 30, output_tokens: 8 },
+            }),
+          ),
+        pageFetch: async () => {
+          throw new Error('must not fetch page');
+        },
+      }),
+    });
+    expect(openBrowser).not.toHaveBeenCalled();
+    expect(await owner.coreApproval.count({ where: { requestId: taskId } })).toBe(0);
+    expect(await owner.executionOrgStop.findUnique({ where: { organizationId: org } })).toBeNull();
+    expect(await owner.coreRequest.findFirst({ where: { id: taskId } })).toMatchObject({
+      status: 'completed',
+    });
+    expect(await owner.coreExecution.findFirst({ where: { requestId: taskId } })).toMatchObject({
+      status: 'completed',
+      outcomeKind: 'answer',
+    });
+    expect(
+      await owner.coreAuditEvent.findFirst({
+        where: { organizationId: org, requestId: taskId, action: 'step6_answer' },
+      }),
+    ).toMatchObject({ note: CONVERSATION_ACTION_UNAVAILABLE });
+    expect(
+      await owner.executionTaskQueue.findFirst({
+        where: { organizationId: org, taskId, control: null },
+      }),
+    ).toMatchObject({ status: 'finished' });
+  });
 
   it('a cancel control for a never-claimed Step 6 task closes its request as rocket_runner', async () => {
     const taskId = await openStep6(org, 'cancel-' + stamp);

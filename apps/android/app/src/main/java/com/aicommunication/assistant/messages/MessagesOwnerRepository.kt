@@ -18,6 +18,10 @@ class MessagesOwnerRepository(
 ) : OwnerApiRepository(executor) {
     private val reviewRequestAdapter =
         ownerApiMoshi().adapter(MessagesReviewRequestWire::class.java)
+    private val intakeRequestAdapter =
+        ownerApiMoshi().adapter(MessagesIntakeRequestWire::class.java)
+    private val decisionRequestAdapter =
+        ownerApiMoshi().adapter(CommunicationsAttentionDecisionRequestWire::class.java)
 
     suspend fun createReview(
         idempotencyKey: String,
@@ -43,8 +47,60 @@ class MessagesOwnerRepository(
         )
     )
 
+    suspend fun createIntake(
+        idempotencyKey: String,
+        sourceOccurrenceId: String,
+        selectedText: String,
+        observedAt: String,
+        senderLabel: String,
+        senderPhone: String?
+    ): OwnerApiResult<MessagesIntakeResponseWire> = send(
+        method = OwnerApiRequest.Method.POST,
+        path = "/api/v1/messages/intake",
+        clazz = MessagesIntakeResponseWire::class.java,
+        jsonBody =
+        intakeRequestAdapter.toJson(
+            MessagesIntakeRequestWire(
+                sourceOccurrenceId = sourceOccurrenceId,
+                selectedText = selectedText,
+                observedAt = observedAt,
+                senderLabel = senderLabel,
+                senderPhone = senderPhone
+            )
+        ),
+        headers =
+        mapOf(
+            "Content-Type" to "application/json",
+            "Idempotency-Key" to idempotencyKey
+        )
+    )
+
+    suspend fun listAttention(): OwnerApiResult<CommunicationsAttentionListWire> =
+        get("/api/v1/attention/communications", CommunicationsAttentionListWire::class.java)
+
+    suspend fun decideAttention(
+        communicationEventId: String,
+        decision: String,
+        laterUntil: String?
+    ): OwnerApiResult<CommunicationsAttentionDecisionResponseWire> = send(
+        method = OwnerApiRequest.Method.POST,
+        path = "/api/v1/attention/communications/decisions",
+        clazz = CommunicationsAttentionDecisionResponseWire::class.java,
+        jsonBody =
+        decisionRequestAdapter.toJson(
+            CommunicationsAttentionDecisionRequestWire(
+                communicationEventId = communicationEventId,
+                decision = decision,
+                laterUntil = laterUntil
+            )
+        ),
+        headers = mapOf("Content-Type" to "application/json")
+    )
+
     companion object {
         /** Messages-review-specific namespace; satisfies the contracted Idempotency-Key format. */
         fun newIdempotencyKey(): String = "messages-review-${UUID.randomUUID()}"
+
+        fun newIntakeIdempotencyKey(): String = "messages-intake-${UUID.randomUUID()}"
     }
 }

@@ -17,16 +17,27 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { parseArgs } from '../src/args.js';
-import { confinedEnv } from '@aicaa/s2-action';
 
 import { createWakeLock } from '../src/caffeinate.js';
 import { assertNoCredentialArgs, databaseUrlFromEnv, takeDatabaseUrl } from '../src/env.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { deriveOperationKey, intendedOperationKey } from '../src/operation-key.js';
 import { CLAIM_TASKS_SQL, createMemoryQueue, type TaskQueue } from '../src/queue.js';
-import { STEP6_READONLY_CAPABILITY, step6ReservedInputTokens } from '../src/live-planner.js';
+import { STEP6_READONLY_CAPABILITY } from '../src/live-planner.js';
+import {
+  conversationReservedInputTokens,
+  conversationReservedOutputTokens,
+  conversationSynthesisReservedInputTokens,
+  payloadFromObjective,
+} from '../src/conversation.js';
 import { defaultStep6Spend } from '../src/step6-spend.js';
-import { APPROVAL_WINDOW_MS, createExecutionHost, type ApprovalVerifier } from '../src/worker.js';
+import {
+  APPROVAL_WINDOW_MS,
+  POLL_MS,
+  createExecutionHost,
+  readPollMs,
+  type ApprovalVerifier,
+} from '../src/worker.js';
 
 const MINUTE = 60_000;
 
@@ -980,12 +991,8 @@ describe('wake lock and arguments', () => {
       expect(error).toMatchObject({ message: 'credentials_on_argv' });
       expect(error instanceof Error && error.message.includes('s3cret')).toBe(false);
     }
-    expect(parseArgs(['--fixture', '--once', '--slots', '2'])).toMatchObject({
-      mode: 'fixture',
-      once: true,
-      slots: 2,
-      databaseUrlEnv: name,
-    });
+    expect(() => parseArgs(['--fixture'])).toThrow('execution_host_failed');
+    expect(() => parseArgs([])).toThrow('live_mode_required');
     expect(() => parseArgs(['--slots', '9'])).toThrow('slot_count');
     expect(() => parseArgs(['--live'])).toThrow('worker_id_required');
     expect(() => parseArgs(['--live', '--worker-id', 'host-a'])).toThrow(
@@ -999,20 +1006,6 @@ describe('wake lock and arguments', () => {
     const holder: NodeJS.ProcessEnv = { [name]: 'postgresql://user:s3cret@127.0.0.1/rocket' };
     expect(takeDatabaseUrl(holder, name).startsWith('postgresql://')).toBe(true);
     expect(holder[name]).toBeUndefined();
-    const child = confinedEnv({
-      PATH: '/usr/bin',
-      HOME: '/tmp',
-      LANG: 'C',
-      SECRET_TOKEN: 's3cret-token',
-      [name]: 'postgresql://user:s3cret@127.0.0.1/rocket',
-    });
-    expect(child[name]).toBeUndefined();
-    expect(child.SECRET_TOKEN).toBeUndefined();
-    expect(JSON.stringify(child)).not.toContain('s3cret');
-    expect(child.PATH).toBe('/usr/bin');
-    expect(child.HOME).toBe('/tmp');
-    expect(child.LANG).toBe('C');
-    expect(Object.keys(child).sort()).toEqual(['HOME', 'LANG', 'PATH']);
   });
 
   it('keys the intended operation without the payload or the method', () => {
@@ -1446,6 +1439,62 @@ describe('host loop', () => {
     expect(await queue.getByTaskId('org_test', 'info')).toMatchObject({ status: 'finished' });
   });
 
+  it('a live host refuses retired tasks and controls and still answers conversation', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'rocket-retired-'));
+    const queue = createMemoryQueue();
+    const finish = vi.spyOn(queue, 'finish');
+    const answer = vi.fn(async () => ({ kind: 'answer' as const, text: 'Still online.' }));
+    const coordinator = createExecutionCoordinator({
+      slots: 3,
+      root,
+      limits: SPEND_LIMITS_OFF,
+      workerId: 'host-1',
+    });
+    const host = createExecutionHost({
+      guestFirewall: async () => 'present',
+      coordinator,
+      queue,
+      organizationId: 'org_test',
+      workerId: 'host-1',
+      now: () => 1,
+      livePlanner: { answer },
+    });
+    for (const task of [
+      { taskId: 'legacy', capabilityId: 'C1' },
+      { taskId: 'scenario', capabilityId: STEP6_READONLY_CAPABILITY, scenario: 'retired' },
+      { taskId: 'valid', capabilityId: STEP6_READONLY_CAPABILITY, threadRef: 'population' },
+    ]) {
+      await queue.enqueue({
+        id: 'q-' + task.taskId,
+        organizationId: 'org_test',
+        turns: [],
+        nowMs: 0,
+        ...task,
+      });
+    }
+    for (const kind of ['approve', 'redirect'] as const) {
+      await queue.enqueueControl({
+        id: 'ctl-' + kind,
+        organizationId: 'org_test',
+        kind,
+        taskId: 'legacy',
+        nowMs: 0,
+      });
+    }
+    await host.tick();
+    expect(answer).toHaveBeenCalledTimes(1);
+    for (const taskId of ['legacy', 'scenario']) {
+      expect(await queue.getByTaskId('org_test', taskId)).toMatchObject({ status: 'refused' });
+    }
+    for (const kind of ['approve', 'redirect']) {
+      expect(finish).toHaveBeenCalledWith('ctl-' + kind, 'host-1', 'refused');
+    }
+    expect(await queue.getByTaskId('org_test', 'valid')).toMatchObject({ status: 'finished' });
+    expect(host.report().launches).toHaveLength(0);
+    expect(host.report().halted).toBe(false);
+    expect(coordinator.ledger().every((entry) => entry.taskId === 'valid')).toBe(true);
+  });
+
   it('does not call the step6 planner while the org stop latch is set', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-stop-'));
     const queue = createMemoryQueue();
@@ -1688,17 +1737,29 @@ describe('host loop', () => {
 
   it('reserves the default 4096-token worst case and refuses a call the ceiling cannot cover', async () => {
     const objective = 'In one sentence, what permitted websites can you read?';
-    const expected = maxReservationNano({
-      provider: 'openai',
-      model: 'gpt-6.2-sol',
-      inputTokens: step6ReservedInputTokens(objective),
-      maxOutputTokens: 4096,
-      concurrency: 1,
-      retries: 1,
-    }).nano;
+    const payload = payloadFromObjective(objective)!;
+    const reservedOutput = conversationReservedOutputTokens(6144);
+    const expected =
+      maxReservationNano({
+        provider: 'openai',
+        model: 'gpt-6.2-sol',
+        inputTokens: conversationReservedInputTokens(payload, 1),
+        maxOutputTokens: reservedOutput,
+        concurrency: 1,
+        retries: 1,
+      }).nano +
+      maxReservationNano({
+        provider: 'openai',
+        model: 'gpt-6.2-sol',
+        inputTokens: conversationSynthesisReservedInputTokens(payload, 1),
+        maxOutputTokens: reservedOutput,
+        concurrency: 1,
+        retries: 1,
+      }).nano *
+        7 +
+      8 * 10_000_000;
     expect(defaultStep6Spend().maxOutputTokens).toBe(4096);
-    // About $0.043 per call: the $2.40 ceiling still bounds a run.
-    expect(expected).toBeLessThan(0.05 * 1_000_000_000);
+    expect(expected).toBeLessThan(2.4 * 1_000_000_000);
     const run = async (limitUsd: number) => {
       const root = mkdtempSync(path.join(tmpdir(), 'rocket-step6-default-'));
       const queue = createMemoryQueue();
@@ -2018,5 +2079,14 @@ describe('queued cancel hook', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('execution poll interval', () => {
+  it('keeps the 5 s default and accepts a faster opt-in interval', () => {
+    expect(readPollMs({})).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '1000' })).toBe(1_000);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: '100' })).toBe(POLL_MS);
+    expect(readPollMs({ CORE_EXECUTION_POLL_MS: 'nope' })).toBe(POLL_MS);
   });
 });

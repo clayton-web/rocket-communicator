@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createExecutionCoordinator, SPEND_LIMITS_OFF } from '@aicaa/rocket-core';
@@ -6,11 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { createWakeLock } from '../src/caffeinate.js';
 import {
   guestFirewallSuspended,
+  isolatedDevHost,
   readAuthoritativeRuleset,
   rulesetHash,
   validateGuestFirewallAttestation,
 } from '../src/guest-firewall.js';
-import { createSlotLauncher } from '../src/launcher.js';
+import { createSlotLauncher } from './fixture-launcher.js';
 import { createMemoryQueue } from '../src/queue.js';
 import { createExecutionHost } from '../src/worker.js';
 
@@ -50,6 +51,14 @@ function host(firewall: () => Promise<'present' | 'missing' | 'unverified'>, sto
   });
   return { host: running, claims: () => claims };
 }
+
+describe('isolated dev host', () => {
+  it('skips the Linux marker only when CORE_ISOLATED_DEV_HOST is exactly true', () => {
+    expect(isolatedDevHost({})).toBe(false);
+    expect(isolatedDevHost({ CORE_ISOLATED_DEV_HOST: 'TRUE' })).toBe(false);
+    expect(isolatedDevHost({ CORE_ISOLATED_DEV_HOST: 'true' })).toBe(true);
+  });
+});
 
 describe('authoritative firewall files', () => {
   it('installs those exact files from the guest provision script', () => {
@@ -218,44 +227,5 @@ describe('first-failure suspension', () => {
     suspended = false;
     await running.tick();
     expect(claims).toBe(1);
-  });
-
-  it('pauses the gate of every in-flight scenario and aborts one it cannot tell', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'rocket-pause-'));
-    const runA = mkdtempSync(path.join(tmpdir(), 'rocket-run-'));
-    const missing = path.join(runA, 'gone', 'run');
-    const releases: Array<() => void> = [];
-    const signals = new Map<string, AbortSignal>();
-    const launcher = createSlotLauncher({
-      root,
-      launch: (scenario, options) => {
-        options.onRunDir?.(scenario === 'a' ? runA : missing);
-        if (options.signal) signals.set(scenario, options.signal);
-        return new Promise((resolve) => {
-          releases.push(() => resolve({ ok: true, effects: 0 }));
-        });
-      },
-    });
-    const request = (taskId: string, scenario: string) => ({
-      taskId,
-      slotIndex: 0,
-      profileDir: path.join(root, taskId),
-      runDir: path.join(root, taskId, 'run'),
-      uidStart: 100000,
-      uidCount: 16,
-      scenario,
-    });
-    const first = launcher.launch(request('task-a', 'a'));
-    const pause = path.join(runA, 'forward-pause');
-    expect(existsSync(pause)).toBe(false);
-    launcher.pauseForwards?.(true);
-    expect(existsSync(pause)).toBe(true);
-    expect(signals.get('a')?.aborted).toBe(false);
-    const second = launcher.launch(request('task-b', 'b'));
-    expect(signals.get('b')?.aborted).toBe(true);
-    launcher.pauseForwards?.(false);
-    expect(existsSync(pause)).toBe(false);
-    for (const release of releases) release();
-    await Promise.all([first, second]);
   });
 });

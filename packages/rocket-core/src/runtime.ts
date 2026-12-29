@@ -301,6 +301,8 @@ export interface ScriptedUsage {
   readonly source: 'provider' | 'estimated';
   /** Set only when the provider response included a cost. Never derived from the price table. */
   readonly providerReportedUsd?: number | null;
+  /** Built-in tool fees already priced in nano-dollars, such as web search calls. */
+  readonly toolFeeNano?: number;
 }
 
 export interface ScriptedTurn {
@@ -801,7 +803,14 @@ export function createExecutionCoordinator(
     row.cachedInputTokens =
       typeof usage.cachedInputTokens === 'number' ? usage.cachedInputTokens : null;
     row.outputTokens = usage.outputTokens;
-    row.costNano = priced.nano;
+    const toolFeeNano =
+      typeof usage.toolFeeNano === 'number' &&
+      Number.isSafeInteger(usage.toolFeeNano) &&
+      usage.toolFeeNano >= 0
+        ? usage.toolFeeNano
+        : 0;
+    row.costNano = priced.nano + toolFeeNano;
+    if (!Number.isSafeInteger(row.costNano)) throw new Error('usage');
     row.pricingVersion = priced.pricingVersion;
     row.measurement = usage.source === 'provider' ? 'actual' : 'estimated';
     row.providerReportedUsd = finiteReportedUsd(usage.providerReportedUsd);

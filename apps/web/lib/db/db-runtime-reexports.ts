@@ -95,6 +95,7 @@ export {
   listEmailAttentionByOrganization,
   listEmailAttentionByThreadId,
   listEmailAttentionByEventIds,
+  upsertEmailAttentionRecognition,
   recordEmailAttentionDecision,
   markEmailAttentionShown,
   markEmailAttentionShownMany,

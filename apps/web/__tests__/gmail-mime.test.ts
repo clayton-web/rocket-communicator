@@ -210,3 +210,22 @@ describe('A7.4 MIME construction', () => {
     expect(raw).toContain('References: <prev@example.com> <src@example.com>');
   });
 });
+
+describe('conversation email recipient headers', () => {
+  it('emits multiple recipients, Cc and Bcc through the existing MIME builder', () => {
+    const raw = buildMimeMessage(
+      baseMessage({
+        additionalTo: [{ email: 'second@example.com' }],
+        cc: [{ email: 'copy@example.com' }],
+        bcc: [{ email: 'blind@example.com' }],
+      }),
+      deterministicOptions(),
+    );
+    expect(raw).toContain('second@example.com');
+    expect(raw).toContain('Cc: copy@example.com');
+    expect(raw).toContain('Bcc: blind@example.com');
+    expect(() =>
+      buildMimeMessage(baseMessage({ bcc: [{ email: 'a@example.com\r\nX-Test: x' }] })),
+    ).toThrow();
+  });
+});
