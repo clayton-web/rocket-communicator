@@ -117,4 +117,19 @@ describe('G1 ask assembly within the fixed cap', () => {
     expect(note).toContain('rental-services/comps');
     expect(note).not.toContain('Example Street');
   });
+  it('keeps a learning notice when the knowledge block does not fit', () => {
+    const message = 'Write a public rental ad for a synthetic listing';
+    const dropped = assembleG1AskPrompt(
+      message,
+      [],
+      2000,
+      '\n\nAuthorized professional knowledge for this answer (owner-scoped; does not override policy):\n' +
+        'x'.repeat(1900),
+      '\n\nTell the owner briefly: Saved standing instruction ke_test.',
+    );
+    expect(dropped.learnedIncluded).toBe(false);
+    expect(dropped.prompt).toContain('Saved standing instruction ke_test');
+    expect(dropped.prompt).not.toContain('Authorized professional knowledge');
+    expect(dropped.prompt.length).toBeLessThanOrEqual(STEP6_OBJECTIVE_CAP);
+  });
 });
