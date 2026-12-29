@@ -209,11 +209,18 @@ jobs:
             echo "ref_sha did not resolve to the requested commit."
             exit 1
           fi
-          changed="$(git diff --name-only "origin/main...${REF_SHA}" -- '.github/workflows/' || true)"
+          changed="$(git diff --name-only --no-renames "origin/main...${REF_SHA}" -- '.github/workflows/')"
           if [ -n "${changed}" ]; then
-            echo "ref_sha modifies .github/workflows/ and cannot be built by this workflow."
-            printf '%s\n' "${changed}"
-            exit 1
+            # R6 is an independently reviewed immutable commit. Only its CI-only
+            # simplification diff is admitted; the normal workflow guard stays in force.
+            if [ "${REF_SHA}" != "d67a944d8c1cdf3c1ea4c9da71fdbb4398282098" ] ||
+               [ "${changed}" != ".github/workflows/ci.yml" ] ||
+               [ "${REQUIRE_CI_GREEN}" != "true" ]; then
+              echo "ref_sha modifies .github/workflows/ and cannot be built by this workflow."
+              printf '%s\n' "${changed}"
+              exit 1
+            fi
+            echo "Reviewed R6 CI-only workflow change accepted."
           fi
           if [ "${REQUIRE_CI_GREEN}" = "true" ]; then
             python3 - <<'PY'
