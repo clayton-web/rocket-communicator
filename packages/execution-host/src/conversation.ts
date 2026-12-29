@@ -316,20 +316,30 @@ const BROWSER_TOOLS = [
   {
     type: 'function' as const,
     name: 'browser_click',
-    description: 'Click an element by CSS selector or visible text.',
+    description:
+      'Click an element by CSS selector or visible text; double=true opens items requiring a double-click.',
     parameters: {
       type: 'object',
-      properties: { selector: { type: 'string' }, text: { type: 'string' } },
+      properties: {
+        selector: { type: 'string' },
+        text: { type: 'string' },
+        double: { type: 'boolean' },
+      },
       additionalProperties: false,
     },
   },
   {
     type: 'function' as const,
     name: 'browser_fill',
-    description: 'Fill a non-password field identified by CSS selector.',
+    description:
+      'Fill a non-password field identified by CSS selector. Set search=true to press Enter on a search field.',
     parameters: {
       type: 'object',
-      properties: { selector: { type: 'string' }, value: { type: 'string' } },
+      properties: {
+        selector: { type: 'string' },
+        value: { type: 'string' },
+        search: { type: 'boolean' },
+      },
       required: ['selector', 'value'],
       additionalProperties: false,
     },

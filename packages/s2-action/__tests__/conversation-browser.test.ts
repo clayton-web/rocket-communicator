@@ -9,6 +9,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   attachConversationBrowser,
+  conversationRequestMode,
+  readConversationReadRpcUrls,
+  routeConversationRequest,
   readConversationBrowserConfig,
   type ConversationPage,
 } from '../src/conversation-browser.js';
@@ -21,6 +24,7 @@ function throwingPage(): ConversationPage {
   };
   const locator = {
     click: fail,
+    press: fail,
     fill: fail,
     waitFor: fail,
     first() {
@@ -44,6 +48,91 @@ function throwingPage(): ConversationPage {
     screenshot: fail,
   };
 }
+
+describe('operator-reviewed browser read RPCs', () => {
+  const endpoint = 'https://api.example.com/v1/items:get';
+  const urls = readConversationReadRpcUrls(endpoint);
+  const key = 'example-public-key-not-a-secret';
+  const request = (method: string, url: string, type = 'xhr', navigation = false) => ({
+    method: () => method,
+    url: () => url,
+    resourceType: () => type,
+    isNavigationRequest: () => navigation,
+  });
+
+  it('is off by default and fails closed on bad settings', () => {
+    expect(readConversationReadRpcUrls(undefined)).toEqual([]);
+    expect(urls).toEqual([endpoint]);
+    for (const invalid of [
+      'https://api.example.com/*',
+      'https://api.example.com/v1/items:get?key=x',
+      'https://127.0.0.1/items:get',
+      'https://api.example.com/logout',
+      'https://messages.google.com/v1/items:get',
+      'https://bcres.paragonrels.com/v1/items:get',
+    ]) {
+      expect(readConversationReadRpcUrls(endpoint + ',' + invalid)).toEqual([]);
+    }
+    expect(conversationRequestMode(request('POST', endpoint), [], [])).toBe('abort');
+  });
+
+  it('allows only the reviewed background operation and its preflight', () => {
+    expect(conversationRequestMode(request('GET', 'https://example.com/'), [], [])).toBe(
+      'continue',
+    );
+    for (const method of ['POST', 'OPTIONS']) {
+      expect(conversationRequestMode(request(method, endpoint + '?key=' + key), [], urls)).toBe(
+        'read-rpc',
+      );
+    }
+    for (const denied of [
+      request('POST', endpoint, 'document', true),
+      request('POST', endpoint, 'ping'),
+      request('POST', endpoint + '/extra'),
+      request('POST', endpoint + '?token=secret'),
+      request('POST', endpoint + '?key=' + key + ';token=secret'),
+      request('POST', endpoint + '?key=' + key + '&action=delete'),
+      request('POST', 'https://api.example.com/batch'),
+      request('PUT', endpoint),
+      request('PATCH', endpoint),
+      request('DELETE', endpoint),
+      request('GET', endpoint + '?key=' + key),
+    ])
+      expect(conversationRequestMode(denied, [], urls)).toBe('abort');
+  });
+
+  it('does not follow RPC redirects, retry or fall back to unrestricted continuation', async () => {
+    const events: string[] = [];
+    const route = (status: number) => ({
+      request: () => request('POST', endpoint),
+      fetch: async (options: unknown) => {
+        expect(options).toEqual({ maxRedirects: 0, maxRetries: 0, timeout: 15_000 });
+        events.push('fetch');
+        return {
+          status: () => status,
+          dispose: async () => {
+            events.push('dispose');
+          },
+        };
+      },
+      fulfill: async () => {
+        events.push('fulfill');
+      },
+      abort: async () => {
+        events.push('abort');
+      },
+      continue: async () => {
+        events.push('continue');
+      },
+    });
+    await routeConversationRequest(route(307), [], urls);
+    expect(events.splice(0)).toEqual(['fetch', 'abort', 'dispose']);
+    await routeConversationRequest(route(200), [], urls);
+    expect(events.splice(0)).toEqual(['fetch', 'fulfill', 'dispose']);
+    await routeConversationRequest(route(200), [], []);
+    expect(events).toEqual(['abort']);
+  });
+});
 
 describe('conversation browser tool errors', () => {
   it('returns plain-text errors instead of throwing', async () => {
@@ -147,6 +236,9 @@ describe('conversation browser frames and controls', () => {
         <p>Inner listing board</p>
         <button id="inner-go">Search listings</button>
         <input id="city" name="city" placeholder="City" />
+        <input id="search" type="search" aria-label="Search files" onkeydown="if(event.key==='Enter') document.getElementById('result').textContent=this.value" />
+        <div id="result"></div>
+        <div role="row" data-id="file-123" ondblclick="this.textContent='Opened result'">Viewing Request</div>
         <input id="secret" type="password" name="passwd" value="hidden-secret" />
       </body></html>`,
       '/long': `<!doctype html><html><body><iframe src="/report"></iframe></body></html>`,
@@ -191,6 +283,8 @@ describe('conversation browser frames and controls', () => {
       expect(snap).toContain('Inner listing board');
       expect(snap).toContain('#inner-go');
       expect(snap).toContain('#city');
+      expect(snap).toContain('[data-id="file-123"]');
+      expect(snap).toContain('Viewing Request');
       expect(snap).toContain('password #secret');
       expect(snap).not.toContain('hidden-secret');
 
@@ -201,6 +295,16 @@ describe('conversation browser frames and controls', () => {
       const filled = await browser.fill('#city', 'Burnaby');
       expect(filled).toContain('Filled');
       expect(await browser.read()).toContain('Inner listing board');
+
+      await expect(browser.fill('#city', 'Burnaby', true)).resolves.toContain('only available');
+      await expect(browser.fill('#search', 'fixture search term', true)).resolves.toContain(
+        'Searched',
+      );
+      await expect(browser.read()).resolves.toContain('fixture search term');
+      await expect(
+        browser.click({ selector: '[data-id="file-123"]', double: true }),
+      ).resolves.toContain('Clicked');
+      await expect(browser.read()).resolves.toContain('Opened result');
 
       await expect(browser.fill('#secret', 'nope')).resolves.toBe(
         'Password fields are not filled by Rocket.',

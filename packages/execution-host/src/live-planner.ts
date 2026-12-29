@@ -777,12 +777,14 @@ async function runBrowserTool(
       return await browser.click({
         selector: typeof call.args.selector === 'string' ? call.args.selector : undefined,
         text: typeof call.args.text === 'string' ? call.args.text : undefined,
+        ...(call.args.double === true ? { double: true } : {}),
       });
     }
     if (call.name === 'browser_fill') {
       return await browser.fill(
         typeof call.args.selector === 'string' ? call.args.selector : '',
         typeof call.args.value === 'string' ? call.args.value : '',
+        call.args.search === true,
       );
     }
     if (call.name === 'browser_wait') {

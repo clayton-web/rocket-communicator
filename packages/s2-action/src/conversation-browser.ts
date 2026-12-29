@@ -54,6 +54,7 @@ export interface ConversationBrowserConfig {
   readonly userDataDir: string;
   readonly headless: boolean;
   readonly authorizedSourceHosts?: readonly string[];
+  readonly readRpcUrls?: readonly string[];
 }
 
 export type ConversationScreenshot =
@@ -69,8 +70,8 @@ export type ConversationScreenshot =
 export interface ConversationBrowser {
   open(url: string): Promise<string>;
   read(target?: { frameUrl?: string; offset?: number }): Promise<string>;
-  click(target: { selector?: string; text?: string }): Promise<string>;
-  fill(selector: string, value: string): Promise<string>;
+  click(target: { selector?: string; text?: string; double?: boolean }): Promise<string>;
+  fill(selector: string, value: string, search?: boolean): Promise<string>;
   wait(ms: number): Promise<string>;
   scroll(direction: 'up' | 'down', frameUrl?: string): Promise<string>;
   screenshot(): Promise<ConversationScreenshot>;
@@ -78,7 +79,8 @@ export interface ConversationBrowser {
 }
 
 interface PwLocator {
-  click(options?: { timeout?: number }): Promise<void>;
+  click(options?: { timeout?: number; clickCount?: number }): Promise<void>;
+  press(key: 'Enter', options?: { timeout?: number }): Promise<void>;
   fill(value: string, options?: { timeout?: number }): Promise<void>;
   waitFor(options?: { state?: 'visible' | 'attached'; timeout?: number }): Promise<void>;
   first(): PwLocator;
@@ -88,6 +90,7 @@ interface PwLocator {
 interface PwElement {
   getAttribute(name: string): string | null;
   id: string;
+  tagName?: string;
 }
 
 interface PwFrame {
@@ -115,8 +118,20 @@ interface ManagedPage extends ConversationPage {
   close(): Promise<void>;
 }
 
+interface RpcResponse {
+  status(): number;
+  dispose(): Promise<void>;
+}
+
 interface PwRoute {
-  request(): { method(): string; url(): string };
+  request(): {
+    method(): string;
+    url(): string;
+    resourceType(): string;
+    isNavigationRequest(): boolean;
+  };
+  fetch(options: { maxRedirects: 0; maxRetries: 0; timeout: number }): Promise<RpcResponse>;
+  fulfill(options: { response: RpcResponse }): Promise<void>;
   continue(): Promise<void>;
   abort(): Promise<void>;
 }
@@ -157,6 +172,93 @@ interface RankedFrame {
   readonly main: boolean;
 }
 
+/**
+ * Exact, operator-reviewed read operations (not hosts, prefixes or generic batch APIs).
+ * No exception is available to the model or to ordinary navigation/read_page.
+ */
+export function readConversationReadRpcUrls(
+  raw: string | undefined,
+  authorizedSourceHosts: readonly string[] = [],
+): readonly string[] {
+  if (!raw?.trim()) return [];
+  try {
+    const urls = raw.split(',').map((entry) => entry.trim());
+    if (
+      urls.some((url) => {
+        const parsed = new URL(url);
+        return (
+          url !== parsed.origin + parsed.pathname ||
+          parsed.pathname === '/' ||
+          url.includes('*') ||
+          !assessStep6Browse(url, authorizedSourceHosts).ok
+        );
+      })
+    )
+      return [];
+    return [...new Set(urls)].sort();
+  } catch {
+    return [];
+  }
+}
+
+export function conversationRequestMode(
+  request: ReturnType<PwRoute['request']>,
+  authorizedSourceHosts: readonly string[],
+  readRpcUrls: readonly string[],
+): 'continue' | 'read-rpc' | 'abort' {
+  const method = request.method();
+  const url = request.url();
+  if (['GET', 'HEAD'].includes(method) && assessStep6Browse(url, authorizedSourceHosts).ok)
+    return 'continue';
+  if (
+    !['POST', 'OPTIONS'].includes(method) ||
+    request.isNavigationRequest() ||
+    !['fetch', 'xhr', 'preflight'].includes(request.resourceType())
+  )
+    return 'abort';
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.hash ||
+      !readRpcUrls.includes(parsed.origin + parsed.pathname)
+    )
+      return 'abort';
+    // Only the exact reviewed endpoint may carry a public API key. Never log it
+    // or remove it from the real request. All other credential checks still apply.
+    parsed.search = parsed.search
+      .slice(1)
+      .split('&')
+      .filter((pair) => !/^key=[A-Za-z0-9_-]{20,100}$/.test(pair))
+      .join('&');
+    return assessStep6Browse(parsed.href, authorizedSourceHosts).ok ? 'read-rpc' : 'abort';
+  } catch {
+    return 'abort';
+  }
+}
+
+/** The exception never follows a redirect or retries a request. */
+export async function routeConversationRequest(
+  route: PwRoute,
+  authorizedSourceHosts: readonly string[],
+  readRpcUrls: readonly string[],
+): Promise<void> {
+  const mode = conversationRequestMode(route.request(), authorizedSourceHosts, readRpcUrls);
+  if (mode === 'continue') return route.continue();
+  if (mode === 'abort') return route.abort();
+  let response: RpcResponse | undefined;
+  try {
+    response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 15_000 });
+    if (response.status() >= 300 && response.status() < 400) await route.abort();
+    else await route.fulfill({ response });
+  } catch {
+    await route.abort().catch(() => {});
+  } finally {
+    await response?.dispose().catch(() => {});
+  }
+}
+
 export function readConversationBrowserConfig(
   env: Readonly<Record<string, string | undefined>>,
 ): ConversationBrowserConfig | null {
@@ -171,11 +273,16 @@ export function readConversationBrowserConfig(
   )
     return null;
   const authorizedSourceHosts = readConversationAuthorizedSourceHosts(env);
+  const readRpcUrls = readConversationReadRpcUrls(
+    env.CORE_CONVERSATION_READ_RPC_URLS,
+    authorizedSourceHosts,
+  );
   return {
     executablePath,
     userDataDir,
     headless: env.CORE_BROWSER_HEADLESS !== 'false',
     ...(authorizedSourceHosts.length > 0 ? { authorizedSourceHosts } : {}),
+    ...(readRpcUrls.length > 0 ? { readRpcUrls } : {}),
   };
 }
 
@@ -392,6 +499,8 @@ function extractDocument(): FrameExtract {
     if (placeholder) return `[placeholder="${placeholder}"]`;
     const aria = attr(node, 'aria-label');
     if (aria) return `[aria-label="${aria}"]`;
+    const dataId = attr(node, 'data-id');
+    if (dataId) return `[data-id=${JSON.stringify(dataId)}]`;
     const label = textOf(node).slice(0, 40);
     return label || String(node.tagName ?? 'control').toLowerCase();
   };
@@ -400,14 +509,18 @@ function extractDocument(): FrameExtract {
     .slice(0, 40)
     .map((node) => {
       const href = typeof node.href === 'string' ? node.href : '';
-      const label = textOf(node);
+      const label = attr(node, 'aria-label') || textOf(node);
       return label ? `${label} — ${href}` : href;
     });
-  const controls = Array.from(doc.querySelectorAll('button, input, select, textarea'))
+  const controls = Array.from(
+    doc.querySelectorAll(
+      'button, input, select, textarea, [role="button"], [role="link"], [role="row"], [role="option"], [role="treeitem"], [role="searchbox"]',
+    ),
+  )
     .filter(visible)
     .slice(0, 40)
     .map((node) => {
-      const tag = String(node.tagName ?? 'control').toLowerCase();
+      const tag = attr(node, 'role') || String(node.tagName ?? 'control').toLowerCase();
       const type = attr(node, 'type') || (typeof node.type === 'string' ? node.type : '');
       const secret = type.toLowerCase() === 'password';
       const label =
@@ -531,8 +644,24 @@ async function passwordField(locator: PwLocator): Promise<boolean> {
       );
     });
   } catch {
-    return false;
+    return true;
   }
+}
+
+async function searchField(locator: PwLocator): Promise<boolean> {
+  return locator
+    .evaluate((element) => {
+      const type = (element.getAttribute('type') ?? '').toLowerCase();
+      const role = (element.getAttribute('role') ?? '').toLowerCase();
+      const label = (element.getAttribute('aria-label') ?? '').toLowerCase();
+      return (
+        type === 'search' ||
+        role === 'searchbox' ||
+        (/^search(?:\s|$)/.test(label) &&
+          (type === 'text' || role === 'combobox' || element.tagName === 'INPUT'))
+      );
+    })
+    .catch(() => false);
 }
 
 /** Resolve an explicit frame against the same-origin frames already exposed by snapshot(). */
@@ -599,6 +728,10 @@ export async function openConversationBrowser(
   }
   // Install the destination boundary before launching any browser process.
   const authorizedSourceHosts = config.authorizedSourceHosts ?? [];
+  const readRpcUrls = readConversationReadRpcUrls(
+    (config.readRpcUrls ?? []).join(','),
+    authorizedSourceHosts,
+  );
   const proxy = await startConversationProxy({ authorizedSourceHosts });
   let context: PwContext | undefined;
   try {
@@ -616,17 +749,9 @@ export async function openConversationBrowser(
       args: PINNED_BROWSER_ARGS,
     });
     const active = context;
-    await active.route('**/*', async (route) => {
-      const request = route.request();
-      if (
-        !['GET', 'HEAD'].includes(request.method()) ||
-        !assessStep6Browse(request.url(), authorizedSourceHosts).ok
-      ) {
-        await route.abort();
-      } else {
-        await route.continue();
-      }
-    });
+    await active.route('**/*', (route) =>
+      routeConversationRequest(route, authorizedSourceHosts, readRpcUrls),
+    );
     await active.routeWebSocket('**/*', (socket) => socket.close());
     // Do not restore an arbitrary saved tab or let a tool control popups.
     const page = await active.newPage();
@@ -726,7 +851,7 @@ export function attachConversationBrowser(
         if (!target.selector && !target.text) return 'click needs a selector or visible text.';
         const main = await locate(page, target, MAIN_MATCH_MS);
         if (main) {
-          await main.click({ timeout: ACTION_MS });
+          await main.click({ timeout: ACTION_MS, ...(target.double ? { clickCount: 2 } : {}) });
           return safeStatus('Clicked');
         }
         for (const frame of rankedChildFrames(page)) {
@@ -737,7 +862,7 @@ export function attachConversationBrowser(
             continue;
           }
           if (!found) continue;
-          await found.click({ timeout: ACTION_MS });
+          await found.click({ timeout: ACTION_MS, ...(target.double ? { clickCount: 2 } : {}) });
           return safeStatus('Clicked');
         }
         return 'Browser click failed: no matching control.';
@@ -745,7 +870,7 @@ export function attachConversationBrowser(
         return errorText('click', error);
       }
     },
-    async fill(selector, value) {
+    async fill(selector, value, search) {
       try {
         if (!allowedCurrent()) return refused;
         if (!selector) return 'fill needs a selector.';
@@ -761,8 +886,15 @@ export function attachConversationBrowser(
           }
           if (!found) continue;
           if (await passwordField(found)) return 'Password fields are not filled by Rocket.';
+          if (search && !(await searchField(found)))
+            return 'Enter is only available for search fields.';
           await found.fill(value, { timeout: ACTION_MS });
-          return safeStatus('Filled');
+          if (search) {
+            if (!allowedCurrent() || (await passwordField(found)) || !(await searchField(found)))
+              return 'Search field changed or is no longer permitted.';
+            await found.press('Enter', { timeout: ACTION_MS });
+          }
+          return safeStatus(search ? 'Searched' : 'Filled');
         }
         return 'Browser fill failed: no matching field.';
       } catch (error) {
