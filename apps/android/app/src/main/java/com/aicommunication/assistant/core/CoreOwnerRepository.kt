@@ -182,13 +182,36 @@ data class CoreTurnPayload(
     val hasEmailDraft: Boolean? = null
 )
 
+data class CoreEmailDraftAttachment(
+    val key: String = "",
+    val source: String = "",
+    val sourceMessageId: String? = null,
+    val attachmentId: String? = null,
+    val filename: String? = null
+)
+
+data class CoreEmailDraftManifestItem(
+    val key: String = "",
+    val filename: String = "",
+    val sizeBytes: Long? = null,
+    val status: String = "",
+    val reason: String? = null,
+    val draftAttachmentId: String? = null
+)
+
 data class CoreEmailDraft(
     val to: List<String> = emptyList(),
     val cc: List<String> = emptyList(),
     val bcc: List<String> = emptyList(),
     val subject: String = "",
     val body: String = "",
-    val replyToMessageId: String? = null
+    val replyToMessageId: String? = null,
+    val gmailDraftId: String? = null,
+    val gmailMessageId: String? = null,
+    val gmailThreadId: String? = null,
+    val gmailDraftMissing: Boolean? = null,
+    val attachments: List<CoreEmailDraftAttachment>? = null,
+    val manifest: List<CoreEmailDraftManifestItem>? = null
 )
 
 data class CoreEmailLearningProposal(val id: String, val body: String)
@@ -200,7 +223,13 @@ data class CoreEmailDraftState(
     val updatedAt: String? = null,
     val signatureAvailable: Boolean = false,
     val sendEnabled: Boolean = false,
-    val learningProposal: CoreEmailLearningProposal? = null
+    val learningProposal: CoreEmailLearningProposal? = null,
+    val composeEnabled: Boolean = false,
+    val gmailSaveStatus: String? = null,
+    val gmailSaveMessage: String? = null,
+    val gmailDraftUrl: String? = null,
+    val attached: List<CoreEmailDraftManifestItem> = emptyList(),
+    val notAttached: List<CoreEmailDraftManifestItem> = emptyList()
 )
 
 class CoreOwnerRepository(
@@ -290,8 +319,89 @@ class CoreOwnerRepository(
                         JSONArray(draft.bcc)
                     ).put("subject", draft.subject).put("body", draft.body)
                     .put("replyToMessageId", draft.replyToMessageId ?: JSONObject.NULL)
+                    .put("gmailDraftId", draft.gmailDraftId ?: JSONObject.NULL)
+                    .put("gmailMessageId", draft.gmailMessageId ?: JSONObject.NULL)
+                    .put("gmailThreadId", draft.gmailThreadId ?: JSONObject.NULL)
+                    .put("attachments", attachmentsJson(draft.attachments))
             ).toString()
     )
+
+    suspend fun saveEmailDraftToGmail(
+        requestId: String,
+        from: String,
+        draft: CoreEmailDraft,
+        recreate: Boolean = false
+    ): OwnerApiResult<CoreEmailDraftState> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/email-draft/save",
+        CoreEmailDraftState::class.java,
+        JSONObject()
+            .put("requestId", requestId)
+            .put("from", from)
+            .put("recreate", recreate)
+            .put("draft", draftJson(draft))
+            .toString()
+    )
+
+    suspend fun changeEmailDraftAttachment(
+        requestId: String,
+        from: String,
+        action: String,
+        key: String,
+        draft: CoreEmailDraft,
+        replacement: CoreEmailDraftAttachment? = null
+    ): OwnerApiResult<CoreEmailDraftState> = send(
+        OwnerApiRequest.Method.POST,
+        "/api/v1/core/email-draft/attachments",
+        CoreEmailDraftState::class.java,
+        JSONObject()
+            .put("requestId", requestId)
+            .put("from", from)
+            .put("action", action)
+            .put("key", key)
+            .put("draft", draftJson(draft))
+            .apply {
+                if (replacement != null) {
+                    put(
+                        "replacement",
+                        JSONObject()
+                            .put("key", replacement.key)
+                            .put("source", replacement.source)
+                            .put("sourceMessageId", replacement.sourceMessageId ?: JSONObject.NULL)
+                            .put("attachmentId", replacement.attachmentId ?: JSONObject.NULL)
+                            .put("filename", replacement.filename ?: JSONObject.NULL)
+                    )
+                }
+            }
+            .toString()
+    )
+
+    private fun attachmentsJson(items: List<CoreEmailDraftAttachment>?): JSONArray {
+        val array = JSONArray()
+        items.orEmpty().forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("key", item.key)
+                    .put("source", item.source)
+                    .put("sourceMessageId", item.sourceMessageId ?: JSONObject.NULL)
+                    .put("attachmentId", item.attachmentId ?: JSONObject.NULL)
+                    .put("filename", item.filename ?: JSONObject.NULL)
+            )
+        }
+        return array
+    }
+
+    private fun draftJson(draft: CoreEmailDraft): JSONObject = JSONObject()
+        .put("to", JSONArray(draft.to))
+        .put("cc", JSONArray(draft.cc))
+        .put("bcc", JSONArray(draft.bcc))
+        .put("subject", draft.subject)
+        .put("body", draft.body)
+        .put("replyToMessageId", draft.replyToMessageId ?: JSONObject.NULL)
+        .put("gmailDraftId", draft.gmailDraftId ?: JSONObject.NULL)
+        .put("gmailMessageId", draft.gmailMessageId ?: JSONObject.NULL)
+        .put("gmailThreadId", draft.gmailThreadId ?: JSONObject.NULL)
+        .put("attachments", attachmentsJson(draft.attachments))
 
     suspend fun readState(requestId: String): OwnerApiResult<CoreTurnPayload> =
         get(CoreTurnBodies.statePath(requestId), CoreTurnPayload::class.java)

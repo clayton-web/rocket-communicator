@@ -27,7 +27,7 @@ import { assertValidAddressSpec } from './transport/mime';
 type Context = OwnerEmailIntelligenceContext;
 const key = (requestId: string) => 'core-email:' + requestId;
 
-async function loadDraft(ctx: Context, requestId: string) {
+export async function loadConversationEmailDraftRecord(ctx: Context, requestId: string) {
   const { organizationId, ownerId } = ctx.owner;
   const request = await ctx.db.coreRequest.findFirst({
     where: {
@@ -97,8 +97,41 @@ async function prepareDraft(
   return { draft, reply, signature, accessToken };
 }
 
+export async function persistConversationEmailDraftEnvelope(
+  ctx: Context,
+  requestId: string,
+  draft: ConversationEmailDraft,
+) {
+  const encoded = encodeConversationEmailDraft(draft);
+  if (!encoded) throw new GmailRequestError('validation', 'Draft is too long to store.');
+  const core = await loadCoreIndex();
+  await core.createCoreAuditEvent(ctx.db, {
+    organizationId: ctx.owner.organizationId,
+    ownerId: ctx.owner.ownerId,
+    actorKind: 'owner',
+    requestId,
+    executionId: null,
+    correlationId: null,
+    action: 'step6_answer',
+    outcome: 'recorded',
+    note: encoded,
+  });
+}
+
+async function withGmailDraftCardState<T extends Record<string, unknown>>(
+  ctx: Context,
+  draft: ConversationEmailDraft,
+  base: T,
+) {
+  const { conversationGmailDraftCardExtras } = await import('./conversation-gmail-draft-save');
+  return { ...base, ...(await conversationGmailDraftCardExtras(ctx, draft)) };
+}
+
 export async function readConversationEmailDraft(ctx: Context, requestId: string) {
-  const { original, final, ledger, account } = await loadDraft(ctx, requestId);
+  const { original, final, ledger, account } = await loadConversationEmailDraftRecord(
+    ctx,
+    requestId,
+  );
   const from =
     ledger && ledger.communicationAccountId !== account?.id
       ? '(previous Gmail account)'
@@ -114,22 +147,32 @@ export async function readConversationEmailDraft(ctx: Context, requestId: string
       },
       select: { id: true, body: true },
     });
-    return {
-      draft: final ?? original,
+    const draft = final ?? original;
+    return withGmailDraftCardState(ctx, draft, {
+      draft,
       from,
       status: ledger.status,
       updatedAt: ledger.updatedAt,
       sendEnabled: false,
       signatureAvailable: true,
       learningProposal: proposal ?? null,
-    };
+    });
   }
-  let draft = original;
+  let draft = final ?? original;
   let signatureAvailable = false;
   let sendEnabled = false;
   if (account?.status === 'connected') {
     try {
-      draft = (await prepareDraft(ctx, original, account.id, from)).draft;
+      const prepared = (await prepareDraft(ctx, draft, account.id, from)).draft;
+      draft = {
+        ...prepared,
+        gmailDraftId: draft.gmailDraftId,
+        gmailMessageId: draft.gmailMessageId,
+        gmailThreadId: draft.gmailThreadId,
+        gmailDraftMissing: draft.gmailDraftMissing,
+        attachments: draft.attachments,
+        manifest: draft.manifest,
+      };
       signatureAvailable = true;
       if (isEmailIntelligenceSendEnabled()) {
         sendEnabled = (await requireSendCapability(ctx)).accountId === account.id;
@@ -138,7 +181,7 @@ export async function readConversationEmailDraft(ctx: Context, requestId: string
       // Drafting and review work even when Gmail access or send scope is unavailable.
     }
   }
-  return {
+  return withGmailDraftCardState(ctx, draft, {
     draft,
     from,
     status: 'draft' as const,
@@ -146,7 +189,7 @@ export async function readConversationEmailDraft(ctx: Context, requestId: string
     sendEnabled,
     signatureAvailable,
     learningProposal: null,
-  };
+  });
 }
 
 /** Called only from the authenticated owner route. The model has no send tool. */
@@ -155,7 +198,7 @@ export async function decideConversationEmailDraft(
   requestId: string,
   input: { action: 'send' | 'discard'; from: string; draft: unknown },
 ) {
-  const { original, ledger, account, db } = await loadDraft(ctx, requestId);
+  const { original, ledger, account, db } = await loadConversationEmailDraftRecord(ctx, requestId);
   if (ledger) return readConversationEmailDraft(ctx, requestId);
   const parsed = parseConversationEmailDraft(input.draft);
   const valid = parsed && parsed.replyToMessageId === original.replyToMessageId ? parsed : null;

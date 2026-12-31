@@ -1,5 +1,10 @@
 import 'server-only';
-import { GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, type GmailConnectionFacts } from '@aicaa/domain';
+import {
+  GMAIL_COMPOSE_SCOPE,
+  GMAIL_READONLY_SCOPE,
+  GMAIL_SEND_SCOPE,
+  type GmailConnectionFacts,
+} from '@aicaa/domain';
 
 /**
  * A7.4 Gmail granted-scope parsing.
@@ -20,6 +25,7 @@ export interface ParsedGmailScopes {
   readonly scopes: ReadonlySet<string>;
   readonly canRead: boolean;
   readonly canSend: boolean;
+  readonly canCompose: boolean;
 }
 
 /** Parse a space-delimited OAuth scope grant into a normalized, deduplicated set. */
@@ -36,12 +42,18 @@ export function parseGrantedScopes(grantedScopes: string | null | undefined): Pa
     scopes,
     canRead: scopes.has(GMAIL_READONLY_SCOPE),
     canSend: scopes.has(GMAIL_SEND_SCOPE),
+    canCompose: scopes.has(GMAIL_COMPOSE_SCOPE),
   };
 }
 
 /** True only when the stored grant explicitly includes gmail.send. */
 export function hasGmailSendScope(grantedScopes: string | null | undefined): boolean {
   return parseGrantedScopes(grantedScopes).canSend;
+}
+
+/** True only when the stored grant explicitly includes gmail.compose. */
+export function hasGmailComposeScope(grantedScopes: string | null | undefined): boolean {
+  return parseGrantedScopes(grantedScopes).canCompose;
 }
 
 /**

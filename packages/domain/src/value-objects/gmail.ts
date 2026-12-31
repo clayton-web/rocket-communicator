@@ -91,6 +91,9 @@ export const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.reado
 /** A7 send scope required for Owner outbound handoff mail (D093, D094). */
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 
+/** Compose scope required to create or update native Gmail drafts. Never used to send. */
+export const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
+
 export type {
   CommunicationAccountId,
   CommunicationEventId,

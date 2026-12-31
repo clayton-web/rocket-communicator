@@ -50,4 +50,47 @@ describe('conversation email draft', () => {
     expect(JSON.stringify(metrics)).not.toContain('@');
     expect(JSON.stringify(metrics)).not.toContain('Shorter.');
   });
+  it('preserves Gmail draft ids and attachment requests in the same envelope', () => {
+    const withFiles = {
+      ...draft,
+      replyToMessageId: '1a2c9ddbabc5b26b',
+      gmailDraftId: 'r-draft-1',
+      gmailMessageId: '1a2cffffabc5b26b',
+      attachments: [
+        {
+          key: 'pds',
+          source: 'gmail',
+          sourceMessageId: '1a21f9e3bf5fabc0',
+          filename: '2.2 PDS_signed.pdf',
+        },
+        {
+          key: 'paragon',
+          source: 'paragon_pdf',
+          filename: 'Paragon MLS Full Realtor PDF',
+        },
+      ],
+      manifest: [
+        {
+          key: 'pds',
+          filename: '2.2 PDS_signed.pdf',
+          sizeBytes: 795590,
+          status: 'attached' as const,
+        },
+        {
+          key: 'paragon',
+          filename: 'Paragon MLS Full Realtor PDF',
+          sizeBytes: null,
+          status: 'not_retrievable' as const,
+          reason: 'Not attached (not retrievable yet)',
+        },
+      ],
+    };
+    const decoded = decodeConversationEmailDraft(encodeConversationEmailDraft(withFiles));
+    expect(decoded).toEqual(withFiles);
+    const history = conversationEmailDraftHistory(decoded!, undefined);
+    expect(history).toContain('Gmail draft ID: r-draft-1');
+    expect(history).toContain('2.2 PDS_signed.pdf');
+    expect(history).toContain('Not attached (not retrievable yet)');
+    expect(history).toContain('Never claim an attachment is attached');
+  });
 });

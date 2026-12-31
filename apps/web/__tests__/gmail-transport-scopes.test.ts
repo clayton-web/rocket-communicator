@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE } from '@aicaa/domain';
+import { GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE } from '@aicaa/domain';
 import {
   GMAIL_OAUTH_SCOPES,
   GMAIL_READONLY_OAUTH_SCOPES,
@@ -57,12 +57,13 @@ describe('A7.4 OAuth send scope set', () => {
     expect(GMAIL_OAUTH_SCOPES).toContain('email');
     expect(GMAIL_OAUTH_SCOPES).toContain(GMAIL_READONLY_SCOPE);
     expect(GMAIL_OAUTH_SCOPES).toContain(GMAIL_SEND_SCOPE);
+    expect(GMAIL_OAUTH_SCOPES).toContain(GMAIL_COMPOSE_SCOPE);
   });
 
-  it('never requests gmail.modify, compose, full-mailbox, or contacts scopes', () => {
+  it('never requests gmail.modify, full-mailbox, or contacts scopes', () => {
     const joined = GMAIL_OAUTH_SCOPES.join(' ');
     expect(joined).not.toContain('gmail.modify');
-    expect(joined).not.toContain('gmail.compose');
+    expect(joined).toContain('gmail.compose');
     expect(joined).not.toContain('https://mail.google.com/');
     expect(joined).not.toContain('contacts');
   });
@@ -83,8 +84,8 @@ describe('A7.4 OAuth send scope set', () => {
     const scopeParam = parsed.searchParams.get('scope') ?? '';
     expect(scopeParam).toContain(GMAIL_SEND_SCOPE);
     expect(scopeParam).toContain(GMAIL_READONLY_SCOPE);
+    expect(scopeParam).toContain(GMAIL_COMPOSE_SCOPE);
     expect(scopeParam).not.toContain('gmail.modify');
-    expect(scopeParam).not.toContain('gmail.compose');
   });
 
   it('send-consent URL uses the full send scope set incrementally', () => {
@@ -104,7 +105,15 @@ describe('A7.4 granted-scope parsing', () => {
     const parsed = parseGrantedScopes(READONLY_GRANT);
     expect(parsed.canRead).toBe(true);
     expect(parsed.canSend).toBe(false);
+    expect(parsed.canCompose).toBe(false);
     expect(hasGmailSendScope(READONLY_GRANT)).toBe(false);
+  });
+
+  it('parses a compose grant as compose-capable without assuming send', () => {
+    const parsed = parseGrantedScopes(`${READONLY_GRANT} ${GMAIL_COMPOSE_SCOPE}`);
+    expect(parsed.canRead).toBe(true);
+    expect(parsed.canCompose).toBe(true);
+    expect(parsed.canSend).toBe(false);
   });
 
   it('parses a send grant as send-capable', () => {

@@ -218,7 +218,7 @@ export function conversationSystemPrompt(
     'Collaborate naturally, challenge assumptions and default to Canadian and BC context.',
     'Choose tools as needed to finish requested work this turn; resume unfinished work on follow-up when intended. Report verified findings and gaps. Never claim an action succeeded without a confirmed result or imply background work after replying.',
     tools.emailDraft
-      ? 'Use draft_email to prepare or revise email for owner review, never to send. Do not guess recipients or reply IDs; use the source Gmail message ID for replies, otherwise null. Omit the automatic signature. A revision creates a new draft, not a send or discard.'
+      ? 'Use draft_email to prepare or revise email for owner review, never to send. Do not guess recipients or reply IDs; use the source Gmail message ID for replies, otherwise null. Omit the automatic signature. A revision updates the existing draft, including any Gmail draft ID and attachment list from earlier turns. Request Gmail attachments by source message ID plus attachment ID or filename. Other sources such as a Paragon PDF stay listed as not attached. Never claim a file is attached unless the reconciled attached list says so. Saving to Gmail Drafts is an owner action on the card and never sends.'
       : 'Return drafts, including email follow-ups, directly in chat.',
     'Return other drafts in chat. Do not send messages or email, publish, post, book, pay, sign, submit or delete external data through conversational tools, even with owner approval. Explain unavailable actions and offer a draft. Explicit preference saves need no approval.',
     'Use permitted HTTPS sources only. Paragon, REALTOR.ca and Craigslist are restricted except for explicitly configured exact hosts, through Rocket browser or read_page only. Never use web search to work around source restrictions. Report unavailable sources and use permitted alternatives. Never bypass login, network or platform access controls.',
@@ -414,7 +414,8 @@ const GMAIL_TOOLS = [
 const DRAFT_EMAIL_TOOL = {
   type: 'function',
   name: 'draft_email',
-  description: 'Prepare an editable email; this never sends or creates a Gmail draft.',
+  description:
+    'Prepare or revise an editable email for owner review. Never sends. May request Gmail attachments and reuse an existing Gmail draft ID. The owner saves to Gmail Drafts from the card.',
   parameters: {
     type: 'object',
     properties: {
@@ -424,6 +425,23 @@ const DRAFT_EMAIL_TOOL = {
       subject: { type: 'string' },
       body: { type: 'string', description: 'Plain text, without automatic signature' },
       replyToMessageId: { type: ['string', 'null'] },
+      gmailDraftId: { type: ['string', 'null'] },
+      gmailMessageId: { type: ['string', 'null'] },
+      attachments: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            source: { type: 'string' },
+            sourceMessageId: { type: 'string' },
+            attachmentId: { type: 'string' },
+            filename: { type: 'string' },
+          },
+          required: ['source'],
+          additionalProperties: false,
+        },
+      },
     },
     required: ['to', 'cc', 'bcc', 'subject', 'body', 'replyToMessageId'],
     additionalProperties: false,
