@@ -59,6 +59,10 @@ vi.mock('@/lib/db/runtime-db', () => ({
       emailAddress: 'owner@example.com',
       status: 'connected',
     }),
+    getGmailOAuthCredentialByAccountId: async () => ({
+      grantedScopes:
+        'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send',
+    }),
     claimEmailIntelligenceSend: stubs.claim,
     settleEmailIntelligenceSend: stubs.settle,
   }),

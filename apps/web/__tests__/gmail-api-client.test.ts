@@ -6,6 +6,9 @@ import {
   getProfile,
   listHistory,
   listMessages,
+  createDraft,
+  getDraft,
+  updateDraft,
 } from '@/lib/gmail/gmail-api-client';
 import { GmailSyncError } from '@/lib/gmail/sync-errors';
 
@@ -240,5 +243,49 @@ describe('A5.4 Gmail API client', () => {
     for (const call of fetchMock.mock.calls) {
       expect(String(call[0])).not.toContain('/attachments/');
     }
+  });
+
+  it('creates and updates drafts without calling send endpoints', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: 'draft_1', message: { id: 'msg_1' } }));
+    await createDraft({
+      accessToken: 't',
+      raw: 'abc',
+      rawMime: 'MIME',
+      threadId: 'thread_1',
+      useUpload: false,
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
+    );
+    expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain('/send');
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: 'draft_1', message: { id: 'msg_1' } }));
+    await createDraft({
+      accessToken: 't',
+      raw: 'abc',
+      rawMime: 'MIME-LARGE',
+      useUpload: true,
+    });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain(
+      'https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts?uploadType=multipart',
+    );
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { id: 'draft_1', message: { id: 'msg_2' } }));
+    await updateDraft({
+      accessToken: 't',
+      draftId: 'draft_1',
+      raw: 'abc',
+      rawMime: 'MIME',
+      useUpload: false,
+    });
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain('/drafts/draft_1');
+    expect(String(fetchMock.mock.calls[2]?.[0])).not.toContain('/send');
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { id: 'draft_1', message: { id: 'msg_2', payload: {} } }),
+    );
+    const draft = await getDraft({ accessToken: 't', draftId: 'draft_1' });
+    expect(draft.id).toBe('draft_1');
+    expect(String(fetchMock.mock.calls[3]?.[0])).toContain('format=full');
   });
 });

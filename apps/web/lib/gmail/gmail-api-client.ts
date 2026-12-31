@@ -14,6 +14,7 @@ import { classifyGmailHttpError, GmailSyncError } from './sync-errors';
  */
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const GMAIL_UPLOAD_BASE = 'https://gmail.googleapis.com/upload/gmail/v1/users/me';
 
 /**
  * Default timeout for the outbound send request.
@@ -434,6 +435,220 @@ export async function sendRawMessage(input: {
   return { status: response.status, id: parsed.id, threadId: parsed.threadId };
 }
 
+export interface GmailDraft {
+  id?: string;
+  message?: GmailMessage;
+}
+
+export class GmailDraftNotFoundError extends Error {
+  constructor() {
+    super('Gmail draft was not found.');
+    this.name = 'GmailDraftNotFoundError';
+  }
+}
+
+async function gmailWrite<T>(input: {
+  accessToken: string;
+  url: string;
+  method: 'POST' | 'PUT';
+  headers: Record<string, string>;
+  body: string;
+  timeoutMs?: number;
+  treat404AsMissing?: boolean;
+}): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), input.timeoutMs ?? GMAIL_SEND_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(input.url, {
+      method: input.method,
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        Accept: 'application/json',
+        ...input.headers,
+      },
+      body: input.body,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch {
+    throw new GmailSyncError('network_failure');
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (!response.ok) {
+    let bodyText = '';
+    try {
+      bodyText = await response.text();
+    } catch {
+      bodyText = '';
+    }
+    if (response.status === 404 && input.treat404AsMissing) {
+      throw new GmailDraftNotFoundError();
+    }
+    throw classifyGmailHttpError(response.status, bodyText);
+  }
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new GmailSyncError('malformed_message', 'Gmail response was not valid JSON.');
+  }
+}
+
+function draftPayload(
+  raw: string,
+  threadId?: string,
+): { message: { raw: string; threadId?: string } } {
+  return threadId ? { message: { raw, threadId } } : { message: { raw } };
+}
+
+function multipartDraftBody(input: {
+  rawMime: string;
+  threadId?: string;
+  boundary: string;
+}): string {
+  const metadata = JSON.stringify(
+    input.threadId ? { message: { threadId: input.threadId } } : { message: {} },
+  );
+  return (
+    `--${input.boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${metadata}\r\n` +
+    `--${input.boundary}\r\n` +
+    'Content-Type: message/rfc822\r\n\r\n' +
+    `${input.rawMime}\r\n` +
+    `--${input.boundary}--`
+  );
+}
+
+/**
+ * users.drafts.create. Simple JSON `{ message: { raw } }` below the upload threshold;
+ * multipart upload of message/rfc822 above it. Never sends.
+ */
+export async function createDraft(input: {
+  accessToken: string;
+  raw: string;
+  rawMime: string;
+  threadId?: string;
+  useUpload: boolean;
+  timeoutMs?: number;
+}): Promise<GmailDraft> {
+  if (input.useUpload) {
+    const boundary = 'rocket_draft_' + Date.now().toString(16);
+    return gmailWrite<GmailDraft>({
+      accessToken: input.accessToken,
+      url: `${GMAIL_UPLOAD_BASE}/drafts?uploadType=multipart`,
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body: multipartDraftBody({ rawMime: input.rawMime, threadId: input.threadId, boundary }),
+      timeoutMs: input.timeoutMs,
+    });
+  }
+  return gmailWrite<GmailDraft>({
+    accessToken: input.accessToken,
+    url: `${GMAIL_API_BASE}/drafts`,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(draftPayload(input.raw, input.threadId)),
+    timeoutMs: input.timeoutMs,
+  });
+}
+
+/**
+ * users.drafts.update. Same upload selection as create. A 404 means the draft was deleted
+ * or sent outside Rocket.
+ */
+export async function updateDraft(input: {
+  accessToken: string;
+  draftId: string;
+  raw: string;
+  rawMime: string;
+  threadId?: string;
+  useUpload: boolean;
+  timeoutMs?: number;
+}): Promise<GmailDraft> {
+  if (input.useUpload) {
+    const boundary = 'rocket_draft_' + Date.now().toString(16);
+    return gmailWrite<GmailDraft>({
+      accessToken: input.accessToken,
+      url: `${GMAIL_UPLOAD_BASE}/drafts/${encodeURIComponent(input.draftId)}?uploadType=multipart`,
+      method: 'PUT',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body: multipartDraftBody({ rawMime: input.rawMime, threadId: input.threadId, boundary }),
+      timeoutMs: input.timeoutMs,
+      treat404AsMissing: true,
+    });
+  }
+  return gmailWrite<GmailDraft>({
+    accessToken: input.accessToken,
+    url: `${GMAIL_API_BASE}/drafts/${encodeURIComponent(input.draftId)}`,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: input.draftId,
+      ...draftPayload(input.raw, input.threadId),
+    }),
+    timeoutMs: input.timeoutMs,
+    treat404AsMissing: true,
+  });
+}
+
+/** users.drafts.get with format=full so saved attachment parts can be reconciled. */
+export async function getDraft(input: {
+  accessToken: string;
+  draftId: string;
+  timeoutMs?: number;
+}): Promise<GmailDraft> {
+  const params = new URLSearchParams({
+    format: 'full',
+    fields:
+      'id,message(id,threadId,payload(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,headers(name,value),body(size,data,attachmentId),parts(mimeType,filename,body(size,data,attachmentId))))))',
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), input.timeoutMs ?? GMAIL_READ_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(
+      `${GMAIL_API_BASE}/drafts/${encodeURIComponent(input.draftId)}?${params.toString()}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${input.accessToken}`,
+          Accept: 'application/json',
+        },
+        cache: 'no-store',
+        signal: controller.signal,
+      },
+    );
+  } catch {
+    throw new GmailSyncError('network_failure');
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (response.status === 404) {
+    throw new GmailDraftNotFoundError();
+  }
+  if (!response.ok) {
+    let bodyText = '';
+    try {
+      bodyText = await response.text();
+    } catch {
+      bodyText = '';
+    }
+    throw classifyGmailHttpError(response.status, bodyText);
+  }
+  let raw: GmailDraft;
+  try {
+    raw = (await response.json()) as GmailDraft;
+  } catch {
+    throw new GmailSyncError('malformed_message', 'Gmail response was not valid JSON.');
+  }
+  if (!raw.id) {
+    throw new GmailSyncError('malformed_message', 'Gmail draft is missing id.');
+  }
+  return raw;
+}
+
 export type GmailApiClient = {
   getProfile: typeof getProfile;
   listHistory: typeof listHistory;
@@ -441,6 +656,9 @@ export type GmailApiClient = {
   getMessage: typeof getMessage;
   getAttachment: typeof getAttachment;
   sendRawMessage: typeof sendRawMessage;
+  createDraft?: typeof createDraft;
+  updateDraft?: typeof updateDraft;
+  getDraft?: typeof getDraft;
 };
 
 export const defaultGmailApiClient: GmailApiClient = {
@@ -450,6 +668,9 @@ export const defaultGmailApiClient: GmailApiClient = {
   getMessage,
   getAttachment,
   sendRawMessage,
+  createDraft,
+  updateDraft,
+  getDraft,
 };
 
 /** Primary send-as identity only; no settings modification or extra OAuth scope. */

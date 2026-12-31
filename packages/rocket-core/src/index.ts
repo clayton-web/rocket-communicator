@@ -242,4 +242,7 @@ export {
   conversationEmailDraftHistory,
   conversationEmailEditMetrics,
   type ConversationEmailDraft,
+  type ConversationEmailAttachmentRequest,
+  type ConversationEmailAttachmentManifestItem,
+  type ConversationEmailAttachmentStatus,
 } from './email-draft.js';

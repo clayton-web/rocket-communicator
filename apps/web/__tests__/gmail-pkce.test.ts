@@ -48,7 +48,8 @@ describe('Gmail PKCE, state hashing, and return-path allowlist', () => {
     // A7.4: send scope is added for outbound handoff; modify/compose/full-mailbox stay excluded.
     expect(GMAIL_OAUTH_SCOPES).toContain(GMAIL_READONLY_SCOPE);
     expect(GMAIL_OAUTH_SCOPES.join(' ')).toContain('gmail.send');
-    expect(GMAIL_OAUTH_SCOPES.join(' ')).not.toMatch(/gmail\.(modify|compose)/);
+    expect(GMAIL_OAUTH_SCOPES.join(' ')).toContain('gmail.compose');
+    expect(GMAIL_OAUTH_SCOPES.join(' ')).not.toMatch(/gmail\.modify/);
     expect(GMAIL_OAUTH_SCOPES.join(' ')).not.toContain('https://mail.google.com/');
 
     const url = new URL(
@@ -74,6 +75,7 @@ describe('Gmail PKCE, state hashing, and return-path allowlist', () => {
     expect(url.searchParams.get('include_granted_scopes')).toBe('true');
     expect(url.searchParams.get('scope')).toContain(GMAIL_READONLY_SCOPE);
     expect(url.searchParams.get('scope')).toContain('gmail.send');
-    expect(url.searchParams.get('scope')).not.toMatch(/gmail\.(modify|compose)/);
+    expect(url.searchParams.get('scope')).toContain('gmail.compose');
+    expect(url.searchParams.get('scope')).not.toMatch(/gmail\.modify/);
   });
 });

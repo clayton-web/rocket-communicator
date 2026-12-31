@@ -3,6 +3,7 @@ package com.aicommunication.assistant.core.conversation
 import com.aicommunication.assistant.core.CoreConversationList
 import com.aicommunication.assistant.core.CoreConversationPage
 import com.aicommunication.assistant.core.CoreEmailDraft
+import com.aicommunication.assistant.core.CoreEmailDraftAttachment
 import com.aicommunication.assistant.core.CoreEmailDraftState
 import com.aicommunication.assistant.core.CoreOwnerRepository
 import com.aicommunication.assistant.core.CoreTurnPayload
@@ -33,6 +34,22 @@ interface ConversationBackend {
         action: String,
         from: String,
         draft: CoreEmailDraft
+    ): OwnerApiResult<CoreEmailDraftState> = OwnerApiResult.Unexpected("email draft unavailable")
+
+    suspend fun saveEmailDraftToGmail(
+        requestId: String,
+        from: String,
+        draft: CoreEmailDraft,
+        recreate: Boolean = false
+    ): OwnerApiResult<CoreEmailDraftState> = OwnerApiResult.Unexpected("email draft unavailable")
+
+    suspend fun changeEmailDraftAttachment(
+        requestId: String,
+        from: String,
+        action: String,
+        key: String,
+        draft: CoreEmailDraft,
+        replacement: CoreEmailDraftAttachment? = null
     ): OwnerApiResult<CoreEmailDraftState> = OwnerApiResult.Unexpected("email draft unavailable")
 
     suspend fun state(requestId: String): OwnerApiResult<CoreTurnPayload>
@@ -81,6 +98,22 @@ class CoreConversationBackend(private val repository: CoreOwnerRepository) : Con
         from: String,
         draft: CoreEmailDraft
     ) = repository.decideEmailDraft(requestId, action, from, draft)
+
+    override suspend fun saveEmailDraftToGmail(
+        requestId: String,
+        from: String,
+        draft: CoreEmailDraft,
+        recreate: Boolean
+    ) = repository.saveEmailDraftToGmail(requestId, from, draft, recreate)
+
+    override suspend fun changeEmailDraftAttachment(
+        requestId: String,
+        from: String,
+        action: String,
+        key: String,
+        draft: CoreEmailDraft,
+        replacement: CoreEmailDraftAttachment?
+    ) = repository.changeEmailDraftAttachment(requestId, from, action, key, draft, replacement)
 
     override suspend fun state(requestId: String) = repository.readState(requestId)
 

@@ -1,6 +1,6 @@
 import 'server-only';
 import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
-import { GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE } from '@aicaa/domain';
+import { GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE } from '@aicaa/domain';
 import { getGmailOAuthConfig, type GmailOAuthConfig } from './config';
 
 /**
@@ -13,17 +13,17 @@ import { getGmailOAuthConfig, type GmailOAuthConfig } from './config';
  */
 
 /**
- * A7.4 minimum outbound scope set: openid + email (verified identity), gmail.readonly (D070
- * ingest + forward source read), and gmail.send (D093/D094 outbound handoff). We deliberately do
- * NOT request gmail.modify, gmail.compose, https://mail.google.com/, or contacts scopes — send is
- * the least-privilege scope that satisfies users.messages.send
- * (https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send).
+ * Requested scope set: openid + email (verified identity), gmail.readonly (D070 ingest +
+ * forward source read), gmail.send (D093/D094 outbound handoff), and gmail.compose (native
+ * Gmail draft create/update). We deliberately do NOT request gmail.modify,
+ * https://mail.google.com/, or contacts scopes. Draft saving never calls drafts.send.
  */
 export const GMAIL_OAUTH_SCOPES = [
   'openid',
   'email',
   GMAIL_READONLY_SCOPE,
   GMAIL_SEND_SCOPE,
+  GMAIL_COMPOSE_SCOPE,
 ] as const;
 
 /**
@@ -64,11 +64,9 @@ function createClient(config: GmailOAuthConfig): OAuth2Client {
 
 /**
  * Build the Google authorization URL with offline access, consent, PKCE, and the requested scope
- * set. Defaults to the full A7.4 scope set (readonly + send). `include_granted_scopes: true`
- * enables incremental authorization so an existing read-only Owner can add gmail.send without a
- * destructive reconnect (previously-granted scopes are carried forward by Google). A later Owner
- * consent UI can call this (or `buildGmailSendConsentAuthUrl`) to initiate re-consent; this task
- * does not add the UI route.
+ * set. Defaults to readonly + send + compose. `include_granted_scopes: true` enables incremental
+ * authorization so an existing Owner can add gmail.send or gmail.compose without a destructive
+ * reconnect (previously-granted scopes are carried forward by Google).
  */
 export function buildGmailAuthUrl(input: {
   state: string;

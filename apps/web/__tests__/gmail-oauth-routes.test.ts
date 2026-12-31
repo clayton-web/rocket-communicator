@@ -259,7 +259,8 @@ describe('A5.3 Gmail OAuth HTTP routes', () => {
       expect(url.searchParams.get('code_challenge_method')).toBe('S256');
       expect(url.searchParams.get('scope')).toContain(GMAIL_READONLY_SCOPE);
       expect(url.searchParams.get('scope')).toContain('gmail.send');
-      expect(url.searchParams.get('scope')).not.toMatch(/gmail\.(modify|compose)/);
+      expect(url.searchParams.get('scope')).toContain('gmail.compose');
+      expect(url.searchParams.get('scope')).not.toMatch(/gmail\.modify/);
 
       const rawState = url.searchParams.get('state');
       expect(rawState).toBeTruthy();
