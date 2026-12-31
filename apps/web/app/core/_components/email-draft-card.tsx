@@ -7,6 +7,7 @@ import type {
   ConversationEmailDraft,
 } from '@aicaa/rocket-core';
 import { CORE_API_PREFIX } from '@/lib/core/website-paths';
+import { GrantGmailDraftPermissionButton } from './grant-gmail-draft-permission-button';
 
 interface DraftState {
   draft: ConversationEmailDraft;
@@ -321,7 +322,9 @@ export function EmailDraftCard({ requestId, fallback }: { requestId: string; fal
         </p>
       )}
       {state.status === 'draft' && state.composeEnabled === false && (
-        <p>Gmail draft permission needed</p>
+        <p>
+          Gmail draft permission needed <GrantGmailDraftPermissionButton />
+        </p>
       )}
       {state.status === 'draft' && !state.sendEnabled && (
         <p>
