@@ -18,6 +18,7 @@ import {
 import { readStep6SpendConfig } from './step6-spend.js';
 import { readConversationConfig } from './conversation.js';
 import { readGmailBridge } from './gmail-bridge.js';
+import { readScreenshotBridge } from './screenshot-bridge.js';
 import { createPostgresQueue, type SqlClient } from './pg-queue.js';
 import {
   guestFirewallSuspended,
@@ -98,6 +99,7 @@ export async function runHost(
           webSearch: conversation.webSearch !== false,
           browserEnv: workerEnv,
           gmailBridge: readGmailBridge(workerEnv),
+          screenshotBridge: readScreenshotBridge(workerEnv),
           emailDraft: workerEnv.CORE_EMAIL_DRAFT_CARD === 'true',
         })
       : undefined;

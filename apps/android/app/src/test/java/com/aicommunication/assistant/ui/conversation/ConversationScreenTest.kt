@@ -79,6 +79,34 @@ class ConversationScreenTest {
     }
 
     @Test
+    fun sharedBrowserScreenshotRendersInline() {
+        val screenshot = com.aicommunication.assistant.core.conversation.TurnAttachment(
+            attachmentId = "att_shot",
+            fileName = "browser-screenshot.jpg",
+            isImage = true,
+            fromAssistant = true,
+            available = true,
+            producer = "browser-screenshot"
+        )
+        val reply = turn("shot", "Show the browser", "Here is the page.", TurnPhase.Answered)
+            .copy(attachments = listOf(screenshot))
+        show(
+            ConversationUiState(turns = listOf(reply)),
+            ConversationActions(
+                loadScreenshot = {
+                    android.graphics.Bitmap.createBitmap(
+                        320,
+                        180,
+                        android.graphics.Bitmap.Config.ARGB_8888
+                    )
+                }
+            )
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("browser_screenshot_att_shot").assertIsDisplayed()
+    }
+
+    @Test
     fun answeredTurnRendersBubbleTableAndDocument() {
         show(ConversationUiState(turns = listOf(answered)))
         composeRule.onNodeWithText("Compare the three synthetic units.").assertIsDisplayed()

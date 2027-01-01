@@ -78,6 +78,7 @@ export interface ConversationAttachment {
   contentType?: string;
   fileName?: string;
   origin?: string;
+  producer?: string | null;
   available?: boolean;
 }
 
@@ -113,6 +114,7 @@ export interface TurnAttachment {
   fileName: string;
   isImage: boolean;
   fromAssistant: boolean;
+  producer?: string | null;
   available: boolean;
 }
 
@@ -139,6 +141,7 @@ export interface TurnPayload {
   parentRequestId?: string | null;
   pendingApproval?: PendingApproval | null;
   executionAvailability?: ExecutionAvailabilityView | null;
+  resultAttachments?: ConversationAttachment[];
 }
 
 export const MESSAGE_MAX = 16_000;
@@ -210,6 +213,17 @@ export function kindOf(kind: string | null | undefined): TurnKind {
   }
 }
 
+function toTurnAttachment(attachment: ConversationAttachment): TurnAttachment {
+  return {
+    attachmentId: attachment.attachmentId,
+    fileName: attachment.fileName ?? 'attachment',
+    isImage: attachment.kind === 'image',
+    fromAssistant: attachment.origin === 'assistant_result',
+    ...(attachment.producer !== undefined ? { producer: attachment.producer } : {}),
+    available: attachment.available ?? true,
+  };
+}
+
 export function itemToTurn(item: ConversationItem): ConversationTurn {
   const retained = item.textRetained ?? true;
   return {
@@ -228,13 +242,7 @@ export function itemToTurn(item: ConversationItem): ConversationTurn {
     pendingApproval: null,
     stillChecking: false,
     executionAvailability: null,
-    attachments: (item.attachments ?? []).map((attachment) => ({
-      attachmentId: attachment.attachmentId,
-      fileName: attachment.fileName ?? 'attachment',
-      isImage: attachment.kind === 'image',
-      fromAssistant: attachment.origin === 'assistant_result',
-      available: attachment.available ?? true,
-    })),
+    attachments: (item.attachments ?? []).map(toTurnAttachment),
     pendingAttachments: [],
     uploadedAttachmentIds: [],
   };
@@ -250,6 +258,15 @@ export function applyPayload(turn: ConversationTurn, payload: TurnPayload): Conv
     parentRequestId: payload.parentRequestId ?? turn.parentRequestId,
     phase,
     answer: payload.answer ?? turn.answer,
+    attachments:
+      payload.resultAttachments === undefined
+        ? turn.attachments
+        : [
+            ...turn.attachments.filter((a) => !a.fromAssistant),
+            ...payload.resultAttachments
+              .filter((a) => a.origin === 'assistant_result')
+              .map(toTurnAttachment),
+          ],
     ...(payload.hasEmailDraft ? { hasEmailDraft: true } : {}),
     pendingApproval: phase === 'needs_approval' ? (payload.pendingApproval ?? null) : null,
     stillChecking: active ? turn.stillChecking : false,

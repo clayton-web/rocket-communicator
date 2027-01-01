@@ -66,7 +66,8 @@ data class TurnAttachment(
     val isImage: Boolean,
     /** True when the assistant produced it (for example an edited photo or a draft). */
     val fromAssistant: Boolean,
-    val available: Boolean
+    val available: Boolean,
+    val producer: String? = null
 )
 
 enum class TurnNotice {
@@ -196,7 +197,8 @@ fun com.aicommunication.assistant.core.CoreAttachmentSummary.toTurnAttachment():
         fileName = fileName.orEmpty(),
         isImage = kind == "image",
         fromAssistant = origin == "assistant_result",
-        available = available ?: true
+        available = available ?: true,
+        producer = producer
     )
 }
 
@@ -208,6 +210,11 @@ fun ConversationTurn.updatedBy(payload: CoreTurnPayload): ConversationTurn {
         parentRequestId = payload.parentRequestId ?: parentRequestId,
         phase = phase,
         answer = payload.answer ?: answer,
+        attachments = payload.resultAttachments?.let { results ->
+            attachments.filterNot { it.fromAssistant } +
+                results.filter { it.origin == "assistant_result" }
+                    .mapNotNull { it.toTurnAttachment() }
+        } ?: attachments,
         hasEmailDraft = payload.hasEmailDraft ?: hasEmailDraft,
         errorClass = payload.errorClass,
         outcomeKind = payload.outcomeKind,

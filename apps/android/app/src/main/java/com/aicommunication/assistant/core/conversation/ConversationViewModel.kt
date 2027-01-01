@@ -1,5 +1,6 @@
 package com.aicommunication.assistant.core.conversation
 
+import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,7 @@ import com.aicommunication.assistant.core.CoreTurnPayload
 import com.aicommunication.assistant.core.CoreTurnPolling
 import com.aicommunication.assistant.core.attachments.AttachmentPreparer
 import com.aicommunication.assistant.core.attachments.AttachmentTransport
+import com.aicommunication.assistant.core.attachments.loadBrowserScreenshot
 import com.aicommunication.assistant.network.OwnerApiResult
 import com.aicommunication.assistant.owner.BoundActionFields
 import java.util.UUID
@@ -70,6 +72,21 @@ class ConversationViewModel(
             }
         }
     }
+
+    /** Fresh private link, fetched only for a visible browser screenshot. No disk cache. */
+    suspend fun loadScreenshot(attachmentId: String): Bitmap? {
+        val transport = attachmentTransport ?: return null
+        val detail = (transport.detail(attachmentId) as? OwnerApiResult.Success)?.value
+            ?: return null
+        if (detail.available != true || detail.origin != "assistant_result" ||
+            detail.producer != "browser-screenshot" || detail.contentType != "image/jpeg"
+        ) {
+            return null
+        }
+        val url = detail.downloadUrl ?: return null
+        return loadBrowserScreenshot(url)
+    }
+
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
 
     /** The request the loaded history pages are anchored to. */
@@ -461,12 +478,13 @@ class ConversationViewModel(
                 val payload = sent.value
                 val id = payload.requestId
                 replaceTurn(localKey) { t ->
-                    t.updatedBy(payload).copy(
+                    val updated = t.updatedBy(payload)
+                    updated.copy(
                         key = id ?: t.key,
                         idempotencyKey = null,
                         pendingAttachments = emptyList(),
                         attachments = if (attachmentIds.isEmpty()) {
-                            t.attachments
+                            updated.attachments
                         } else {
                             picked.mapIndexed { index, item ->
                                 TurnAttachment(
@@ -476,7 +494,7 @@ class ConversationViewModel(
                                     fromAssistant = false,
                                     available = true
                                 )
-                            }
+                            } + updated.attachments.filter { it.fromAssistant }
                         }
                     )
                 }

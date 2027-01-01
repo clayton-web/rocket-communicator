@@ -7,9 +7,9 @@ export type GmailBridge = (
   signal: AbortSignal,
 ) => Promise<string>;
 
-export function readGmailBridge(
+export function readCoreBridgeOrigin(
   env: Readonly<Record<string, string | undefined>>,
-): GmailBridge | undefined {
+): URL | undefined {
   const base = env.CORE_GMAIL_BRIDGE_ORIGIN?.trim();
   if (!base) return undefined;
   let url: URL;
@@ -27,6 +27,14 @@ export function readGmailBridge(
   } catch {
     return undefined;
   }
+  return url;
+}
+
+export function readGmailBridge(
+  env: Readonly<Record<string, string | undefined>>,
+): GmailBridge | undefined {
+  const url = readCoreBridgeOrigin(env);
+  if (!url) return undefined;
   const endpoint = new URL('/api/v1/internal/core/gmail', url);
   return async (requestId, grant, name, args, signal) => {
     const input =
