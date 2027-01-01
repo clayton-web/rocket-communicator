@@ -13,6 +13,7 @@ import {
   AttachmentError,
   associateAttachments,
   checkAttachmentsForTurn,
+  resultAttachmentsForTurn,
 } from '@/lib/core/attachments/service';
 
 const KINDS = new Set<TurnKind>(['run', 'report', 'cancel', 'ask']);
@@ -140,7 +141,11 @@ async function handleTurn(request: Request): Promise<Response> {
     if (attachmentIds.length > 0) {
       await associateAttachments(await getDb(), owner, result.requestId, attachmentIds);
     }
-    return Response.json(result, { status: result.created ? 201 : 200 });
+    const results =
+      kind === 'ask' && isAttachmentsEnabled()
+        ? await resultAttachmentsForTurn(await getDb(), owner, result)
+        : {};
+    return Response.json({ ...result, ...results }, { status: result.created ? 201 : 200 });
   } catch (error) {
     if (error instanceof AttachmentError) return attachmentErrorResponse(error);
     return coreErrorResponse(error);

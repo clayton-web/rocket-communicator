@@ -553,6 +553,41 @@ describe('/core desktop attachments', () => {
     expect(screen.queryByRole('button', { name: 'Attach photo or document' })).toBeNull();
   });
 
+  it('displays a screenshot from the terminal state poll in the assistant answer', async () => {
+    const shot = {
+      attachmentId: 'att_0123456789abcdef0123456789abcdef',
+      kind: 'image',
+      contentType: 'image/jpeg',
+      fileName: 'browser-screenshot.jpg',
+      origin: 'assistant_result',
+      producer: 'browser-screenshot',
+      available: true,
+    };
+    handler = (call) => {
+      if (call.method === 'POST') return json({ requestId: 'req_shot', status: 'running' }, 201);
+      if (call.url.includes('/state?')) {
+        return json({
+          requestId: 'req_shot',
+          status: 'completed',
+          answer: 'Here is the page.',
+          resultAttachments: [shot],
+        });
+      }
+      if (call.url.endsWith(shot.attachmentId)) {
+        return json({ available: true, downloadUrl: 'https://example.com/private-screenshot.jpg' });
+      }
+      return json({}, 404);
+    };
+    render(<CoreChat attachmentsEnabled />);
+    await screen.findByRole('heading', { name: 'What can I help with?' });
+    await type('Show the browser.');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Here is the page.', undefined, { timeout: 4000 })).toBeTruthy();
+    const image = await screen.findByRole('img', { name: 'Browser screenshot' }, { timeout: 4000 });
+    expect(image.getAttribute('src')).toBe('https://example.com/private-screenshot.jpg');
+    expect(screen.queryByRole('button', { name: /browser-screenshot\.jpg/ })).toBeNull();
+  });
+
   it('uploads a picked file and sends its id with the ask', async () => {
     handler = (call) => {
       if (call.url === '/core/api/v1/core/attachments' && call.method === 'POST') {

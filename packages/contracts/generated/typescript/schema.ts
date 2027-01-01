@@ -1878,6 +1878,8 @@ export interface components {
             visibility?: components["schemas"]["CoreRunVisibility"];
             /** @description Worker answer text, once recorded (step6.readonly and ask turns). */
             answer?: string;
+            /** @description Assistant-produced attachments on a settled turn, scoped to its owner. */
+            resultAttachments?: components["schemas"]["CoreAttachment"][];
             /** @description Owner may open the editable email draft card. */
             hasEmailDraft?: boolean;
             /** @description Ask turns only. The parent after cancelled turns were passed over. */

@@ -266,6 +266,20 @@ export async function attachmentsByRequest(
   return out;
 }
 
+/** Add assistant results to settled turn responses, so both clients see them on normal polling. */
+export async function resultAttachmentsForTurn(
+  db: DbClient,
+  actor: AttachmentActor,
+  turn: { requestId: string; status: string },
+): Promise<{ resultAttachments?: AttachmentDto[] }> {
+  if (!['completed', 'failed', 'cancelled', 'outcome_uncertain'].includes(turn.status)) return {};
+  const byRequest = await attachmentsByRequest(db, actor, [turn.requestId]);
+  const results = (byRequest.get(turn.requestId) ?? []).filter(
+    (a) => a.origin === 'assistant_result',
+  );
+  return results.length > 0 ? { resultAttachments: results } : {};
+}
+
 /**
  * Checks before a turn is recorded: every id is the actor's, still available, and either
  * unsent or already sent with the request this idempotency key names (a replay).

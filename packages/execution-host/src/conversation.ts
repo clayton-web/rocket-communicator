@@ -84,6 +84,8 @@ export interface ConversationPayload {
   readonly instructions: readonly ConversationInstruction[];
   /** Queue-only, never passed in model input/instructions. */
   readonly gmailGrant?: string;
+  /** Queue-only, authorizes this turn's screenshot upload, never sent to the model. */
+  readonly screenshotGrant?: string;
   /** Issued only by the authenticated dev owner queue producer. */
   readonly messagesAccess?: true;
 }
@@ -179,12 +181,17 @@ export function parseConversationPayload(
     typeof parsed.gmailGrant === 'string' && /^[0-9a-f]{64}$/.test(parsed.gmailGrant)
       ? parsed.gmailGrant
       : undefined;
+  const screenshotGrant =
+    typeof parsed.screenshotGrant === 'string' && /^[0-9a-f]{64}$/.test(parsed.screenshotGrant)
+      ? parsed.screenshotGrant
+      : undefined;
   return {
     v: 2,
     message,
     history,
     instructions,
     ...(gmailGrant ? { gmailGrant } : {}),
+    ...(screenshotGrant ? { screenshotGrant } : {}),
     ...(parsed.messagesAccess === true ? { messagesAccess: true as const } : {}),
   };
 }
@@ -206,6 +213,7 @@ export function conversationSystemPrompt(
   tools: {
     readonly webSearch?: boolean;
     readonly browser?: boolean;
+    readonly screenshotShare?: boolean;
     readonly gmail?: boolean;
     readonly emailDraft?: boolean;
     readonly authorizedSourceHosts?: readonly string[];
@@ -240,6 +248,11 @@ export function conversationSystemPrompt(
     lines.push(
       'Reuse navigation snapshots; read again only as needed. Use screenshots only when text is insufficient or visual details matter.',
     );
+    if (tools.screenshotShare) {
+      lines.push(
+        'Use browser_screenshot with share_with_user=true when the owner asks to see the browser or when showing the current viewport would help your explanation. Leave it unset for internal visual reasoning. Share task-relevant pages only; avoid showing credentials or unrelated private information. Report a shared screenshot only when the tool confirms delivery.',
+      );
+    }
   }
   if (tools.gmail) {
     lines.push(
@@ -370,8 +383,18 @@ const BROWSER_TOOLS = [
   {
     type: 'function' as const,
     name: 'browser_screenshot',
-    description: 'Capture the current viewport as JPEG.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Capture the current viewport as JPEG. Optionally share it in this conversation.',
+    strict: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        share_with_user: {
+          type: 'boolean',
+          description: 'True to show the capture to the owner (default false).',
+        },
+      },
+      additionalProperties: false,
+    },
   },
 ] as const;
 

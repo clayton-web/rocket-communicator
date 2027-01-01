@@ -886,6 +886,74 @@ describe('conversation v2 planner (mocked provider)', () => {
     ]);
   });
 
+  it.each([
+    { share: undefined, granted: true, delivered: true, expected: null },
+    { share: false, granted: true, delivered: true, expected: null },
+    { share: true, granted: true, delivered: true, expected: 'attached to the owner conversation' },
+    { share: true, granted: true, delivered: false, expected: 'delivery failed or is unavailable' },
+    { share: true, granted: false, delivered: true, expected: 'delivery failed or is unavailable' },
+  ])(
+    'shares only explicitly marked captures with a turn grant ($share, $granted, $delivered)',
+    async ({ share, granted, delivered, expected }) => {
+      const bodies: Record<string, unknown>[] = [];
+      const grant = 'b'.repeat(64);
+      const jpeg = '/9j/AA==';
+      const uploads: string[] = [];
+      const outcome = await planner(
+        [
+          reply({
+            tool_calls: [
+              toolCall('browser_screenshot', share === undefined ? {} : { share_with_user: share }),
+            ],
+          }),
+          reply({ content: 'Finished.' }),
+        ],
+        bodies,
+        {
+          openBrowser: async () => ({
+            open: async () => 'opened',
+            read: async () => 'read',
+            click: async () => 'clicked',
+            fill: async () => 'filled',
+            wait: async () => 'waited',
+            scroll: async () => 'scrolled',
+            screenshot: async () => ({
+              ok: true as const,
+              mediaType: 'image/jpeg' as const,
+              base64: jpeg,
+              url: 'https://example.com/listings',
+              title: 'Listings',
+            }),
+            close: async () => undefined,
+          }),
+          screenshotBridge: async (id: string, token: string, base64: string) => {
+            expect(id).toBe('cr_test');
+            expect(token).toBe(grant);
+            uploads.push(base64);
+            return delivered;
+          },
+        },
+      ).answer({
+        conversation: request({
+          requestId: 'cr_test',
+          payload: parseConversationPayload(
+            JSON.stringify({
+              ...payload,
+              ...(granted ? { screenshotGrant: grant } : {}),
+            }),
+          )!,
+        }),
+      });
+      expect(outcome.kind).toBe('answer');
+      expect(uploads).toEqual(share === true && granted ? [jpeg] : []);
+      const output = JSON.stringify((bodies[1]?.input as InputItem[]).at(-1)?.output);
+      expect(output).toContain('data:image/jpeg;base64,' + jpeg);
+      if (expected) expect(output).toContain(expected);
+      else expect(output).not.toContain('Screenshot delivery');
+      expect(JSON.stringify(bodies)).not.toContain(grant);
+    },
+  );
+
   it('returns a screenshot failure as plain text', async () => {
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(

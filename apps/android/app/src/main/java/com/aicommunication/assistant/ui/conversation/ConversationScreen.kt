@@ -1,10 +1,12 @@
 package com.aicommunication.assistant.ui.conversation
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,11 +59,14 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -132,6 +138,7 @@ data class ConversationActions(
     val onAddAttachments: (List<PendingAttachment>) -> Unit = {},
     val onRemoveAttachment: (String) -> Unit = {},
     val onOpenAttachment: (String) -> Unit = {},
+    val loadScreenshot: suspend (String) -> Bitmap? = { null },
     val readEmailDraft: suspend (
         String
     ) -> com.aicommunication.assistant.core.CoreEmailDraftState? = { null },
@@ -1036,22 +1043,42 @@ private fun TurnAttachments(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         items.forEach { item ->
-            AttachmentCard(
-                label = stringResource(
-                    when {
-                        item.fromAssistant -> R.string.conversation_attachment_from_assistant
-                        item.isImage -> R.string.conversation_image
-                        else -> R.string.conversation_document
-                    }
-                ),
-                name = if (item.available) {
-                    item.fileName
+            key(item.attachmentId) {
+                val inline = item.fromAssistant && item.isImage && item.available &&
+                    item.producer == "browser-screenshot"
+                val bitmap by produceState<Bitmap?>(null, item.attachmentId, inline) {
+                    value = if (inline) actions.loadScreenshot(item.attachmentId) else null
+                }
+                val image = bitmap
+                if (inline && image != null) {
+                    Image(
+                        bitmap = image.asImageBitmap(),
+                        contentDescription = "Browser screenshot",
+                        modifier = Modifier.fillMaxWidth()
+                            .aspectRatio(image.width.toFloat() / image.height)
+                            .testTag("browser_screenshot_" + item.attachmentId)
+                    )
                 } else {
-                    item.fileName + " - " + stringResource(R.string.conversation_attachment_gone)
-                },
-                tag = "turn_attachment_" + item.attachmentId,
-                onOpen = { if (item.available) actions.onOpenAttachment(item.attachmentId) }
-            )
+                    AttachmentCard(
+                        label = stringResource(
+                            when {
+                                item.fromAssistant ->
+                                    R.string.conversation_attachment_from_assistant
+                                item.isImage -> R.string.conversation_image
+                                else -> R.string.conversation_document
+                            }
+                        ),
+                        name = if (item.available) {
+                            item.fileName
+                        } else {
+                            item.fileName + " - " +
+                                stringResource(R.string.conversation_attachment_gone)
+                        },
+                        tag = "turn_attachment_" + item.attachmentId,
+                        onOpen = { if (item.available) actions.onOpenAttachment(item.attachmentId) }
+                    )
+                }
+            }
         }
     }
 }

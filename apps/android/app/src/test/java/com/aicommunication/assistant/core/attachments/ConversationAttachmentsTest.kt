@@ -194,6 +194,44 @@ class ConversationAttachmentsTest {
     }
 
     @Test
+    fun terminalPollAddsScreenshotToExistingTurn() = runTest(dispatcher) {
+        val fake = FakeConversationBackend()
+        fake.askResults.add(
+            OwnerApiResult.Success(
+                FakeConversationBackend.payload("cr_shot", "running")
+            )
+        )
+        val screenshot = CoreAttachmentSummary(
+            attachmentId = "att_shot",
+            kind = "image",
+            fileName = "browser-screenshot.jpg",
+            origin = "assistant_result",
+            producer = "browser-screenshot",
+            available = true
+        )
+        fake.stateSequence(
+            "cr_shot",
+            OwnerApiResult.Success(
+                FakeConversationBackend.payload(
+                    "cr_shot",
+                    "completed",
+                    "Here is the browser."
+                ).copy(
+                    resultAttachments = listOf(screenshot)
+                )
+            )
+        )
+        val vm = viewModel(fake, FakeTransport())
+        vm.onDraftChanged("Show the browser")
+        vm.send()
+        advanceUntilIdle()
+        val turn = vm.state.value.turns.single()
+        assertEquals("Here is the browser.", turn.answer)
+        assertEquals("browser-screenshot", turn.attachments.single().producer)
+        assertTrue(turn.attachments.single().fromAssistant)
+    }
+
+    @Test
     fun historyShowsAttachmentsAndMarksTheAssistantResults() {
         val turn = CoreConversationItem(
             requestId = "cr_h1",

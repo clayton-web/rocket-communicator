@@ -179,7 +179,8 @@ data class CoreTurnPayload(
     val parentRequestId: String? = null,
     val history: CoreHistoryPage? = null,
     val executionAvailability: CoreExecutionAvailability? = null,
-    val hasEmailDraft: Boolean? = null
+    val hasEmailDraft: Boolean? = null,
+    val resultAttachments: List<CoreAttachmentSummary>? = null
 )
 
 data class CoreEmailDraftAttachment(

@@ -30,7 +30,7 @@ import {
   MemoryAttachmentStorage,
   setAttachmentStorageForTests,
 } from '@/lib/core/attachments/storage';
-import { createAttachment } from '@/lib/core/attachments/service';
+import { createAttachment, resultAttachmentsForTurn } from '@/lib/core/attachments/service';
 
 const owner = {
   ownerId: 'owner-1',
@@ -396,6 +396,29 @@ describe('attachment routes', () => {
       'owner_upload',
       'assistant_result',
     ]);
+    const actor = { organizationId: owner.organizationId, actorId: owner.ownerId };
+    expect(
+      await resultAttachmentsForTurn(db.prisma as never, actor, {
+        requestId,
+        status: 'running',
+      }),
+    ).toEqual({});
+    expect(
+      await resultAttachmentsForTurn(db.prisma as never, actor, {
+        requestId,
+        status: 'completed',
+      }),
+    ).toMatchObject({ resultAttachments: [{ attachmentId: edited.attachmentId }] });
+    expect(
+      await resultAttachmentsForTurn(
+        db.prisma as never,
+        {
+          ...actor,
+          actorId: otherActor.ownerId,
+        },
+        { requestId, status: 'completed' },
+      ),
+    ).toEqual({});
     await expect(
       createAttachment(
         db.prisma as never,

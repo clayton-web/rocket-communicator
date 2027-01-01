@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asOrganizationId, asOwnerId, ownerActor } from '@aicaa/domain';
 import { verifyConversationGmailGrant } from '@/lib/core/gmail-grant';
-import { STEP6_CONVERSATION_CAPABILITY } from '@/lib/core/step6-queue';
+import { isActiveConversationTurn } from '@/lib/core/active-conversation-turn';
 import { getDb } from '@/lib/db/server';
 import { loadOwnerGmailAccessToken } from '@/lib/gmail/email-intelligence-review-service';
 import { getMessage, listMessages } from '@/lib/gmail/gmail-api-client';
@@ -13,8 +13,6 @@ export const maxDuration = 60;
 function reply(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
-
-const MAX_TURN_AGE_MS = 15 * 60_000;
 
 function preview(message: ReturnType<typeof normalizeGmailMessage>) {
   return {
@@ -61,54 +59,9 @@ export async function POST(request: Request): Promise<Response> {
     const read = body.operation === 'read' && /^[A-Za-z0-9_-]{1,128}$/.test(messageId);
     if (!search && !read) return reply({ error: 'Invalid Gmail tool request.' }, 400);
 
-    const { organizationId, actorId, requestId } = identity;
+    const { organizationId, actorId } = identity;
     const db = await getDb();
-    // Step 6 executes while leased, unlike the scenario launcher which marks running.
-    // Check the actual owner request as well as lease, age, cancellation and org-stop.
-    const active = async () => {
-      const now = new Date();
-      const [turn, lease, cancel, stop] = await Promise.all([
-        db.coreRequest.findFirst({
-          where: {
-            id: requestId,
-            organizationId,
-            actorId,
-            source: 'owner',
-            workflowId: STEP6_CONVERSATION_CAPABILITY,
-            status: 'running',
-            createdAt: { gt: new Date(now.getTime() - MAX_TURN_AGE_MS) },
-          },
-          select: { id: true },
-        }),
-        db.executionTaskQueue.findFirst({
-          where: {
-            id: 'q6_' + requestId,
-            taskId: requestId,
-            organizationId,
-            capabilityId: STEP6_CONVERSATION_CAPABILITY,
-            control: null,
-            status: { in: ['leased', 'running'] },
-            leaseOwner: { not: null },
-            leaseExpiresAt: { gt: now },
-          },
-          select: { id: true },
-        }),
-        db.executionTaskQueue.findFirst({
-          where: {
-            organizationId,
-            taskId: requestId,
-            control: 'cancel',
-            status: { in: ['queued', 'leased', 'running'] },
-          },
-          select: { id: true },
-        }),
-        db.executionOrgStop.findUnique({
-          where: { organizationId },
-          select: { organizationId: true },
-        }),
-      ]);
-      return Boolean(turn && lease && !cancel && !stop && !request.signal.aborted);
-    };
+    const active = () => isActiveConversationTurn(db, identity, request.signal);
     if (!(await active())) {
       return reply({ error: 'Gmail access is no longer authorized for this turn.' }, 403);
     }

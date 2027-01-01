@@ -92,6 +92,11 @@ components:
         answer:
           type: string
           description: Worker answer text, once recorded (step6.readonly and ask turns).
+        resultAttachments:
+          type: array
+          description: Assistant-produced attachments on a settled turn, scoped to its owner.
+          items:
+            $ref: './core-attachment.yaml#/components/schemas/CoreAttachment'
         hasEmailDraft:
           type: boolean
           description: Owner may open the editable email draft card.

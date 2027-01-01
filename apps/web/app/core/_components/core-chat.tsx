@@ -41,6 +41,7 @@ import {
   type ConversationSummary,
   type ConversationTurn,
   type PendingAttachment,
+  type TurnAttachment,
 } from '@/lib/core-chat/model';
 import {
   ATTACHMENT_ACCEPT,
@@ -516,23 +517,29 @@ export function CoreChat({
       const id = sent.value.requestId;
       updateTurn(
         (t) => t.key === localKey,
-        (t) => ({
-          ...applyPayload(t, sent.value),
-          key: id ?? t.key,
-          idempotencyKey: null,
-          pendingAttachments: [],
-          uploadedAttachmentIds: [],
-          attachments:
-            pending.length === 0
-              ? t.attachments
-              : pending.map((item, index) => ({
-                  attachmentId: uploaded[index] ?? item.key,
-                  fileName: item.fileName,
-                  isImage: item.isImage,
-                  fromAssistant: false,
-                  available: true,
-                })),
-        }),
+        (t) => {
+          const updated = applyPayload(t, sent.value);
+          return {
+            ...updated,
+            key: id ?? t.key,
+            idempotencyKey: null,
+            pendingAttachments: [],
+            uploadedAttachmentIds: [],
+            attachments:
+              pending.length === 0
+                ? updated.attachments
+                : [
+                    ...pending.map((item, index) => ({
+                      attachmentId: uploaded[index] ?? item.key,
+                      fileName: item.fileName,
+                      isImage: item.isImage,
+                      fromAssistant: false,
+                      available: true,
+                    })),
+                    ...updated.attachments.filter((a) => a.fromAssistant),
+                  ],
+          };
+        },
       );
       if (id) {
         writeStored(KEY_LATEST, id);
@@ -1153,20 +1160,22 @@ function TurnView(props: {
         <div className={styles.ownerBubble}>
           <span className={styles.srOnly}>You said: </span>
           {ownerText}
-          {turn.attachments.length > 0 ? (
+          {turn.attachments.some((a) => !a.fromAssistant) ? (
             <ul className={styles.turnAttachments}>
-              {turn.attachments.map((attachment) => (
-                <li key={attachment.attachmentId}>
-                  <button
-                    type="button"
-                    className={styles.textButton}
-                    disabled={!attachment.available}
-                    onClick={() => props.onOpenAttachment(attachment.attachmentId)}
-                  >
-                    {attachment.isImage ? 'Photo' : 'Document'} · {attachment.fileName}
-                  </button>
-                </li>
-              ))}
+              {turn.attachments
+                .filter((a) => !a.fromAssistant)
+                .map((attachment) => (
+                  <li key={attachment.attachmentId}>
+                    <button
+                      type="button"
+                      className={styles.textButton}
+                      disabled={!attachment.available}
+                      onClick={() => props.onOpenAttachment(attachment.attachmentId)}
+                    >
+                      {attachment.isImage ? 'Photo' : 'Document'} · {attachment.fileName}
+                    </button>
+                  </li>
+                ))}
             </ul>
           ) : null}
         </div>
@@ -1270,10 +1279,71 @@ function TurnView(props: {
           {turn.phase === 'uncertain' ? (
             <StatusLine text="Outcome uncertain. External action unknown." progress={false} />
           ) : null}
+          {turn.attachments
+            .filter((a) => a.fromAssistant)
+            .map((attachment) => (
+              <AssistantAttachment
+                key={attachment.attachmentId}
+                attachment={attachment}
+                onOpen={props.onOpenAttachment}
+              />
+            ))}
           {turn.notice ? <p className={styles.notice}>{NOTICE_TEXT[turn.notice]}</p> : null}
         </div>
       ) : null}
     </>
+  );
+}
+
+/** Fresh private link on mount. Only browser screenshots are rendered inline. */
+function AssistantAttachment({
+  attachment,
+  onOpen,
+}: {
+  attachment: TurnAttachment;
+  onOpen: (attachmentId: string) => void;
+}) {
+  const inline =
+    attachment.available && attachment.isImage && attachment.producer === 'browser-screenshot';
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!inline) return;
+    let cancelled = false;
+    void readAttachment(attachment.attachmentId).then((detail) => {
+      if (
+        !cancelled &&
+        detail.ok &&
+        detail.value.available !== false &&
+        detail.value.downloadUrl?.startsWith('https://')
+      ) {
+        setUrl(detail.value.downloadUrl);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [inline, attachment.attachmentId]);
+  if (inline && url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- private short-lived signed link, no image optimizer
+      <img
+        src={url}
+        alt="Browser screenshot"
+        className={styles.browserScreenshot}
+        referrerPolicy="no-referrer"
+        onError={() => setUrl(null)}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={styles.textButton}
+      disabled={!attachment.available}
+      onClick={() => onOpen(attachment.attachmentId)}
+    >
+      {attachment.isImage ? 'Photo' : 'Document'} · {attachment.fileName}
+    </button>
   );
 }
 
