@@ -766,6 +766,7 @@ async function runBrowserTool(
   browser: ConversationBrowser,
   call: ToolCall,
   shareScreenshot?: (base64: string) => Promise<boolean>,
+  sharePdf?: (base64: string, filename: string) => Promise<string | false>,
 ): Promise<BrowserToolOutput> {
   try {
     if (call.name === 'browser_open') {
@@ -799,6 +800,23 @@ async function runBrowserTool(
         call.args.direction === 'up' ? 'up' : 'down',
         typeof call.args.frame_url === 'string' ? call.args.frame_url : undefined,
       );
+    }
+    if (call.name === 'browser_print_pdf') {
+      if (!sharePdf || !browser.printPdf) return 'PDF printing is unavailable for this turn.';
+      const rawName = typeof call.args.filename === 'string' ? call.args.filename : '';
+      const filename = rawName
+        .replace(/[\r\n\x00-\x1f\x7f<>:"|?*\\/]/g, '')
+        .trim()
+        .slice(0, 190);
+      if (!filename || !/\.pdf$/i.test(filename)) return 'Use a descriptive PDF filename.';
+      const expectedText =
+        typeof call.args.expected_text === 'string' ? call.args.expected_text : '';
+      const result = await browser.printPdf(expectedText);
+      if (!result.ok) return result.error;
+      const id = await sharePdf(result.base64, filename);
+      return id
+        ? JSON.stringify({ attachmentId: id, filename, source: 'core', status: 'stored' })
+        : 'PDF transfer failed; the requested file is not available.';
     }
     if (call.name === 'browser_screenshot') {
       const shot = await browser.screenshot();
@@ -850,6 +868,14 @@ async function answerConversation(
     const screenshotShare = Boolean(
       options.screenshotBridge && conversation.requestId && conversation.payload.screenshotGrant,
     );
+    const pdfShare = Boolean(
+      options.screenshotBridge &&
+      conversation.requestId &&
+      conversation.payload.pdfGrant &&
+      (options.authorizedSourceHosts ?? browserConfig?.authorizedSourceHosts)?.includes(
+        'bcres.paragonrels.com',
+      ),
+    );
     const emailDraft = options.emailDraft === true;
     const messagesConfig = options.browserEnv
       ? readMessagesBrowserConfig(options.browserEnv)
@@ -869,6 +895,7 @@ async function answerConversation(
         webSearch,
         browser: browserAvailable,
         screenshotShare,
+        pdfShare,
         gmail: gmailAvailable,
         emailDraft,
         authorizedSourceHosts: options.authorizedSourceHosts,
@@ -924,6 +951,7 @@ async function answerConversation(
             : conversationResponseTools({
                 webSearch: canSearch,
                 browser: browserAvailable,
+                pdfShare,
                 gmail: gmailAvailable,
                 emailDraft,
                 messages: messagesAvailable,
@@ -1090,13 +1118,25 @@ async function answerConversation(
                   browser,
                   tool,
                   screenshotShare
-                    ? (base64) =>
-                        options.screenshotBridge!(
+                    ? async (base64) =>
+                        (await options.screenshotBridge!(
                           conversation.requestId!,
                           conversation.payload.screenshotGrant!,
                           base64,
                           bound.signal,
-                        )
+                        )) === true
+                    : undefined,
+                  pdfShare
+                    ? async (base64, filename) => {
+                        const result = await options.screenshotBridge!(
+                          conversation.requestId!,
+                          conversation.payload.pdfGrant!,
+                          base64,
+                          bound.signal,
+                          filename,
+                        );
+                        return typeof result === 'string' ? result : false;
+                      }
                     : undefined,
                 )
               : 'Browser tools are not configured on this host.';

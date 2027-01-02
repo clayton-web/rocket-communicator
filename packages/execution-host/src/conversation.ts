@@ -86,6 +86,7 @@ export interface ConversationPayload {
   readonly gmailGrant?: string;
   /** Queue-only, authorizes this turn's screenshot upload, never sent to the model. */
   readonly screenshotGrant?: string;
+  readonly pdfGrant?: string;
   /** Issued only by the authenticated dev owner queue producer. */
   readonly messagesAccess?: true;
 }
@@ -185,6 +186,10 @@ export function parseConversationPayload(
     typeof parsed.screenshotGrant === 'string' && /^[0-9a-f]{64}$/.test(parsed.screenshotGrant)
       ? parsed.screenshotGrant
       : undefined;
+  const pdfGrant =
+    typeof parsed.pdfGrant === 'string' && /^[0-9a-f]{64}$/.test(parsed.pdfGrant)
+      ? parsed.pdfGrant
+      : undefined;
   return {
     v: 2,
     message,
@@ -192,6 +197,7 @@ export function parseConversationPayload(
     instructions,
     ...(gmailGrant ? { gmailGrant } : {}),
     ...(screenshotGrant ? { screenshotGrant } : {}),
+    ...(pdfGrant ? { pdfGrant } : {}),
     ...(parsed.messagesAccess === true ? { messagesAccess: true as const } : {}),
   };
 }
@@ -214,6 +220,7 @@ export function conversationSystemPrompt(
     readonly webSearch?: boolean;
     readonly browser?: boolean;
     readonly screenshotShare?: boolean;
+    readonly pdfShare?: boolean;
     readonly gmail?: boolean;
     readonly emailDraft?: boolean;
     readonly authorizedSourceHosts?: readonly string[];
@@ -226,7 +233,7 @@ export function conversationSystemPrompt(
     'Collaborate naturally, challenge assumptions and default to Canadian and BC context.',
     'Choose tools as needed to finish requested work this turn; resume unfinished work on follow-up when intended. Report verified findings and gaps. Never claim an action succeeded without a confirmed result or imply background work after replying.',
     tools.emailDraft
-      ? 'Use draft_email to prepare or revise email for owner review, never to send. Do not guess recipients or reply IDs; use the source Gmail message ID for replies, otherwise null. Omit the automatic signature. A revision updates the existing draft, including any Gmail draft ID and attachment list from earlier turns. Request Gmail attachments by source message ID plus attachment ID or filename. Other sources such as a Paragon PDF stay listed as not attached. Never claim a file is attached unless the reconciled attached list says so. Saving to Gmail Drafts is an owner action on the card and never sends.'
+      ? 'Use draft_email to prepare or revise email for owner review, never to send. Do not guess recipients or reply IDs; use the source Gmail message ID for replies, otherwise null. Omit the automatic signature. A revision updates the existing draft, including any Gmail draft ID and attachment list from earlier turns. Read the source Gmail message to obtain its attachment IDs and exact names. Prefer IDs over names. Use reply-all recipients only when requested or clearly intended; respect explicit To/Cc changes, never copy Bcc. For a stored browser PDF, use source core and the returned attachmentId, never an invented ID. If unavailable, list the requested document as not attached. Never claim a file is attached unless the reconciled attached list says so. Saving to Gmail Drafts is an owner action on the card and never sends.'
       : 'Return drafts, including email follow-ups, directly in chat.',
     'Return other drafts in chat. Do not send messages or email, publish, post, book, pay, sign, submit or delete external data through conversational tools, even with owner approval. Explain unavailable actions and offer a draft. Explicit preference saves need no approval.',
     'Use permitted HTTPS sources only. Paragon, REALTOR.ca and Craigslist are restricted except for explicitly configured exact hosts, through Rocket browser or read_page only. Never use web search to work around source restrictions. Report unavailable sources and use permitted alternatives. Never bypass login, network or platform access controls.',
@@ -248,6 +255,11 @@ export function conversationSystemPrompt(
     lines.push(
       'Reuse navigation snapshots; read again only as needed. Use screenshots only when text is insufficient or visual details matter.',
     );
+    if (tools.pdfShare) {
+      lines.push(
+        'For a requested Paragon report, navigate to and verify the actual printable Full Realtor or other requested report view (including the correct listing), then use browser_print_pdf. Do not print a search page, listing grid, login, or screenshot. If Quick Print opens an inaccessible popup or the report cannot be verified, explain the failure rather than attach the wrong document. Use the returned attachment ID in draft_email with source core.',
+      );
+    }
     if (tools.screenshotShare) {
       lines.push(
         'Use browser_screenshot with share_with_user=true when the owner asks to see the browser or when showing the current viewport would help your explanation. Leave it unset for internal visual reasoning. Share task-relevant pages only; avoid showing credentials or unrelated private information. Report a shared screenshot only when the tool confirms delivery.',
@@ -424,7 +436,8 @@ const GMAIL_TOOLS = [
   {
     type: 'function',
     name: 'gmail_read_message',
-    description: 'Read a message excerpt by Gmail id from search. No attachment downloads.',
+    description:
+      'Read a Gmail message excerpt, recipient headers and attachment metadata by message ID. No attachment downloads.',
     parameters: {
       type: 'object',
       properties: { message_id: { type: 'string' } },
@@ -438,7 +451,7 @@ const DRAFT_EMAIL_TOOL = {
   type: 'function',
   name: 'draft_email',
   description:
-    'Prepare or revise an editable email for owner review. Never sends. May request Gmail attachments and reuse an existing Gmail draft ID. The owner saves to Gmail Drafts from the card.',
+    'Prepare or revise an editable email for owner review. Never sends. May request Gmail or stored browser PDF attachments and reuse an existing Gmail draft ID. The owner saves to Gmail Drafts from the card.',
   parameters: {
     type: 'object',
     properties: {
@@ -456,7 +469,11 @@ const DRAFT_EMAIL_TOOL = {
           type: 'object',
           properties: {
             key: { type: 'string' },
-            source: { type: 'string' },
+            source: {
+              type: 'string',
+              description:
+                'gmail for a Gmail source, core for a stored PDF, otherwise unavailable source',
+            },
             sourceMessageId: { type: 'string' },
             attachmentId: { type: 'string' },
             filename: { type: 'string' },
@@ -511,7 +528,27 @@ const MESSAGES_TOOLS = [
   },
 ] as const;
 
+const BROWSER_PDF_TOOL = {
+  type: 'function',
+  name: 'browser_print_pdf',
+  description:
+    'Save the verified current authorized Paragon printable report as a private PDF. Returns an attachment ID; does not send anything.',
+  parameters: {
+    type: 'object',
+    properties: {
+      filename: { type: 'string', description: 'Descriptive .pdf file name' },
+      expected_text: {
+        type: 'string',
+        description: 'Listing MLS ID or address verified in the printable view',
+      },
+    },
+    required: ['filename', 'expected_text'],
+    additionalProperties: false,
+  },
+} as const;
+
 export function conversationResponseTools(options: {
+  readonly pdfShare?: boolean;
   readonly webSearch?: boolean;
   readonly browser?: boolean;
   readonly gmail?: boolean;
@@ -523,6 +560,7 @@ export function conversationResponseTools(options: {
   const tools: unknown[] = [...CONVERSATION_RESPONSE_TOOLS];
   if (options.webSearch !== false) tools.unshift({ type: 'web_search' });
   if (options.browser) tools.push(...BROWSER_TOOLS);
+  if (options.browser && options.pdfShare) tools.push(BROWSER_PDF_TOOL);
   if (options.gmail) tools.push(...GMAIL_TOOLS);
   if (options.emailDraft) tools.push(DRAFT_EMAIL_TOOL);
   if (options.messages) tools.push(...MESSAGES_TOOLS);

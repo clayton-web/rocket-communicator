@@ -79,6 +79,7 @@ function parseAttachmentRequests(value: unknown): ConversationEmailAttachmentReq
         ? item.filename.trim().slice(0, 255)
         : undefined;
     if (filename && /[\x00-\x1f\x7f]/.test(filename)) return null;
+    if (items.some((entry) => entry.key === key)) return null;
     items.push({
       key,
       source,
@@ -189,8 +190,8 @@ export function parseConversationEmailDraft(value: unknown): ConversationEmailDr
   if (gmailMessageId !== undefined) parsed.gmailMessageId = gmailMessageId;
   if (gmailThreadId !== undefined) parsed.gmailThreadId = gmailThreadId;
   if (draft.gmailDraftMissing === true) parsed.gmailDraftMissing = true;
-  if (attachments.length) parsed.attachments = attachments;
-  if (manifest.length) parsed.manifest = manifest;
+  if (draft.attachments !== undefined) parsed.attachments = attachments;
+  if (draft.manifest !== undefined) parsed.manifest = manifest;
   return PREFIX.length + JSON.stringify(parsed).length <= MAX_NOTE ? parsed : null;
 }
 
@@ -210,8 +211,13 @@ export function decodeConversationEmailDraft(answer: string | null): Conversatio
 
 export function conversationEmailDraftText(draft: ConversationEmailDraft): string {
   const attached = (draft.manifest ?? []).filter((item) => item.status === 'attached');
-  const notAttached = (draft.manifest ?? []).filter((item) => item.status !== 'attached');
-  const requested = draft.manifest?.length ? [] : (draft.attachments ?? []);
+  const notAttached = (draft.manifest ?? []).filter(
+    (item) => item.status !== 'attached' && item.status !== 'requested',
+  );
+  const requested =
+    draft.manifest === undefined
+      ? (draft.attachments ?? []).map((item) => item.filename ?? item.source)
+      : draft.manifest.filter((item) => item.status === 'requested').map((item) => item.filename);
   return [
     'Email draft (delivery status is shown in the composer)',
     draft.to.length ? 'To: ' + draft.to.join(', ') : 'To: [add recipient]',
@@ -231,11 +237,7 @@ export function conversationEmailDraftText(draft: ConversationEmailDraft): strin
         ]
       : []),
     ...(requested.length
-      ? [
-          '',
-          'Requested attachments:',
-          ...requested.map((item) => '- ' + (item.filename ?? item.source)),
-        ]
+      ? ['', 'Requested attachments:', ...requested.map((name) => '- ' + name)]
       : []),
   ].join('\n');
 }
@@ -266,6 +268,9 @@ export function conversationEmailDraftHistory(
       ? ['The previous Gmail draft is no longer available. Create a new one only if asked.']
       : []),
     conversationEmailDraftText(draft),
+    ...(draft.attachments?.length
+      ? ['Attachment requests for revisions: ' + JSON.stringify(draft.attachments)]
+      : []),
     ...(attached.length
       ? [
           'Reconciled attached files: ' +

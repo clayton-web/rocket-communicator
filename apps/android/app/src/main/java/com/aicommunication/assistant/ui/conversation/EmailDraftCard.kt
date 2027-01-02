@@ -241,17 +241,36 @@ internal fun EmailDraftCard(requestId: String, fallback: String, actions: Conver
                 }
             }
         }
-        if (current.notAttached.isNotEmpty()) {
+        val requested = current.notAttached.filter { it.status == "requested" }
+        if (requested.isNotEmpty()) {
+            Text("Requested attachments — save to confirm")
+            requested.forEach { Text(it.filename) }
+        }
+        val notAttached = current.notAttached.filter { it.status != "requested" }
+        if (notAttached.isNotEmpty()) {
             Text("Not attached")
-            current.notAttached.forEach { item ->
+            notAttached.forEach { item ->
                 Text(item.filename + (item.reason?.let { " — $it" } ?: ""))
             }
         }
-        current.gmailSaveMessage?.let { Text(it) }
-        current.gmailDraftUrl?.takeIf { current.gmailSaveStatus == "saved" }?.let { link ->
+        val changed = current.status == "draft" && edited(current) != current.draft
+        if (changed && current.gmailDraftUrl != null) {
+            Text("Changes not yet saved to Gmail.")
+        } else {
+            current.gmailSaveMessage?.let { Text(it) }
+        }
+        current.gmailDraftUrl?.let { link ->
             AicaaTextButton(onClick = {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-            }) { Text("Open Gmail draft") }
+            }) {
+                Text(
+                    if (changed || current.gmailSaveStatus == "idle") {
+                        "Open last saved Gmail draft"
+                    } else {
+                        "Open Gmail draft"
+                    }
+                )
+            }
         }
         if (current.status == "draft" && !current.composeEnabled) {
             Text("Gmail draft permission needed")
