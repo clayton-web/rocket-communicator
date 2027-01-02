@@ -954,6 +954,65 @@ describe('conversation v2 planner (mocked provider)', () => {
     },
   );
 
+  it('shares a browser PDF with its own grant and returns only the stored reference to the model', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const pdfGrant = 'c'.repeat(64);
+    const base64 = Buffer.from('%PDF-1.7\n%%EOF').toString('base64');
+    const id = 'att_' + 'e'.repeat(32);
+    const uploads: string[] = [];
+    const outcome = await planner(
+      [
+        reply({
+          tool_calls: [
+            toolCall('browser_print_pdf', { filename: 'Report.pdf', expected_text: 'MLS123' }),
+          ],
+        }),
+        reply({ content: 'Ready.' }),
+      ],
+      bodies,
+      {
+        authorizedSourceHosts: ['bcres.paragonrels.com'],
+        openBrowser: async () => ({
+          open: async () => 'opened',
+          read: async () => 'read',
+          click: async () => 'clicked',
+          fill: async () => 'filled',
+          wait: async () => 'waited',
+          scroll: async () => 'scrolled',
+          screenshot: async () => ({ ok: false as const, error: 'unused' }),
+          printPdf: async (expected: string) => {
+            expect(expected).toBe('MLS123');
+            return { ok: true as const, base64 };
+          },
+          close: async () => undefined,
+        }),
+        screenshotBridge: async (
+          requestId: string,
+          grant: string,
+          data: string,
+          _signal: AbortSignal,
+          name?: string,
+        ) => {
+          expect(requestId).toBe('cr_test');
+          expect(grant).toBe(pdfGrant);
+          expect(name).toBe('Report.pdf');
+          uploads.push(data);
+          return id;
+        },
+      },
+    ).answer({
+      conversation: request({
+        requestId: 'cr_test',
+        payload: parseConversationPayload(JSON.stringify({ ...payload, pdfGrant }))!,
+      }),
+    });
+    expect(outcome.kind).toBe('answer');
+    expect(uploads).toEqual([base64]);
+    expect(JSON.stringify(bodies)).toContain(id);
+    expect(JSON.stringify(bodies)).not.toContain(base64);
+    expect(JSON.stringify(bodies)).not.toContain(pdfGrant);
+  });
+
   it('returns a screenshot failure as plain text', async () => {
     const bodies: Record<string, unknown>[] = [];
     const outcome = await planner(

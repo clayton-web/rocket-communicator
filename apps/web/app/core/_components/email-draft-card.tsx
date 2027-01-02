@@ -192,6 +192,8 @@ export function EmailDraftCard({ requestId, fallback }: { requestId: string; fal
       </div>
     );
   const locked = deciding || state.status !== 'draft';
+  const changed =
+    state.status === 'draft' && JSON.stringify(editor) !== JSON.stringify(editable(state.draft));
   const status =
     state.status === 'accepted'
       ? 'Sent'
@@ -203,7 +205,8 @@ export function EmailDraftCard({ requestId, fallback }: { requestId: string; fal
             ? 'Failed — create a new draft if needed'
             : 'Email draft';
   const attached = (state.attached ?? []).filter((item) => item.status === 'attached');
-  const notAttached = state.notAttached ?? [];
+  const requested = (state.notAttached ?? []).filter((item) => item.status === 'requested');
+  const notAttached = (state.notAttached ?? []).filter((item) => item.status !== 'requested');
   return (
     <section
       aria-label="Email draft"
@@ -300,6 +303,16 @@ export function EmailDraftCard({ requestId, fallback }: { requestId: string; fal
           </ul>
         </div>
       )}
+      {requested.length > 0 && (
+        <div>
+          <strong>Requested attachments — save to confirm</strong>
+          <ul>
+            {requested.map((item) => (
+              <li key={item.key}>{item.filename}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {notAttached.length > 0 && (
         <div>
           <strong>Not attached</strong>
@@ -313,11 +326,17 @@ export function EmailDraftCard({ requestId, fallback }: { requestId: string; fal
           </ul>
         </div>
       )}
-      {state.gmailSaveMessage && <p role="status">{state.gmailSaveMessage}</p>}
-      {state.gmailSaveStatus === 'saved' && state.gmailDraftUrl && (
+      {changed && state.gmailDraftUrl ? (
+        <p role="status">Changes not yet saved to Gmail.</p>
+      ) : (
+        state.gmailSaveMessage && <p role="status">{state.gmailSaveMessage}</p>
+      )}
+      {state.gmailDraftUrl && (
         <p>
           <a href={state.gmailDraftUrl} target="_blank" rel="noreferrer">
-            Open Gmail draft
+            {changed || state.gmailSaveStatus === 'idle'
+              ? 'Open last saved Gmail draft'
+              : 'Open Gmail draft'}
           </a>
         </p>
       )}

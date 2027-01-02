@@ -5,7 +5,8 @@ import { isActiveConversationTurn } from '@/lib/core/active-conversation-turn';
 import { getDb } from '@/lib/db/server';
 import { loadOwnerGmailAccessToken } from '@/lib/gmail/email-intelligence-review-service';
 import { getMessage, listMessages } from '@/lib/gmail/gmail-api-client';
-import { normalizeGmailMessage } from '@/lib/gmail/normalize';
+import { normalizeGmailMessage, parseAddressList } from '@/lib/gmail/normalize';
+import { listGmailMessageAttachments } from '@/lib/gmail/email-intelligence-attachments';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -102,8 +103,33 @@ export async function POST(request: Request): Promise<Response> {
         nextPageToken: page.nextPageToken ?? null,
       };
     } else {
-      const message = normalizeGmailMessage(await getMessage({ accessToken, messageId }));
-      result = { ...preview(message), text: message.excerptContent };
+      const raw = await getMessage({ accessToken, messageId });
+      const message = normalizeGmailMessage(raw);
+      const header = (name: string) =>
+        raw.payload?.headers
+          ?.filter((item) => item.name?.toLowerCase() === name)
+          .map((item) => item.value ?? '')
+          .join(', ') ?? '';
+      // Put metadata before the excerpt so the worker's text budget cannot silently
+      // hide the first attachment references behind a long message body.
+      const attachments = listGmailMessageAttachments(raw);
+      const listed: typeof attachments = [];
+      let budget = 6_000;
+      for (const item of attachments) {
+        const size = JSON.stringify(item).length;
+        if (size > budget) break;
+        listed.push(item);
+        budget -= size;
+      }
+      result = {
+        ...preview(message),
+        to: message.toAddresses,
+        cc: parseAddressList(header('cc')),
+        replyTo: parseAddressList(header('reply-to')),
+        attachments: listed,
+        attachmentsTruncated: listed.length < attachments.length,
+        text: message.excerptContent,
+      };
     }
     if (!(await active())) {
       return reply({ error: 'Gmail access is no longer authorized for this turn.' }, 403);

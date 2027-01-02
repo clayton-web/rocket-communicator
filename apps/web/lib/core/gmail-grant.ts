@@ -7,7 +7,8 @@ type TurnIdentity = { requestId: string; organizationId: string; actorId: string
 function issueGrant(
   turn: TurnIdentity,
   env: NodeJS.ProcessEnv,
-  purpose: 'conversation-gmail-read-v1' | 'conversation-screenshot-write-v1',
+  purpose:
+    'conversation-gmail-read-v1' | 'conversation-screenshot-write-v1' | 'conversation-pdf-write-v1',
 ): string | null {
   const key = env.CORE_GMAIL_BRIDGE_SIGNING_KEY?.trim();
   if (
@@ -29,7 +30,8 @@ function verifyGrant(
   requestId: string,
   authorization: string | null,
   env: NodeJS.ProcessEnv,
-  purpose: 'conversation-gmail-read-v1' | 'conversation-screenshot-write-v1',
+  purpose:
+    'conversation-gmail-read-v1' | 'conversation-screenshot-write-v1' | 'conversation-pdf-write-v1',
 ): TurnIdentity | null {
   if (!/^[A-Za-z0-9_.:~-]{1,64}$/.test(requestId)) return null;
   const supplied = /^Bearer ([0-9a-f]{64})$/.exec(authorization ?? '')?.[1];
@@ -78,5 +80,22 @@ export function verifyConversationScreenshotGrant(
 ): TurnIdentity | null {
   return env.ATTACHMENTS_ENABLED === 'true'
     ? verifyGrant(requestId, authorization, env, 'conversation-screenshot-write-v1')
+    : null;
+}
+
+/** Document transfer is authorized independently of screenshot and Gmail access. */
+export function issueConversationPdfGrant(turn: TurnIdentity, env = process.env): string | null {
+  return env.ATTACHMENTS_ENABLED === 'true'
+    ? issueGrant(turn, env, 'conversation-pdf-write-v1')
+    : null;
+}
+
+export function verifyConversationPdfGrant(
+  requestId: string,
+  authorization: string | null,
+  env = process.env,
+): TurnIdentity | null {
+  return env.ATTACHMENTS_ENABLED === 'true'
+    ? verifyGrant(requestId, authorization, env, 'conversation-pdf-write-v1')
     : null;
 }

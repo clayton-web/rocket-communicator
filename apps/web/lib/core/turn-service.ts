@@ -4,7 +4,11 @@ import { pathToFileURL } from 'node:url';
 import type { CoreHistoryCursor, CoreStatus, DbClient } from '@aicaa/db';
 
 import { loadCoreIndex } from './core-db';
-import { issueConversationGmailGrant, issueConversationScreenshotGrant } from './gmail-grant';
+import {
+  issueConversationGmailGrant,
+  issueConversationScreenshotGrant,
+  issueConversationPdfGrant,
+} from './gmail-grant';
 import { messagesAccessForOwner } from './messages-access';
 
 import { resolveTracedRuntimePath } from '@/lib/db/db-runtime-entry';
@@ -979,6 +983,11 @@ async function performAsk(
           organizationId: command.organizationId,
           actorId: command.actorId,
         });
+        const pdfGrant = issueConversationPdfGrant({
+          requestId: record.id,
+          organizationId: command.organizationId,
+          actorId: command.actorId,
+        });
         const messagesAccess = messagesAccessForOwner(command.actorId, command.organizationId);
         await insertStep6Prompt(tx, {
           organizationId: command.organizationId,
@@ -986,11 +995,12 @@ async function performAsk(
           prompt,
           now: startedAt,
           conversation:
-            gmailGrant || screenshotGrant || messagesAccess
+            gmailGrant || screenshotGrant || pdfGrant || messagesAccess
               ? JSON.stringify({
                   ...conversation.payload,
                   ...(gmailGrant ? { gmailGrant } : {}),
                   ...(screenshotGrant ? { screenshotGrant } : {}),
+                  ...(pdfGrant ? { pdfGrant } : {}),
                   ...(messagesAccess ? { messagesAccess: true } : {}),
                 })
               : conversation.json,

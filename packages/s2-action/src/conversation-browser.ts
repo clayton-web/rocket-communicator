@@ -75,6 +75,10 @@ export interface ConversationBrowser {
   wait(ms: number): Promise<string>;
   scroll(direction: 'up' | 'down', frameUrl?: string): Promise<string>;
   screenshot(): Promise<ConversationScreenshot>;
+  /** Print the already-open, authorized Paragon report in memory. */
+  printPdf?(
+    expectedText: string,
+  ): Promise<{ ok: true; base64: string } | { ok: false; error: string }>;
   close(): Promise<void>;
 }
 
@@ -112,6 +116,11 @@ export interface ConversationPage extends PwFrame {
   waitForTimeout(ms: number): Promise<void>;
   mouse: { wheel(x: number, y: number): Promise<void> };
   screenshot(options?: { type?: 'jpeg' | 'png'; quality?: number }): Promise<Buffer | Uint8Array>;
+  pdf?(options: {
+    format: 'Letter';
+    printBackground: true;
+    preferCSSPageSize: true;
+  }): Promise<Buffer | Uint8Array>;
 }
 
 interface ManagedPage extends ConversationPage {
@@ -960,6 +969,58 @@ export function attachConversationBrowser(
         };
       } catch (error) {
         return { ok: false, error: errorText('screenshot', error) };
+      }
+    },
+    async printPdf(expectedText) {
+      // Do not broaden the existing navigation policy or print an arbitrary host.
+      const current = page.url();
+      const permitted = () => {
+        try {
+          const url = new URL(page.url());
+          return (
+            url.protocol === 'https:' &&
+            url.hostname === 'bcres.paragonrels.com' &&
+            authorizedSourceHosts.includes(url.hostname) &&
+            publicUrl(url.href, authorizedSourceHosts) !== null
+          );
+        } catch {
+          return false;
+        }
+      };
+      if (!permitted() || !page.pdf)
+        return { ok: false, error: 'Paragon PDF printing is unavailable.' };
+      try {
+        // Verify a listing identifier or address in the report before printing.
+        const needle = expectedText.trim().toLowerCase();
+        if (needle.length < 5 || needle.length > 150) {
+          return { ok: false, error: 'Supply the verified listing identifier or address.' };
+        }
+        const found = await page.evaluate(
+          (text) => (document.body?.innerText ?? '').toLowerCase().includes(text),
+          needle,
+        );
+        if (!found || !permitted() || page.url() !== current) {
+          return {
+            ok: false,
+            error: 'The requested listing was not verified in the printable page.',
+          };
+        }
+        const bytes = Buffer.from(
+          await page.pdf({
+            format: 'Letter',
+            printBackground: true,
+            preferCSSPageSize: true,
+          }),
+        );
+        if (!permitted() || page.url() !== current) {
+          return { ok: false, error: 'The page changed during PDF printing.' };
+        }
+        if (bytes.length > 4 * 1024 * 1024 || bytes.subarray(0, 5).toString() !== '%PDF-') {
+          return { ok: false, error: 'The PDF is invalid or larger than 4 MB.' };
+        }
+        return { ok: true, base64: bytes.toString('base64') };
+      } catch {
+        return { ok: false, error: 'Could not print the current Paragon report to PDF.' };
       }
     },
     async close() {

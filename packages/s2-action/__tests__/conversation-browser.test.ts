@@ -412,3 +412,69 @@ describe('conversation browser frames and controls', () => {
     }
   });
 });
+
+describe('Paragon PDF capture', () => {
+  const hosts = ['bcres.paragonrels.com'];
+  const bytes = Buffer.from('%PDF-1.7\n%%EOF');
+  it('prints exact PDF bytes only on an explicitly authorized Paragon page', async () => {
+    const page: ConversationPage = {
+      ...throwingPage(),
+      url: () => 'https://bcres.paragonrels.com/report',
+      evaluate: async <T>() => true as T,
+      pdf: async () => bytes,
+    };
+    const allowed = attachConversationBrowser(page, { authorizedSourceHosts: hosts });
+    expect(await allowed.printPdf!('R3175014')).toEqual({
+      ok: true,
+      base64: bytes.toString('base64'),
+    });
+    expect(await attachConversationBrowser(page).printPdf!('R3175014')).toMatchObject({
+      ok: false,
+    });
+    expect(
+      await attachConversationBrowser(
+        { ...page, url: () => 'https://example.com/' },
+        {
+          authorizedSourceHosts: hosts,
+        },
+      ).printPdf!('R3175014'),
+    ).toMatchObject({ ok: false });
+  });
+
+  it('refuses an unverified listing, invalid/oversize file, or changed page', async () => {
+    const page: ConversationPage = {
+      ...throwingPage(),
+      url: () => 'https://bcres.paragonrels.com/report',
+      evaluate: async <T>() => false as T,
+      pdf: async () => {
+        throw new Error('should not print');
+      },
+    };
+    expect(
+      await attachConversationBrowser(page, { authorizedSourceHosts: hosts }).printPdf!('R3175014'),
+    ).toMatchObject({ ok: false, error: expect.stringContaining('not verified') });
+    for (const bytes of [Buffer.from('not PDF'), Buffer.alloc(4 * 1024 * 1024 + 1)]) {
+      const invalid = { ...page, evaluate: async <T>() => true as T, pdf: async () => bytes };
+      expect(
+        await attachConversationBrowser(invalid, { authorizedSourceHosts: hosts }).printPdf!(
+          'R3175014',
+        ),
+      ).toMatchObject({ ok: false });
+    }
+    let url = page.url();
+    const changed = {
+      ...page,
+      url: () => url,
+      evaluate: async <T>() => true as T,
+      pdf: async () => {
+        url = 'https://example.com/';
+        return bytes;
+      },
+    };
+    expect(
+      await attachConversationBrowser(changed, { authorizedSourceHosts: hosts }).printPdf!(
+        'R3175014',
+      ),
+    ).toMatchObject({ ok: false });
+  });
+});

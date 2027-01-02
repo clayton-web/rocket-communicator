@@ -40,6 +40,30 @@ describe('conversation email draft', () => {
     expect(conversationEmailDraftHistory(reply, 'accepted')).toContain('accepted by Gmail');
     expect(conversationEmailDraftHistory(reply, 'discarded')).toContain('discarded');
   });
+  it('retains an explicitly empty attachment list and a verified empty manifest', () => {
+    const parsed = decodeConversationEmailDraft(
+      encodeConversationEmailDraft({
+        ...draft,
+        attachments: [],
+        manifest: [],
+      }),
+    );
+    expect(parsed?.attachments).toEqual([]);
+    expect(parsed?.manifest).toEqual([]);
+  });
+
+  it('carries stored PDF IDs in revision history without embedding the file', () => {
+    const id = 'att_' + 'e'.repeat(32);
+    const decoded = decodeConversationEmailDraft(
+      encodeConversationEmailDraft({
+        ...draft,
+        attachments: [{ key: 'pdf', source: 'core', attachmentId: id, filename: 'Report.pdf' }],
+      }),
+    );
+    expect(decoded?.attachments?.[0]?.attachmentId).toBe(id);
+    expect(conversationEmailDraftHistory(decoded!)).toContain(id);
+  });
+
   it('keeps durable edit metrics free of email addresses and correspondence text', () => {
     const metrics = conversationEmailEditMetrics(draft, {
       ...draft,

@@ -1,4 +1,9 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
+import { isAttachmentsEnabled } from '@/lib/core/attachments/http';
+import { ATTACHMENT_ID, detectContentType } from '@/lib/core/attachments/limits';
+import { getAttachment as getCoreAttachment } from '@/lib/core/attachments/service';
+import { getAttachmentStorage, storageKeyFor } from '@/lib/core/attachments/storage';
 import {
   decodeConversationEmailDraft,
   parseConversationEmailDraft,
@@ -48,8 +53,13 @@ export function shouldUseGmailDraftUpload(rawMimeBytes: number): boolean {
   return rawMimeBytes > GMAIL_SEND_SIMPLE_JSON_SAFE_BYTES;
 }
 
-export function gmailDraftComposeUrl(messageId: string): string {
-  return 'https://mail.google.com/mail/u/0/#drafts?compose=' + encodeURIComponent(messageId);
+export function gmailDraftComposeUrl(messageId: string, accountEmail: string): string {
+  return (
+    'https://mail.google.com/mail/u/' +
+    encodeURIComponent(accountEmail) +
+    '/#drafts?compose=' +
+    encodeURIComponent(messageId)
+  );
 }
 
 function requestedManifest(
@@ -59,8 +69,8 @@ function requestedManifest(
     key: item.key,
     filename: item.filename ?? item.source,
     sizeBytes: null,
-    status: item.source === 'gmail' ? 'requested' : 'not_retrievable',
-    ...(item.source === 'gmail' ? {} : { reason: PARAGON_REASON }),
+    status: item.source === 'gmail' || item.source === 'core' ? 'requested' : 'not_retrievable',
+    ...(item.source === 'gmail' || item.source === 'core' ? {} : { reason: PARAGON_REASON }),
   }));
 }
 
@@ -145,6 +155,25 @@ async function requireComposeCapability(ctx: Context): Promise<{
   return { accessToken: token.accessToken, accountId: account.id, fromEmail: account.emailAddress };
 }
 
+/** Match by exact provider ID first. A filename fallback must identify exactly one file. */
+export function selectGmailAttachment(
+  listed: ReturnType<typeof listGmailMessageAttachments>,
+  request: ConversationEmailAttachmentRequest,
+) {
+  if (request.attachmentId)
+    return listed.find((item) => item.attachmentId === request.attachmentId);
+  if (!request.filename) return undefined;
+  const normalize = (name: string) =>
+    name.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  const exact = listed.filter((item) => item.filename === request.filename);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return undefined;
+  const matched = listed.filter(
+    (item) => normalize(item.filename) === normalize(request.filename!),
+  );
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
 async function resolveGmailAttachment(
   accessToken: string,
   request: ConversationEmailAttachmentRequest,
@@ -180,11 +209,7 @@ async function resolveGmailAttachment(
     };
   }
   const listed = listGmailMessageAttachments(message);
-  const match = request.attachmentId
-    ? listed.find((item) => item.attachmentId === request.attachmentId)
-    : listed.find(
-        (item) => item.filename === request.filename || item.filename === request.filename?.trim(),
-      );
+  const match = selectGmailAttachment(listed, request);
   if (!match) {
     return {
       ok: false,
@@ -253,7 +278,73 @@ async function resolveGmailAttachment(
   }
 }
 
+/** Read private stored PDFs in the signed-in actor's scope, never a URL or bytes from the model. */
+async function resolveCorePdf(
+  ctx: Context,
+  request: ConversationEmailAttachmentRequest,
+): ReturnType<typeof resolveGmailAttachment> {
+  const unavailable = (reason: string) => ({
+    ok: false as const,
+    item: {
+      key: request.key,
+      filename: request.filename ?? 'PDF report',
+      sizeBytes: null,
+      status: 'failed' as const,
+      reason,
+    },
+  });
+  if (
+    !isAttachmentsEnabled() ||
+    !request.attachmentId ||
+    !ATTACHMENT_ID.test(request.attachmentId)
+  ) {
+    return unavailable('Stored PDF is unavailable.');
+  }
+  const storage = getAttachmentStorage();
+  if (!storage) return unavailable('Attachment storage is unavailable.');
+  const actor = { organizationId: ctx.owner.organizationId, actorId: ctx.owner.ownerId };
+  try {
+    const id = request.attachmentId;
+    const metadata = await getCoreAttachment(ctx.db, actor, id);
+    if (
+      !metadata?.available ||
+      metadata.origin !== 'assistant_result' ||
+      metadata.producer !== 'browser-pdf' ||
+      metadata.contentType !== 'application/pdf'
+    ) {
+      return unavailable('Stored PDF was not found or has expired.');
+    }
+    if (metadata.byteSize > GMAIL_FORWARD_MAX_SINGLE_ATTACHMENT_BYTES) {
+      return unavailable('Attachment exceeds the size limit.');
+    }
+    const file = await storage.get(storageKeyFor(actor.organizationId, actor.actorId, id));
+    if (
+      !file ||
+      file.bytes.length !== metadata.byteSize ||
+      detectContentType(file.bytes) !== 'application/pdf' ||
+      createHash('sha256').update(file.bytes).digest('hex') !== metadata.sha256
+    ) {
+      return unavailable('Stored PDF could not be verified.');
+    }
+    const bytes = Buffer.from(file.bytes);
+    return {
+      ok: true,
+      filename: metadata.fileName,
+      sizeBytes: bytes.length,
+      attachment: {
+        filename: metadata.fileName,
+        mimeType: 'application/pdf',
+        content: bytes,
+        disposition: 'attachment',
+      },
+    };
+  } catch {
+    return unavailable('Stored PDF could not be read.');
+  }
+}
+
 async function assembleAttachments(
+  ctx: Context,
   accessToken: string,
   requests: readonly ConversationEmailAttachmentRequest[],
 ): Promise<{
@@ -269,7 +360,7 @@ async function assembleAttachments(
   const blocked: ConversationEmailAttachmentManifestItem[] = [];
   let total = 0;
   for (const request of requests) {
-    if (request.source !== 'gmail') {
+    if (request.source !== 'gmail' && request.source !== 'core') {
       blocked.push({
         key: request.key,
         filename: request.filename ?? request.source,
@@ -279,7 +370,10 @@ async function assembleAttachments(
       });
       continue;
     }
-    const fetched = await resolveGmailAttachment(accessToken, request);
+    const fetched =
+      request.source === 'core'
+        ? await resolveCorePdf(ctx, request)
+        : await resolveGmailAttachment(accessToken, request);
     if (!fetched.ok) {
       blocked.push(fetched.item);
       continue;
@@ -418,7 +512,7 @@ export async function saveConversationGmailDraft(
     existingDraftId = null;
   }
 
-  const assembled = await assembleAttachments(capability.accessToken, requests);
+  const assembled = await assembleAttachments(ctx, capability.accessToken, requests);
   const to = addresses(draft.to);
   const recipients = {
     additionalTo: to.slice(1),
@@ -526,8 +620,8 @@ export async function saveConversationGmailDraft(
     savedParts,
   });
   const manifest = [...reconciled, ...assembled.blocked];
-  const allRequestedAttached = assembled.resolved.every((item) =>
-    reconciled.some((row) => row.key === item.key && row.status === 'attached'),
+  const allRequestedAttached = requests.every((item) =>
+    manifest.some((row) => row.key === item.key && row.status === 'attached'),
   );
   const next: ConversationEmailDraft = {
     ...draft,
@@ -678,31 +772,32 @@ export async function conversationGmailDraftCardExtras(
       notAttached,
     };
   }
-  if (
-    draft.gmailDraftId &&
-    draft.gmailMessageId &&
-    attached.length === manifest.filter((item) => item.status === 'attached').length
-  ) {
-    const requestedGmail = (draft.attachments ?? []).filter((item) => item.source === 'gmail');
-    const confirmed = requestedGmail.every((item) => attached.some((row) => row.key === item.key));
-    if (confirmed || requestedGmail.length === 0) {
-      return {
-        composeEnabled,
-        gmailSaveStatus: 'saved',
-        gmailSaveMessage: GMAIL_DRAFT_SAVED,
-        gmailDraftUrl: gmailDraftComposeUrl(draft.gmailMessageId),
-        attached,
-        notAttached,
-      };
-    }
+  // An inherited draft ID is only the previous Gmail save, not confirmation of this revision.
+  const url =
+    draft.gmailMessageId && account?.emailAddress
+      ? gmailDraftComposeUrl(draft.gmailMessageId, account.emailAddress)
+      : null;
+  const saved = Boolean(draft.gmailDraftId && draft.gmailMessageId && draft.manifest !== undefined);
+  if (!saved || manifest.some((item) => item.status === 'requested')) {
+    return {
+      composeEnabled,
+      gmailSaveStatus: 'idle',
+      gmailSaveMessage: draft.gmailDraftId ? 'Changes not yet saved to Gmail.' : null,
+      gmailDraftUrl: url,
+      attached,
+      notAttached,
+    };
   }
+  const confirmed = (draft.attachments ?? []).every((item) =>
+    attached.some((row) => row.key === item.key),
+  );
   return {
     composeEnabled,
-    gmailSaveStatus: draft.gmailDraftId ? 'incomplete' : 'idle',
-    gmailSaveMessage: draft.gmailDraftId
-      ? 'Gmail draft saved, but some attachments could not be confirmed.'
-      : null,
-    gmailDraftUrl: draft.gmailMessageId ? gmailDraftComposeUrl(draft.gmailMessageId) : null,
+    gmailSaveStatus: confirmed ? 'saved' : 'incomplete',
+    gmailSaveMessage: confirmed
+      ? GMAIL_DRAFT_SAVED
+      : 'Gmail draft saved, but some attachments could not be confirmed.',
+    gmailDraftUrl: url,
     attached,
     notAttached,
   };

@@ -2,10 +2,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { encodeConversationEmailDraft } from '@aicaa/rocket-core';
 import {
   GMAIL_DRAFT_PERMISSION_NEEDED,
-  GMAIL_DRAFT_SAVED,
+  gmailDraftComposeUrl,
+  selectGmailAttachment,
+  conversationGmailDraftCardExtras,
   reconcileDraftAttachments,
   saveConversationGmailDraft,
   shouldUseGmailDraftUpload,
@@ -15,6 +18,8 @@ import { buildGmailReply } from '@/lib/gmail/outbound/gmail-reply';
 import type { OwnerEmailIntelligenceContext } from '@/lib/gmail/email-intelligence-review-service';
 
 const PDF_BYTES = Buffer.alloc(795590, 7);
+const STORED_PDF = Buffer.from('%PDF-1.7\n%%EOF');
+const STORED_ID = 'att_' + 'a'.repeat(32);
 
 const stubs = vi.hoisted(() => {
   const state: {
@@ -23,6 +28,7 @@ const stubs = vi.hoisted(() => {
     drafts: Map<string, { id: string; message: Record<string, unknown> }>;
     created: number;
     updated: number;
+    storedPdfAvailable?: boolean;
     lastWrite?: { draftId?: string; rawMime: string; threadId?: string; useUpload: boolean };
   } = {
     rows: [],
@@ -35,6 +41,34 @@ const stubs = vi.hoisted(() => {
   return { state };
 });
 
+vi.mock('@/lib/core/attachments/http', () => ({ isAttachmentsEnabled: () => true }));
+vi.mock('@/lib/core/attachments/service', () => ({
+  getAttachment: async (
+    _db: unknown,
+    actor: { organizationId: string; actorId: string },
+    id: string,
+  ) =>
+    stubs.state.storedPdfAvailable &&
+    actor.organizationId === 'org_test' &&
+    actor.actorId === 'owner_test' &&
+    id === STORED_ID
+      ? {
+          available: true,
+          origin: 'assistant_result',
+          producer: 'browser-pdf',
+          contentType: 'application/pdf',
+          byteSize: STORED_PDF.length,
+          sha256: createHash('sha256').update(STORED_PDF).digest('hex'),
+          fileName: 'Report.pdf',
+        }
+      : null,
+}));
+vi.mock('@/lib/core/attachments/storage', () => ({
+  getAttachmentStorage: () => ({
+    get: async () => ({ bytes: STORED_PDF, contentType: 'application/pdf' }),
+  }),
+  storageKeyFor: (_org: string, _actor: string, id: string) => id,
+}));
 vi.mock('@/lib/db/runtime-db', () => ({
   loadDbRuntime: async () => ({
     getEmailIntelligenceSendByIdempotencyKey: async () => null,
@@ -124,14 +158,21 @@ vi.mock('@/lib/gmail/gmail-api-client', async () => {
             id: messageId,
             threadId: input.threadId,
             payload: {
-              parts: input.rawMime.includes('2.2 PDS_signed.pdf')
+              parts: input.rawMime.includes('Report.pdf')
                 ? [
                     {
-                      filename: '2.2 PDS_signed.pdf',
-                      body: { attachmentId: 'draft_att_pds', size: 795590 },
+                      filename: 'Report.pdf',
+                      body: { attachmentId: 'stored_pdf_part', size: STORED_PDF.length },
                     },
                   ]
-                : [],
+                : input.rawMime.includes('2.2 PDS_signed.pdf')
+                  ? [
+                      {
+                        filename: '2.2 PDS_signed.pdf',
+                        body: { attachmentId: 'draft_att_pds', size: 795590 },
+                      },
+                    ]
+                  : [],
             },
           },
         };
@@ -154,14 +195,21 @@ vi.mock('@/lib/gmail/gmail-api-client', async () => {
           throw new GmailDraftNotFoundError();
         }
         existing.message.payload = {
-          parts: input.rawMime.includes('2.2 PDS_signed.pdf')
+          parts: input.rawMime.includes('Report.pdf')
             ? [
                 {
-                  filename: '2.2 PDS_signed.pdf',
-                  body: { attachmentId: 'draft_att_pds', size: 795590 },
+                  filename: 'Report.pdf',
+                  body: { attachmentId: 'stored_pdf_part', size: STORED_PDF.length },
                 },
               ]
-            : [],
+            : input.rawMime.includes('2.2 PDS_signed.pdf')
+              ? [
+                  {
+                    filename: '2.2 PDS_signed.pdf',
+                    body: { attachmentId: 'draft_att_pds', size: 795590 },
+                  },
+                ]
+              : [],
         };
         return existing;
       },
@@ -224,6 +272,7 @@ beforeEach(() => {
   stubs.state.created = 0;
   stubs.state.updated = 0;
   stubs.state.lastWrite = undefined;
+  stubs.state.storedPdfAvailable = false;
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -302,8 +351,8 @@ describe('conversation Gmail draft save', () => {
       from: 'owner@example.com',
       draft: original,
     });
-    expect(first.gmailSaveStatus).toBe('saved');
-    expect(first.gmailSaveMessage).toBe(GMAIL_DRAFT_SAVED);
+    expect(first.gmailSaveStatus).toBe('incomplete');
+    expect(first.gmailSaveMessage).toContain('some attachments could not be confirmed');
     expect(first.attached?.map((item) => item.filename)).toEqual(['2.2 PDS_signed.pdf']);
     expect(first.notAttached?.map((item) => item.filename)).toEqual([
       'Paragon MLS Full Realtor PDF',
@@ -317,11 +366,85 @@ describe('conversation Gmail draft save', () => {
       from: 'owner@example.com',
       draft: { ...original, body: 'Updated reply body.', gmailDraftId: first.draft.gmailDraftId },
     });
-    expect(second.gmailSaveStatus).toBe('saved');
+    expect(second.gmailSaveStatus).toBe('incomplete');
     expect(stubs.state.created).toBe(1);
     expect(stubs.state.updated).toBe(1);
     const api = await import('@/lib/gmail/gmail-api-client');
     expect(api.sendRawMessage).not.toHaveBeenCalled();
+  });
+
+  it('attaches a stored PDF by verified ID, and refuses a missing or foreign ID', async () => {
+    stubs.state.storedPdfAvailable = true;
+    const draft = {
+      ...original,
+      attachments: [
+        {
+          key: 'report',
+          source: 'core',
+          attachmentId: STORED_ID,
+          filename: 'not-authoritative.pdf',
+        },
+      ],
+    };
+    const first = await saveConversationGmailDraft(ctx, 'cr_test', {
+      from: 'owner@example.com',
+      draft,
+    });
+    expect(first.gmailSaveStatus).toBe('saved');
+    expect(first.attached?.[0]).toMatchObject({
+      filename: 'Report.pdf',
+      sizeBytes: STORED_PDF.length,
+    });
+    expect(stubs.state.lastWrite?.rawMime).toContain(STORED_PDF.toString('base64'));
+    expect(first.gmailDraftUrl).toContain('/mail/u/owner%40example.com/');
+    expect(stubs.state.created).toBe(1);
+    const missing = await saveConversationGmailDraft(ctx, 'cr_test', {
+      from: 'owner@example.com',
+      draft: {
+        ...first.draft,
+        attachments: [{ ...draft.attachments[0], attachmentId: 'att_' + 'b'.repeat(32) }],
+      },
+    });
+    expect(missing.gmailSaveStatus).toBe('incomplete');
+    expect(missing.attached).toEqual([]);
+    expect(stubs.state.updated).toBe(1);
+    expect(missing.gmailDraftUrl).toBeTruthy();
+  });
+
+  it('uses IDs or a unique normalized filename, never ambiguous matches', () => {
+    const items = [
+      {
+        attachmentId: 'one',
+        filename: '2.2 PDS_signed.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1,
+      },
+      { attachmentId: 'two', filename: 'Same.pdf', mimeType: 'application/pdf', sizeBytes: 2 },
+      { attachmentId: 'three', filename: 'same.pdf', mimeType: 'application/pdf', sizeBytes: 3 },
+    ];
+    const req = { key: 'pds', source: 'gmail' };
+    expect(
+      selectGmailAttachment(items, { ...req, filename: ' 2.2 pds_signed.PDF ' })?.attachmentId,
+    ).toBe('one');
+    expect(selectGmailAttachment(items, { ...req, filename: 'SAME.PDF' })).toBeUndefined();
+    expect(
+      selectGmailAttachment(items, { ...req, attachmentId: 'missing', filename: 'Same.pdf' }),
+    ).toBeUndefined();
+    expect(selectGmailAttachment(items, { ...req, attachmentId: 'three' })?.attachmentId).toBe(
+      'three',
+    );
+  });
+
+  it('does not claim an inherited unsaved revision has been saved', async () => {
+    const state = await conversationGmailDraftCardExtras(ctx, {
+      ...original,
+      gmailDraftId: 'old_draft',
+      gmailMessageId: 'old_message',
+    });
+    expect(state.gmailSaveStatus).toBe('idle');
+    expect(state.gmailSaveMessage).toContain('not yet saved');
+    expect(state.notAttached[0]?.status).toBe('requested');
+    expect(state.gmailDraftUrl).toBe(gmailDraftComposeUrl('old_message', 'owner@example.com'));
   });
 
   it('rebuilds MIME on replace and re-reconciles', async () => {

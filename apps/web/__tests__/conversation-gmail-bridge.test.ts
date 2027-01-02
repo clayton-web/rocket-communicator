@@ -98,6 +98,45 @@ describe('conversation Gmail bridge', () => {
     expect(await response.json()).toMatchObject({ id: 'msg1', text: '123 Example Street' });
   });
 
+  it('returns exact attachment references and reply recipients without file bytes', async () => {
+    mocks.message.mockResolvedValue({
+      id: 'msg1',
+      internalDate: '1767000000000',
+      payload: {
+        headers: [
+          { name: 'From', value: 'Sender <sender@example.com>' },
+          { name: 'To', value: 'owner@example.com' },
+          { name: 'Cc', value: 'reviewer@example.com' },
+          { name: 'Reply-To', value: 'team@example.com' },
+          { name: 'Bcc', value: 'private@example.com' },
+        ],
+        mimeType: 'multipart/mixed',
+        parts: [
+          {
+            filename: '2.2 PDS_signed.pdf',
+            mimeType: 'application/pdf',
+            body: { attachmentId: 'source_att', size: 42 },
+          },
+        ],
+      },
+    });
+    const result = await (await call({ operation: 'read', messageId: 'msg1' })).json();
+    expect(result).toMatchObject({
+      cc: ['reviewer@example.com'],
+      replyTo: ['team@example.com'],
+      attachments: [
+        {
+          attachmentId: 'source_att',
+          filename: '2.2 PDS_signed.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 42,
+        },
+      ],
+    });
+    expect(result).not.toHaveProperty('bcc');
+    expect(JSON.stringify(result)).not.toContain('private@example.com');
+  });
+
   it('refuses forged, replayed and missing grants without loading OAuth', async () => {
     expect((await call({ operation: 'read', messageId: 'msg1' }, 'b'.repeat(64))).status).toBe(401);
     expect(
